@@ -59,30 +59,11 @@ const MAX_REDIRECTS: usize = 10;
 /// [response size
 /// limits](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#response-size-limits).
 ///
-/// It covers [`Transport::send`] and [`Transport::upload`], which read through
-/// [`read_capped`]. The two smaller reads have their own caps, counted the same
-/// way: a non-2xx body in [`Transport::open`] and [`Transport::fetch`]
-/// ([`ERROR_BODY_LIMIT`]) and the `/hosts` answer ([`HOSTS_LIMIT`]).
+/// It covers every read of a response into memory: [`Transport::send`],
+/// [`Transport::upload`] and the `/hosts` answer in [`Transport::fetch`], read
+/// through [`read_capped`], and a non-2xx body in [`Transport::open`] and
+/// [`Transport::fetch`], read through [`error_body`].
 const RESPONSE_LIMIT: u64 = 512 * 1024 * 1024;
-
-/// How much of a non-2xx body [`error_body`] reads, after decompression:
-/// 64 KiB.
-///
-/// The message shows 400 bytes of it. A body up to the cap is read whole, so
-/// the message quotes its whole length and `ureq` can pool the connection
-/// ([connections](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#connections)).
-/// A longer one is cut, said to be cut, and its connection dropped.
-const ERROR_BODY_LIMIT: u64 = 64 * 1024;
-
-/// How much of a `/hosts` answer [`Transport::fetch`] holds, after
-/// decompression: 1 MiB.
-///
-/// The answer is a JSON list of bare host names. Written compactly and without
-/// ports, the cap holds 4 095 entries of the longest a DNS name can be;
-/// spacing or a port in each entry means fewer ([response size
-/// limits](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#response-size-limits)).
-/// A larger answer fails with [`ClientError::ResponseTooLarge`].
-const HOSTS_LIMIT: u64 = 1024 * 1024;
 
 /// The heavy commands this crate routes to a heavy proxy, plus
 /// `read_blob_table`, which has no method here and is reachable through
@@ -536,7 +517,7 @@ pub(crate) struct Transport {
     /// redirect hops; per-phase limit for streaming commands. See
     /// [`Transport::dispatch`].
     timeout: Duration,
-    /// How much of a buffered response this client will hold in memory:
+    /// How much of any response this client will hold in memory:
     /// [`RESPONSE_LIMIT`], after decompression. A field so that tests can reach
     /// the cap through `Transport::set_response_limit`, which exists only under
     /// `cfg(test)`.
@@ -1104,7 +1085,8 @@ impl Transport {
     /// first would put a whole table in memory, which is the thing this avoids.
     ///
     /// Sent once, never retried, and to a heavy proxy: [`Repeatable::Heavy`].
-    /// A non-2xx body is read up to [`ERROR_BODY_LIMIT`] for the message.
+    /// A non-2xx body is read up to [`Transport::response_limit`] for the
+    /// message ([`error_body`]).
     pub(crate) fn open(
         &self,
         method: Method,
@@ -1134,7 +1116,7 @@ impl Transport {
                 return Err(ClientError::Http {
                     command: command.to_owned(),
                     status,
-                    body: error_body(response.body_mut()),
+                    body: error_body(response.body_mut(), self.response_limit),
                 });
             }
 
@@ -1216,8 +1198,8 @@ impl Transport {
     /// cross-origin one is refused with [`ClientError::Redirected`], which the
     /// router treats as worth asking again.
     ///
-    /// The answer is held up to [`HOSTS_LIMIT`]; a non-2xx body is read up to
-    /// [`ERROR_BODY_LIMIT`] for the message.
+    /// The answer is held up to [`Transport::response_limit`], and a non-2xx
+    /// body is read up to the same cap for the message ([`error_body`]).
     pub(crate) fn fetch(&self, path: &str, what: &str) -> Result<String> {
         if let Some(error) = self.unusable(&self.base) {
             return Err(error);
@@ -1261,13 +1243,13 @@ impl Transport {
                 return Err(ClientError::Http {
                     command: what.to_owned(),
                     status,
-                    body: error_body(response.body_mut()),
+                    body: error_body(response.body_mut(), self.response_limit),
                 });
             }
 
             // As in `send`: a body cut off by the network stays a retriable
             // `Transport`, and one past the cap is `ResponseTooLarge`.
-            let body = read_capped(what, response.body_mut(), HOSTS_LIMIT)?;
+            let body = read_capped(what, response.body_mut(), self.response_limit)?;
             String::from_utf8(body).map_err(|e| ClientError::Decode {
                 command: what.to_owned(),
                 reason: format!("{path} answered with a body that is not UTF-8: {e}"),
@@ -1873,17 +1855,18 @@ fn read_capped(command: &str, body: &mut ureq::Body, limit: u64) -> Result<Vec<u
 }
 
 /// The message a non-2xx body contributes to [`ClientError::Http`], read up to
-/// [`ERROR_BODY_LIMIT`] decoded bytes.
+/// `limit` decoded bytes, the cap every other read is held to
+/// ([`RESPONSE_LIMIT`]).
 ///
 /// The status has already decided the outcome, so nothing here fails: a body
 /// cut by the network yields what arrived. [`wire_budget`] bounds the transfer
-/// beneath the decoder, as in [`read_capped`].
-fn error_body(body: &mut ureq::Body) -> String {
-    let wire = body
-        .with_config()
-        .limit(wire_budget(ERROR_BODY_LIMIT))
-        .reader();
-    render_error_body(wire, ERROR_BODY_LIMIT)
+/// beneath the decoder, as in [`read_capped`]. A body read to its end lets
+/// `ureq` pool the connection
+/// ([connections](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#connections));
+/// one cut short drops it.
+fn error_body(body: &mut ureq::Body, limit: u64) -> String {
+    let wire = body.with_config().limit(wire_budget(limit)).reader();
+    render_error_body(wire, limit)
 }
 
 /// Reads at most `limit` decoded bytes of `reader` through [`CapReader`] and
@@ -4758,13 +4741,14 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     }
 
     #[test]
-    fn an_error_body_past_its_cap_is_cut_and_says_so() {
-        // About 4 KB of gzip on the wire, 4 MiB decoded: 64 times the cap.
-        let payload = expanding(b"<html>proxy overloaded</html>", 4 * 1024 * 1024, b"");
+    fn an_error_body_past_the_cap_is_cut_and_says_so() {
+        // About 300 bytes of gzip on the wire, 256 KiB decoded: 64 times the
+        // cap, which the wire alone never reaches.
+        let payload = expanding(b"<html>proxy overloaded</html>", 256 * 1024, b"");
         let status = "503 Service Unavailable";
 
         let base = serving_as(status, &payload, true);
-        let opened = Transport::new(&base, None, Duration::from_secs(10))
+        let opened = capped(&base, 4_096)
             .open(
                 Method::Get,
                 "read_table",
@@ -4773,9 +4757,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             .map(|_| ());
 
         let base = serving_as(status, &payload, true);
-        let fetched = Transport::new(&base, None, Duration::from_secs(10))
-            .fetch("/hosts", "hosts")
-            .map(|_| ());
+        let fetched = capped(&base, 4_096).fetch("/hosts", "hosts").map(|_| ());
 
         for (what, outcome) in [("open", opened), ("fetch", fetched)] {
             let error = outcome.expect_err(what);
@@ -4787,26 +4769,26 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
                 body.starts_with("<html>proxy overloaded</html>"),
                 "{what}: {body}"
             );
-            assert!(body.contains("cut at 65536 bytes"), "{what}: {body}");
+            assert!(body.contains("cut at 4096 bytes"), "{what}: {body}");
             assert!(!body.contains("bytes total"), "{what}: {body}");
             assert!(body.len() < 512, "{what}: {} bytes", body.len());
         }
     }
 
     #[test]
-    fn a_hosts_answer_past_its_cap_is_refused() {
-        // Valid JSON naming one host, 2 MiB decoded, about 2 KB on the wire.
-        let payload = expanding(b"[", 2 * 1024 * 1024, b"\"n1.example.net\"]");
+    fn a_hosts_answer_past_the_cap_is_refused() {
+        // Valid JSON naming one host, 256 KiB decoded, a few hundred bytes on
+        // the wire.
+        let payload = expanding(b"[", 256 * 1024, b"\"n1.example.net\"]");
         let base = serving(&payload, true);
-        let error = Transport::new(&base, None, Duration::from_secs(10))
+        let error = capped(&base, 4_096)
             .heavy_hosts()
             .expect_err("the answer is past the cap");
 
         assert!(
             matches!(
                 &error,
-                ClientError::ResponseTooLarge { command, limit }
-                    if command == "hosts" && *limit == HOSTS_LIMIT
+                ClientError::ResponseTooLarge { command, limit: 4_096 } if command == "hosts"
             ),
             "{error:?}"
         );
@@ -4815,14 +4797,14 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert!(!crate::retry::worth_asking_again(&error), "{error}");
 
         let base = serving(b"[\"n1.example.net\"]", true);
-        let hosts = Transport::new(&base, None, Duration::from_secs(10))
-            .heavy_hosts()
-            .expect("a small answer");
+        let hosts = capped(&base, 4_096).heavy_hosts().expect("a small answer");
         assert_eq!(hosts, ["n1.example.net"]);
     }
 
     #[test]
-    fn an_error_body_is_read_no_further_than_its_cap() {
+    fn an_error_body_is_read_no_further_than_the_cap() {
+        const LIMIT: u64 = 4_096;
+
         /// `left` bytes of `x`, counting what is pulled.
         struct Source {
             left: u64,
@@ -4838,35 +4820,70 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             }
         }
 
-        // 16 MiB on offer: one byte past the cap is pulled, and the rest is
-        // never asked for.
+        // 256 times the cap on offer: one byte past the cap is pulled, and
+        // the rest is never asked for.
         let mut source = Source {
-            left: 16 * 1024 * 1024,
+            left: 256 * LIMIT,
             pulled: 0,
         };
-        let body = render_error_body(&mut source, ERROR_BODY_LIMIT);
-        assert_eq!(source.pulled, ERROR_BODY_LIMIT + 1);
+        let body = render_error_body(&mut source, LIMIT);
+        assert_eq!(source.pulled, LIMIT + 1);
         assert!(
-            body.ends_with("(cut at 65536 bytes, the rest unread)"),
+            body.ends_with("(cut at 4096 bytes, the rest unread)"),
             "{body}"
         );
         assert!(body.len() < 512, "{} bytes", body.len());
 
         // A body of exactly the cap is whole, and its length is quoted.
         let mut source = Source {
-            left: ERROR_BODY_LIMIT,
+            left: LIMIT,
             pulled: 0,
         };
-        let body = render_error_body(&mut source, ERROR_BODY_LIMIT);
-        assert_eq!(source.pulled, ERROR_BODY_LIMIT);
-        assert!(body.ends_with("(65536 bytes total)"), "{body}");
+        let body = render_error_body(&mut source, LIMIT);
+        assert_eq!(source.pulled, LIMIT);
+        assert!(body.ends_with("(4096 bytes total)"), "{body}");
         assert!(!body.contains("cut at"), "{body}");
     }
 
     #[test]
-    fn the_small_caps_are_the_documented_ones() {
-        assert_eq!(ERROR_BODY_LIMIT, 64 * 1024);
-        assert_eq!(HOSTS_LIMIT, 1024 * 1024);
+    fn an_error_body_and_a_hosts_answer_are_read_under_the_response_limit() {
+        // The tests above lower the cap to reach it. This one keeps the cap a
+        // transport is built with, `RESPONSE_LIMIT`, and gives `open` and
+        // `fetch` bodies of 2 MiB decoded: read whole, not under a smaller cap
+        // of their own.
+        let error_payload = expanding(b"<html>proxy overloaded</html>", 2 * 1024 * 1024, b"");
+        let whole = format!("({} bytes total)", error_payload.len());
+        let status = "503 Service Unavailable";
+
+        let base = serving_as(status, &error_payload, true);
+        let opened = Transport::new(&base, None, Duration::from_secs(10))
+            .open(
+                Method::Get,
+                "read_table",
+                &map([("path", string("//tmp/t"))]),
+            )
+            .map(|_| ());
+
+        let base = serving_as(status, &error_payload, true);
+        let fetched = Transport::new(&base, None, Duration::from_secs(10))
+            .fetch("/hosts", "hosts")
+            .map(|_| ());
+
+        for (what, outcome) in [("open", opened), ("fetch", fetched)] {
+            let error = outcome.expect_err(what);
+            let ClientError::Http { status, body, .. } = &error else {
+                panic!("{what}: {error:?}");
+            };
+            assert_eq!(*status, 503, "{what}");
+            assert!(body.ends_with(&whole), "{what}: {body}");
+        }
+
+        let hosts_payload = expanding(b"[", 2 * 1024 * 1024, b"\"n1.example.net\"]");
+        let base = serving(&hosts_payload, true);
+        let hosts = Transport::new(&base, None, Duration::from_secs(10))
+            .heavy_hosts()
+            .expect("2 MiB is inside the response limit");
+        assert_eq!(hosts, ["n1.example.net"]);
     }
 
     #[test]
@@ -4881,7 +4898,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         let opened = done.clone();
         let base = serving_endless_empty_deflate_as(status);
         std::thread::spawn(move || {
-            let outcome = Transport::new(&base, None, Duration::from_secs(10))
+            let outcome = capped(&base, 4_096)
                 .open(
                     Method::Get,
                     "read_table",
@@ -4893,9 +4910,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
         let base = serving_endless_empty_deflate_as(status);
         std::thread::spawn(move || {
-            let outcome = Transport::new(&base, None, Duration::from_secs(10))
-                .fetch("/hosts", "hosts")
-                .map(|_| ());
+            let outcome = capped(&base, 4_096).fetch("/hosts", "hosts").map(|_| ());
             let _ = done.send(("fetch", outcome));
         });
 
@@ -4910,7 +4925,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             assert_eq!(*status, 503, "{what}");
             // Stopped beneath the decoder, with nothing decoded: the note says
             // so rather than claim a cut at the decoded cap.
-            let wire = wire_budget(ERROR_BODY_LIMIT);
+            let wire = wire_budget(4_096);
             assert!(
                 body.contains(&format!("cut after {wire} bytes on the wire, 0 decoded")),
                 "{what}: {body}"
