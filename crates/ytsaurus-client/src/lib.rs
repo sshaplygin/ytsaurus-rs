@@ -808,8 +808,8 @@ impl Client {
     ///
     /// Returns [`ClientError`] if the request fails, or if `/hosts` does not
     /// answer with a list of host names, and [`ClientError::ResponseTooLarge`]
-    /// if the answer decodes past 1 MiB. `Ok(None)` means the cluster named no
-    /// heavy proxy.
+    /// if the answer decodes past the 512 MiB cap on every response held in
+    /// memory. `Ok(None)` means the cluster named no heavy proxy.
     pub fn heavy_proxy(&self) -> Result<Option<String>> {
         // The transport's parser and budget, shared with automatic routing.
         Ok(self.transport.heavy_hosts()?.into_iter().next())
