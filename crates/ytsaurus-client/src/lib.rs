@@ -1806,7 +1806,7 @@ impl Client {
     /// Returns [`ClientError`] if the request fails.
     pub fn set_attribute(&self, path: &str, name: &str, value: YsonValue) -> Result<()> {
         let encoded =
-            ytsaurus_yson::to_vec(&value, YsonFormat::Binary).map_err(|e| ClientError::Decode {
+            ytsaurus_yson::to_vec(&value, YsonFormat::Binary).map_err(|e| ClientError::Encode {
                 command: "set".to_owned(),
                 reason: format!("could not encode the attribute: {e}"),
             })?;
@@ -1914,7 +1914,7 @@ impl Client {
         // The path first, so a multi-table format is refused as such rather
         // than as a tag mismatch in the stream.
         let path_value = skiff_table_path(path, format)?;
-        check_complete_skiff_stream(rows, format).map_err(|reason| ClientError::Decode {
+        check_complete_skiff_stream(rows, format).map_err(|reason| ClientError::Encode {
             command: "write_table".to_owned(),
             reason: format!("{}: {reason}", path.as_str()),
         })?;

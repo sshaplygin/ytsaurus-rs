@@ -1722,6 +1722,7 @@ dependencies = [
  "tokio",
  "ytsaurus-api",
  "ytsaurus-proto",
+ "ytsaurus-yson",
 ]
 
 [[package]]

@@ -29,7 +29,7 @@ pub fn row_to_wire(row: &Row, columns: &[String]) -> ApiResult<wire::Row> {
         let id = u16::try_from(id).map_err(|_| {
             ApiError::Conversion(format!("a row cannot have more than {} columns", u16::MAX))
         })?;
-        values.push(UnversionedValue::new(id, to_wire_value(value)));
+        values.push(UnversionedValue::new(id, to_wire_value(name, value)?));
     }
     Ok(values)
 }
@@ -54,8 +54,15 @@ pub fn row_from_wire(row: &wire::Row, columns: &[String]) -> ApiResult<Row> {
     Ok(named)
 }
 
-fn to_wire_value(value: &Value) -> wire::Value {
-    match value {
+/// The wire carries a `Value::Any` as length-prefixed bytes, so nothing here
+/// would notice bytes that are not YSON; the cluster would refuse them after a
+/// round trip. Checked before sending instead, as the HTTP client must and the
+/// Go client does (`yson.Writer.RawNode`), in binary or text YSON.
+fn to_wire_value(column: &str, value: &Value) -> ApiResult<wire::Value> {
+    if let Value::Any(bytes) = value {
+        check_one_yson_value(column, bytes)?;
+    }
+    Ok(match value {
         Value::Null => wire::Value::Null,
         Value::Int64(number) => wire::Value::Int64(*number),
         Value::Uint64(number) => wire::Value::Uint64(*number),
@@ -63,7 +70,25 @@ fn to_wire_value(value: &Value) -> wire::Value {
         Value::Boolean(flag) => wire::Value::Boolean(*flag),
         Value::String(bytes) => wire::Value::String(Bytes::from(bytes.clone())),
         Value::Any(bytes) => wire::Value::Any(Bytes::from(bytes.clone())),
-    }
+    })
+}
+
+/// Refuses bytes that are not exactly one YSON value, binary or text.
+fn check_one_yson_value(column: &str, bytes: &[u8]) -> ApiResult<()> {
+    use ytsaurus_yson::{YsonFormat, YsonValue, from_slice};
+
+    let binary = match from_slice::<YsonValue>(bytes, YsonFormat::Binary) {
+        Ok(_) => return Ok(()),
+        Err(error) => error,
+    };
+    from_slice::<YsonValue>(bytes, YsonFormat::Text)
+        .map(|_| ())
+        .map_err(|text| {
+            ApiError::Conversion(format!(
+                "refused before sending: column {column:?} holds a Value::Any that is not \
+                 one YSON value (binary: {binary}; text: {text})"
+            ))
+        })
 }
 
 fn from_wire_value(value: &wire::Value) -> Value {
@@ -120,6 +145,26 @@ mod tests {
 
         let wire_row = row_to_wire(&row, &names).unwrap();
         assert_eq!(row_from_wire(&wire_row, &names).unwrap(), row);
+    }
+
+    #[test]
+    fn an_any_value_must_be_one_yson_value_in_binary_or_text() {
+        let names = vec!["v".to_owned()];
+        for valid in [&b"[1;2]"[..], b"{a=1}", b"\x02\x02"] {
+            let row = Row::new().with("v", Value::Any(valid.to_vec()));
+            assert!(row_to_wire(&row, &names).is_ok(), "{valid:?}");
+        }
+
+        for invalid in [&b"not a yson value"[..], b"[1;2", b"1 2"] {
+            let row = Row::new().with("v", Value::Any(invalid.to_vec()));
+            let error = row_to_wire(&row, &names).unwrap_err();
+            assert!(
+                matches!(&error, ApiError::Conversion(message)
+                    if message.starts_with("refused before sending: column \"v\" holds a Value::Any")),
+                "{invalid:?}: {error:?}"
+            );
+            assert!(!error.is_retryable());
+        }
     }
 
     #[test]

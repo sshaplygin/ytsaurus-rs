@@ -30,6 +30,10 @@
   retryable: `Decode` is `Error::Conversion`, a timeout `Error::Timeout`, and
   `Config`, `Redirected`, `ResponseTooLarge` or a refused certificate
   `Error::Local`; all were `Error::Transport`.
+- A value refused before sending (a `Value::Any` that is not one YSON value, an
+  attribute that does not encode, an incomplete Skiff stream) is the new
+  `ClientError::Encode`, "refused before sending", naming the command. It was
+  `Decode`, whose message said a response could not be decoded.
 
 ## 0.3.1 - 2026-08-16
 

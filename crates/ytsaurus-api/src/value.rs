@@ -29,7 +29,9 @@ pub enum Value {
     /// A byte string. YTsaurus strings are bytes, not text, so this is not
     /// `String`: a column may legitimately hold something that is not UTF-8.
     String(Vec<u8>),
-    /// A YSON-encoded value of any shape.
+    /// A YSON-encoded value of any shape: exactly one value, in binary or text
+    /// YSON. Both transports refuse anything else before sending, with
+    /// [`Error::Conversion`](crate::Error::Conversion).
     Any(Vec<u8>),
 }
 

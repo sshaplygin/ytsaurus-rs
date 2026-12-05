@@ -2444,3 +2444,26 @@ fn a_local_cluster_is_never_asked_where_to_send_a_heavy_command() {
 
     assert_eq!(control.requests(), ["PUT /api/v4/write_table HTTP/1.1"]);
 }
+
+#[test]
+fn an_incomplete_skiff_stream_is_refused_before_sending() {
+    // A port nothing listens on: a request that went out would come back as
+    // a transport error, not as this refusal.
+    let client = Client::new("http://127.0.0.1:1");
+    // Table index 0, then three of the eight bytes an int64 needs.
+    let rows = [0u8, 0, 1, 2, 3];
+
+    let error = client
+        .write_skiff_table("//tmp/t", &rows, &one_column())
+        .expect_err("the stream ends mid-row");
+    assert!(
+        matches!(&error, ClientError::Encode { command, .. } if command == "write_table"),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("write_table: refused before sending: //tmp/t: "),
+        "{error}"
+    );
+}

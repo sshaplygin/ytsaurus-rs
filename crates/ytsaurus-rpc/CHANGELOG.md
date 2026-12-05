@@ -16,6 +16,9 @@ in a patch release. The scope is deliberately narrow: transactions,
 - Through `TableClient`, a rowset that does not encode or decode is
   `Error::Conversion`, and a malformed packet, protobuf or protocol answer
   `Error::Local`; both were a retryable `Error::Transport`.
+- A `Value::Any` that is not one YSON value, binary or text, is refused before
+  sending with `Error::Conversion`, as over HTTP; the cluster refused it after
+  a round trip.
 
 ## 0.3.1 - 2026-08-16
 
