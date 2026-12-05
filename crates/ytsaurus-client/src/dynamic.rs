@@ -163,15 +163,15 @@ impl Client {
     ///
     /// # Errors
     ///
+    /// - [`ClientError::BoundTransaction`] before anything is sent if the
+    ///   client is bound to a transaction, which the proxy would answer with
+    ///   11000.
     /// - [`ClientError::Decode`] before anything is sent if a key holds a
     ///   [`Value::Any`] that is not one YSON value, and after the answer if it
     ///   is not a binary YSON list fragment.
     /// - [`ClientError::Cluster`] if the cluster refuses: the table is missing
-    ///   or static (code 1) or not mounted (1702, `TABLET_NOT_MOUNTED`), a key
-    ///   does not fit the key columns, or the transaction bound by
-    ///   [`Client::with_transaction`] is not in the answering proxy's sticky
-    ///   pool (11000, `NO_SUCH_TRANSACTION`), as a non-sticky master one from
-    ///   [`Client::start_transaction`] never is;
+    ///   or static (code 1) or not mounted (1702, `TABLET_NOT_MOUNTED`), or a
+    ///   key does not fit the key columns;
     ///   [observed codes](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#dynamic-tables-over-http).
     /// - [`ClientError::Transport`] if the connection fails or
     ///   [`Client::with_timeout`] runs out; [`ClientError::Http`] for an answer
@@ -180,9 +180,9 @@ impl Client {
     ///   [`ClientError::Redirected`] off the origin with a token or keys, or
     ///   past 10 redirects; [`ClientError::ResponseTooLarge`] past 512 MiB.
     ///
-    /// Through [`TableClient`](ytsaurus_api::TableClient), `Cluster` is
-    /// `Error::Cluster`, with its code when the code fits in `i32`; every other
-    /// variant, a timeout included, is `Error::Transport`.
+    /// Through [`TableClient`](ytsaurus_api::TableClient), `BoundTransaction`
+    /// is `Error::Unsupported`, `Cluster` is `Error::Cluster` with its code if
+    /// it fits in `i32`, and the rest is `Error::Transport`.
     pub fn lookup_rows_dynamic(
         &self,
         path: &str,
@@ -258,10 +258,8 @@ impl Client {
     /// that the answer is not decoded and a write to a table that is not
     /// mounted fails at commit with code 1, `has no mounted tablets`.
     /// [`ClientError::Cluster`] also covers a row the schema refuses. After a
-    /// [`ClientError::Transport`] the write may have landed. Unless the client
-    /// is bound to a tablet transaction the answering proxy finds, which the
-    /// write joins without committing it, each call is its own tablet
-    /// transaction; over HTTP,
+    /// [`ClientError::Transport`] the write may have landed. Each call is its
+    /// own tablet transaction; over HTTP,
     /// [`TableClient::start_transaction`](ytsaurus_api::TableClient::start_transaction)
     /// returns [`Error::Unsupported`](ytsaurus_api::Error::Unsupported).
     pub fn insert_rows_dynamic(&self, path: &str, rows: &[Row]) -> Result<()> {
@@ -307,6 +305,11 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
             let code = i32::try_from(*code).ok();
             ytsaurus_api::Error::cluster_from(operation, code, error)
         }
+        ClientError::BoundTransaction { .. } => ytsaurus_api::Error::Unsupported {
+            transport: ytsaurus_api::Transport::Http,
+            what: "dynamic-table calls from a client bound to a transaction; \
+                   use a client with none bound",
+        },
         _ => ytsaurus_api::Error::transport_from(operation, error),
     }
 }
@@ -502,6 +505,81 @@ mod tests {
             assert!(
                 matches!(error, Some(ClientError::Decode { .. })),
                 "{method}: {error:?}"
+            );
+        }
+
+        let accepted = listener.accept().map(|_| ());
+        assert!(
+            matches!(&accepted, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "a request reached the listener: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn a_client_bound_to_a_transaction_refuses_all_four_before_connecting() {
+        use ytsaurus_api::TableClient;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = Client::new(&format!("http://{}", listener.local_addr().unwrap()))
+            .with_timeout(std::time::Duration::from_secs(1))
+            .with_transaction("1-2-10001-4");
+        let rows = [Row::new().with("key", 1i64)];
+
+        let results = [
+            (
+                "lookup_rows",
+                client
+                    .lookup_rows_dynamic("//t", &rows, &LookupOptions::default())
+                    .err(),
+            ),
+            (
+                "select_rows",
+                client
+                    .select_rows_dynamic("* from [//t]", &SelectOptions::default())
+                    .err(),
+            ),
+            (
+                "insert_rows",
+                client.insert_rows_dynamic("//t", &rows).err(),
+            ),
+            (
+                "delete_rows",
+                client.delete_rows_dynamic("//t", &rows).err(),
+            ),
+        ];
+        for (command, error) in results {
+            assert!(
+                matches!(
+                    &error,
+                    Some(ClientError::BoundTransaction { command: refused, transaction })
+                        if refused == command && transaction == "1-2-10001-4"
+                ),
+                "{command}: {error:?}"
+            );
+        }
+
+        let interface: &dyn TableClient = &client;
+        let results = [
+            interface
+                .lookup_rows("//t", &rows, &LookupOptions::default())
+                .err(),
+            interface
+                .select_rows("* from [//t]", &SelectOptions::default())
+                .err(),
+            interface.insert_rows("//t", &rows).err(),
+            interface.delete_rows("//t", &rows).err(),
+        ];
+        for error in results {
+            assert!(
+                matches!(
+                    error,
+                    Some(ytsaurus_api::Error::Unsupported {
+                        transport: ytsaurus_api::Transport::Http,
+                        ..
+                    })
+                ),
+                "{error:?}"
             );
         }
 
