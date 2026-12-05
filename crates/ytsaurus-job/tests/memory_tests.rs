@@ -208,7 +208,7 @@ fn two_gigabytes_of_input_stay_within_the_memory_budget() {
             // macOS — so the budget alone is a loose check.
             assert!(
                 after < RSS_LIMIT_BYTES,
-                "peak RSS {after} bytes exceeded the {RSS_LIMIT_BYTES} byte budget; \
+                "peak RSS {after} bytes reached or exceeded the {RSS_LIMIT_BYTES} byte budget; \
                  the reader is accumulating input instead of streaming it"
             );
 
@@ -245,7 +245,7 @@ fn a_hundred_megabytes_stay_within_the_memory_budget() {
     if let Some(peak) = peak_rss_bytes() {
         assert!(
             peak < RSS_LIMIT_BYTES,
-            "peak RSS {peak} bytes exceeded the budget after only 100 MB of input"
+            "peak RSS {peak} bytes reached or exceeded the budget after only 100 MB of input"
         );
     }
 }
