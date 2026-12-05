@@ -152,7 +152,7 @@ jobs:
         run: go run pr/scripts/benchmark_report_inputs.go assemble --logs benchmark-logs --output manifests
       - name: Generate complete report and bounded comment
         id: report
-        uses: sshaplygin/benchmark-report/report@f71129f2bebcf57f953b27607b7d8bb8c23afae9 # v0.1.0
+        uses: sshaplygin/benchmark-report/report@1fa29ab8597a113704a2f8f27148d70e14fb0177 # v0.2.0
         with:
           parser: criterion
           base-manifest: manifests/base.json
@@ -182,13 +182,13 @@ jobs:
           name: criterion-main-vs-pr-report
           path: bundle
       - name: Append the complete summary
-        uses: sshaplygin/benchmark-report@f71129f2bebcf57f953b27607b7d8bb8c23afae9 # v0.1.0
+        uses: sshaplygin/benchmark-report@1fa29ab8597a113704a2f8f27148d70e14fb0177 # v0.2.0
         with:
           report-path: bundle/report.md
           header: benchmark-report-criterion
           publish: 'false'
       - name: Publish the bounded comment when eligible
-        uses: sshaplygin/benchmark-report@f71129f2bebcf57f953b27607b7d8bb8c23afae9 # v0.1.0
+        uses: sshaplygin/benchmark-report@1fa29ab8597a113704a2f8f27148d70e14fb0177 # v0.2.0
         with:
           report-path: bundle/comment.md
           header: benchmark-report-criterion
