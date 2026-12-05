@@ -47,8 +47,8 @@ select = ["E", "F", "W", "I", "B", "C4", "UP", "RUF"]
 # There is deliberately no rule configuration here. The two untyped third-party
 # imports — `yt`, the official YTsaurus Python client, and `yt_yson_bindings`, a
 # compiled C extension over upstream's `library/cpp/skiff` — are suppressed with
-# a `# ty: ignore[unresolved-import]` on each import line instead. Turning
-# `unresolved-import` off project-wide would have been one line, and would also
+# a `# ty: ignore[import-not-found]` on each import line instead. Turning
+# `import-not-found` off project-wide would have been one line, and would also
 # have hidden a typo in a first-party import: a check that cannot fail is the
 # failure mode this repository has already shipped.
 [tool.ty.environment]
