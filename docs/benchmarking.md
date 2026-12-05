@@ -35,7 +35,8 @@ that consumes report data and does not execute PR code.
 
 Time is lower-is-better. A change of 20% or more is flagged as an improvement or
 regression but does not fail the PR, since shared runners are noisy; re-run
-before trusting a borderline result.
+before trusting a borderline result. Rows below the threshold are collapsed
+into one expandable block after the tables.
 
 Download the `criterion-main-vs-pr-report` artifact to reproduce the comparison
 locally with the matching `benchreport` version:

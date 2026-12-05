@@ -22,7 +22,8 @@
       "head",
       "change",
       "signal"
-    ]
+    ],
+    "below_threshold": "collapse"
   },
   "outputs": {
     "markdown": "report.md",
