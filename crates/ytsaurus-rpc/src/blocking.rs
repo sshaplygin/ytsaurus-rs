@@ -106,6 +106,16 @@ impl ClientBuilder {
 }
 
 /// Maps this crate's error onto the interface's.
+///
+/// [`ApiError::is_retryable`] is true only for `Transport` and `Timeout`, so
+/// only a failure of the connection lands there:
+///
+/// - `Response` is `Cluster`, with the server's code;
+/// - `Timeout` is `Timeout`;
+/// - `Connect`, `Io` and `ConnectionClosed` are `Transport`;
+/// - `Wire`, a rowset that does not encode or decode, is `Conversion`;
+/// - `Decode`, `Protocol` and `Packet`, an answer this client will not
+///   accept, are `Local`: the same peer answers the same way again.
 fn map_error(operation: &str, error: crate::Error) -> ApiError {
     match &error {
         crate::Error::Response {
@@ -117,7 +127,13 @@ fn map_error(operation: &str, error: crate::Error) -> ApiError {
         crate::Error::Timeout { .. } => ApiError::Timeout {
             operation: operation.to_owned(),
         },
-        _ => ApiError::transport_from(operation, error),
+        crate::Error::Connect { .. }
+        | crate::Error::Io(_)
+        | crate::Error::ConnectionClosed { .. } => ApiError::transport_from(operation, error),
+        crate::Error::Wire(_) => ApiError::Conversion(format!("{operation}: {error}")),
+        crate::Error::Decode { .. } | crate::Error::Protocol(_) | crate::Error::Packet(_) => {
+            ApiError::local_from(operation, error)
+        }
     }
 }
 
@@ -333,6 +349,38 @@ impl TableTransaction for BlockingTransaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_connection_failure_or_a_timeout_is_retryable() {
+        let timeout = crate::Error::Timeout {
+            service: "ApiService".to_owned(),
+            method: "LookupRows".to_owned(),
+            timeout: std::time::Duration::from_secs(1),
+        };
+        assert!(matches!(
+            map_error("lookup_rows", timeout),
+            ApiError::Timeout { .. }
+        ));
+
+        let io = crate::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        let mapped = map_error("lookup_rows", io);
+        assert!(matches!(mapped, ApiError::Transport { .. }), "{mapped:?}");
+        assert!(mapped.is_retryable());
+
+        let wire = crate::Error::Wire(crate::wire::WireError::TrailingBytes(3));
+        let mapped = map_error("lookup_rows", wire);
+        assert!(
+            matches!(&mapped, ApiError::Conversion(message) if message.starts_with("lookup_rows: ")),
+            "{mapped:?}"
+        );
+        assert!(!mapped.is_retryable());
+
+        let protocol =
+            crate::Error::Protocol("an attachment count the request did not ask for".to_owned());
+        let mapped = map_error("lookup_rows", protocol);
+        assert!(matches!(mapped, ApiError::Local { .. }), "{mapped:?}");
+        assert!(!mapped.is_retryable());
+    }
 
     #[test]
     fn select_limit_is_an_rpc_field_and_leaves_the_query_alone() {

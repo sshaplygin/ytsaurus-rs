@@ -11,6 +11,12 @@ This crate is **pre-release**. The ship gates in
 in a patch release. The scope is deliberately narrow: transactions,
 `lookup_rows`, `select_rows` and `modify_rows`, not the other 150 request types.
 
+## Unreleased
+
+- Through `TableClient`, a rowset that does not encode or decode is
+  `Error::Conversion`, and a malformed packet, protobuf or protocol answer
+  `Error::Local`; both were a retryable `Error::Transport`.
+
 ## 0.3.1 - 2026-08-16
 
 No changes to this crate beyond the version, which tracks the workspace.

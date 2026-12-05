@@ -6,7 +6,11 @@
 //! actually act on and carries the original underneath, so nothing is lost.
 
 /// A failure from either transport.
+///
+/// Non-exhaustive: a `match` needs a `_` arm, so that a transport can report a
+/// kind of failure this version does not name.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The cluster refused the request.
     ///
@@ -46,6 +50,17 @@ pub enum Error {
         transport: crate::Transport,
         what: &'static str,
     },
+
+    /// Refused in this process, by a local check, the client's configuration or
+    /// an answer the client will not accept, rather than by the cluster or the
+    /// network. The same call fails the same way again.
+    #[error("{operation}: {message}")]
+    Local {
+        operation: String,
+        message: String,
+        #[source]
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
 }
 
 impl Error {
@@ -60,7 +75,8 @@ impl Error {
     /// Whether this is worth trying again.
     ///
     /// Deliberately coarse: a transport failure or a timeout may succeed on a
-    /// second attempt, and a refusal from the cluster generally will not. A
+    /// second attempt; a refusal from the cluster generally will not, and a
+    /// conversion failure or a local refusal never does. A
     /// caller that needs the real retry rules should use the transport's own
     /// client, which has them.
     pub fn is_retryable(&self) -> bool {
@@ -91,6 +107,18 @@ impl Error {
             operation: operation.into(),
             message: source.to_string(),
             code,
+            source: Some(Box::new(source)),
+        }
+    }
+
+    /// Builds a local refusal that keeps the transport's own error.
+    pub fn local_from(
+        operation: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::Local {
+            operation: operation.into(),
+            message: source.to_string(),
             source: Some(Box::new(source)),
         }
     }
@@ -160,6 +188,17 @@ mod tests {
         let error = Error::transport_from("select_rows", Underlying);
         assert!(error.is_retryable());
         assert_eq!(error.code(), None);
+    }
+
+    #[test]
+    fn a_local_refusal_is_not_worth_retrying_and_keeps_its_source() {
+        let error = Error::local_from("lookup_rows", Underlying);
+        assert!(!error.is_retryable(), "a local refusal will refuse again");
+        assert_eq!(error.code(), None);
+        assert!(
+            describe(&error).contains("the underlying thing broke"),
+            "{error}"
+        );
     }
 
     #[test]
