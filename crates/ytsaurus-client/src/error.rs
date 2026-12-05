@@ -392,11 +392,54 @@ pub(crate) fn truncate(s: &str, limit: usize) -> String {
     if s.len() <= limit {
         return s.to_owned();
     }
-    let mut end = limit;
+    format!("{}… ({} bytes total)", prefix(s, limit), s.len())
+}
+
+/// [`truncate`] for a body that may not be UTF-8: the total quoted is
+/// `bytes.len()`, not the length of its text.
+///
+/// Only the bytes that can be shown are converted ([`head`]), so a large body
+/// is not copied into a `String` to show 400 bytes of it, and an invalid byte,
+/// which becomes the three bytes of U+FFFD, does not inflate the total.
+pub(crate) fn truncate_bytes(bytes: &[u8], limit: usize) -> String {
+    let shown = head(bytes, limit);
+    if shown.whole {
+        return shown.text;
+    }
+    format!("{}… ({} bytes total)", shown.text, bytes.len())
+}
+
+/// The start of a body as text, at most `limit` bytes of it.
+pub(crate) struct Head {
+    pub(crate) text: String,
+    /// Whether `text` is all of the body.
+    pub(crate) whole: bool,
+}
+
+/// The start of `bytes` as text, at most `limit` bytes of it: invalid UTF-8
+/// becomes U+FFFD and the cut falls on a character boundary. Only the start of
+/// `bytes` is converted.
+pub(crate) fn head(bytes: &[u8], limit: usize) -> Head {
+    // A character is at most four bytes, so one that starts before `limit`
+    // ends within three more and is cut whole, not turned into U+FFFD.
+    let window = &bytes[..bytes.len().min(limit.saturating_add(3))];
+    let text = String::from_utf8_lossy(window);
+    let shown = prefix(&text, limit);
+
+    Head {
+        whole: window.len() == bytes.len() && shown.len() == text.len(),
+        text: shown.to_owned(),
+    }
+}
+
+/// The longest start of `s` that is at most `limit` bytes and ends on a
+/// character boundary.
+fn prefix(s: &str, limit: usize) -> &str {
+    let mut end = limit.min(s.len());
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}… ({} bytes total)", &s[..end], s.len())
+    &s[..end]
 }
 
 /// Keeps the last `limit` bytes of `s`, saying what was dropped: a job's
@@ -507,6 +550,40 @@ mod tests {
 
             assert!(text.ends_with(suffix), "limit {limit}: {kept:?}");
             assert!(suffix.len() <= limit.max(text.len()), "limit {limit}");
+        }
+    }
+
+    #[test]
+    fn truncate_bytes_converts_only_what_it_shows_and_quotes_the_bytes() {
+        // 0xFF is never UTF-8: each one becomes U+FFFD, three bytes of text.
+        let invalid = vec![0xFF; 4096];
+        let quoted = truncate_bytes(&invalid, 400);
+        let (shown, note) = quoted.split_once('…').unwrap();
+
+        assert_eq!(shown, "\u{FFFD}".repeat(133), "{quoted}");
+        assert_eq!(note, " (4096 bytes total)");
+
+        // A body that fits is quoted whole, with no note.
+        assert_eq!(truncate_bytes(b"short", 400), "short");
+        assert_eq!(truncate_bytes(&[b'a', 0xFF], 400), "a\u{FFFD}");
+        // Fits as bytes but not as text: 200 invalid bytes are 600 of text.
+        assert!(truncate_bytes(&[0xFF; 200], 400).ends_with("… (200 bytes total)"));
+    }
+
+    #[test]
+    fn head_cuts_a_character_whole_rather_than_replacing_it() {
+        // A four-byte character at every offset across the cut.
+        for pad in 0..8 {
+            let mut bytes = vec![b'a'; 396 + pad];
+            bytes.extend_from_slice("🦀".as_bytes());
+            bytes.extend_from_slice(&[b'b'; 10]);
+            let shown = head(&bytes, 400);
+
+            assert!(!shown.whole);
+            assert!(shown.text.len() <= 400, "pad {pad}");
+            assert!(!shown.text.contains('\u{FFFD}'), "pad {pad}");
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.starts_with(&shown.text), "pad {pad}");
         }
     }
 

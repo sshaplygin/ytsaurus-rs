@@ -517,8 +517,10 @@ cannot, so compare its
 `write_table`, their `_with_format` and `_skiff_table` variants, `read_file`).
 A larger one fails with `ClientError::ResponseTooLarge`, naming the streaming
 method. The cap is not a process budget: the buffer grows by doubling, so peak
-residency can reach about 1.5× of it. Two error paths, the non-2xx branch of a
-streaming open and the `/hosts` lookup, are bounded only on the wire.
+residency can reach about 1.5× of it. The same cap bounds every non-2xx body
+and the `/hosts` lookup: a non-2xx body of a streaming read or of `/hosts` past
+it is cut there, with a note in the error, and a `/hosts` answer past it fails
+with `ResponseTooLarge`.
 Measurements: [protocol reference](../../docs/protocol-reference.md#response-size-limits).
 
 ## A command this crate does not model

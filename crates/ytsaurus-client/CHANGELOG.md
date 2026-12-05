@@ -13,6 +13,15 @@
   handle on nothing.
 - Documented the errors of the four `*_rows_dynamic` methods, and how
   `TableClient` reports each.
+- A non-2xx body of a streaming read or of `/hosts`, and a `/hosts` answer, are
+  read under the 512 MiB decoded cap, not a 10 MiB wire limit gzip could expand
+  past. An error body past it is cut with a note; a `/hosts` answer past it is
+  `ResponseTooLarge`, which `Client::heavy_proxy` can now return.
+- A non-2xx `/hosts` answer cut by the network is an `Http` error carrying what
+  arrived, no longer a retriable `Transport`; a `/hosts` answer that is not
+  UTF-8 is `Decode`, as malformed JSON already was.
+- An `Http` error quotes the length of a non-UTF-8 body in bytes, not the
+  length of its text after invalid bytes became U+FFFD.
 
 ## 0.3.1 - 2026-08-16
 
