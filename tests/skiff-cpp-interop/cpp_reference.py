@@ -30,14 +30,14 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
-import yt.wrapper.schema as typed_schema  # ty: ignore[unresolved-import]
+import yt.wrapper.schema as typed_schema  # ty: ignore[import-not-found]
 
 # The bindings resolve `yt.yson.yson_types` lazily from inside C++. Importing it
 # here is load-bearing, not tidiness.
-import yt.yson.yson_types  # noqa: F401  # ty: ignore[unresolved-import]
-from yt.wrapper.format import StructuredSkiffFormat  # ty: ignore[unresolved-import]
-from yt.wrapper.schema import yt_dataclass as _yt_dataclass  # ty: ignore[unresolved-import]
-from yt_yson_bindings import SkiffSchema, dump_skiff, load_skiff  # ty: ignore[unresolved-import]
+import yt.yson.yson_types  # noqa: F401  # ty: ignore[import-not-found]
+from yt.wrapper.format import StructuredSkiffFormat  # ty: ignore[import-not-found]
+from yt.wrapper.schema import yt_dataclass as _yt_dataclass  # ty: ignore[import-not-found]
+from yt_yson_bindings import SkiffSchema, dump_skiff, load_skiff  # ty: ignore[import-not-found]
 
 HERE = Path(__file__).parent
 
