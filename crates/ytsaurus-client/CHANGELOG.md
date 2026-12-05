@@ -20,6 +20,8 @@
 - A non-2xx `/hosts` answer cut by the network is an `Http` error carrying what
   arrived, no longer a retriable `Transport`; a `/hosts` answer that is not
   UTF-8 is `Decode`, as malformed JSON already was.
+- An `Http` error quotes the length of a non-UTF-8 body in bytes, not the
+  length of its text after invalid bytes became U+FFFD.
 
 ## 0.3.1 - 2026-08-16
 

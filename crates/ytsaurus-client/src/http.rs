@@ -31,7 +31,7 @@ use ureq::SendBody;
 use ureq::http::HeaderMap;
 use ytsaurus_yson::{YsonFormat, YsonValue, to_string};
 
-use crate::error::{ClientError, RedirectRefusal, Result, prefix, truncate};
+use crate::error::{ClientError, RedirectRefusal, Result, head, truncate, truncate_bytes};
 use crate::retry::{MutationId, Repeatable, RetryPolicy};
 use crate::yson_build::{boolean, insert, string};
 
@@ -1072,7 +1072,7 @@ impl Transport {
             return Err(ClientError::Http {
                 command: command.to_owned(),
                 status,
-                body: truncate(&String::from_utf8_lossy(&body), 400),
+                body: truncate_bytes(&body, 400),
             });
         }
 
@@ -1176,7 +1176,7 @@ impl Transport {
                 return Err(ClientError::Http {
                     command: command.to_owned(),
                     status,
-                    body: truncate(&String::from_utf8_lossy(&body), 400),
+                    body: truncate_bytes(&body, 400),
                 });
             }
 
@@ -1872,9 +1872,11 @@ fn error_body(body: &mut ureq::Body, limit: u64) -> String {
 /// Reads at most `limit` decoded bytes of `reader` through [`CapReader`] and
 /// renders the first 400 of them.
 ///
-/// A body read to its end goes to [`truncate`], which quotes its length when
-/// it is over 400 bytes. A read that stopped early ends with a note saying
-/// why and how much was read:
+/// Only the bytes shown are converted to text, so a body that is not UTF-8
+/// costs no more than the bytes read. A body read to its end goes to
+/// [`truncate_bytes`], which quotes its length in bytes when it is not shown
+/// whole. A read that stopped early ends with a note saying why and how much
+/// was read:
 ///
 /// - `cut at {limit} bytes, the rest unread`: past `limit` decoded bytes;
 /// - `cut after {n} bytes on the wire, {m} decoded, the rest unread`: past the
@@ -1887,10 +1889,9 @@ fn render_error_body(reader: impl std::io::Read, limit: u64) -> String {
     let mut bytes = Vec::new();
     let read = CapReader::new(reader, limit).read_to_end(&mut bytes);
     let decoded = bytes.len();
-    let text = String::from_utf8_lossy(&bytes);
 
     let note = match read.map_err(ureq::Error::from) {
-        Ok(_) => return truncate(&text, 400),
+        Ok(_) => return truncate_bytes(&bytes, 400),
         Err(ureq::Error::BodyExceedsLimit(cap)) if cap == limit => {
             format!("cut at {limit} bytes, the rest unread")
         }
@@ -1899,7 +1900,7 @@ fn render_error_body(reader: impl std::io::Read, limit: u64) -> String {
         }
         Err(error) => format!("{decoded} bytes read, then: {error}"),
     };
-    format!("{}… ({note})", prefix(&text, 400))
+    format!("{}… ({note})", head(&bytes, 400).text)
 }
 
 /// Which error a buffered response body failed with, and whose fault it is.
@@ -4843,6 +4844,25 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert_eq!(source.pulled, LIMIT);
         assert!(body.ends_with("(4096 bytes total)"), "{body}");
         assert!(!body.contains("cut at"), "{body}");
+    }
+
+    #[test]
+    fn an_error_body_that_is_not_utf8_is_quoted_by_its_bytes() {
+        // 0xFF is never UTF-8, and each becomes U+FFFD, three bytes of text.
+        // The total quoted is the body's, not its text's.
+        let replaced = "\u{FFFD}".repeat(133);
+
+        let whole = render_error_body(&[0xFF; 4_096][..], 8_192);
+        assert_eq!(whole, format!("{replaced}… (4096 bytes total)"));
+
+        let cut = render_error_body(&[0xFF; 8_192][..], 4_096);
+        assert_eq!(
+            cut,
+            format!("{replaced}… (cut at 4096 bytes, the rest unread)")
+        );
+
+        // Short enough to show whole, though not UTF-8.
+        assert_eq!(render_error_body(&b"bad \xFF"[..], 4_096), "bad \u{FFFD}");
     }
 
     #[test]
