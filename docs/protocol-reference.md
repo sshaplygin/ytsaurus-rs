@@ -332,6 +332,14 @@ Observed:
 - A query that does not parse gets code 1, `Error while parsing query`. A wrong-typed insert gets code 1; a wrong-typed lookup key gets 307.
 - The 11000 (`Sticky transaction … is not found, …; consider using RPC API instead`) comes from the proxy's sticky transaction pool, the only place `TTabletReadCommandBase::GetClientBase` and `TTabletWriteCommandBase::GetTransaction` (`yt/yt/client/driver/command-inl.h`) look `transaction_id` up. `start_transaction` registers a sticky transaction in the pool of the proxy that answered it and detaches any other; every type but master is sticky, a master one only with `sticky=%true` (`transaction_commands.cpp`). `Client::start_transaction` asks for no `sticky`, so its id always misses. The same 11000 answers `explain_query`, `lock_rows`, `push_queue_producer`, `advance_queue_consumer` and `advance_consumer` under such a transaction (same version, local cluster). A write under a `transaction_id` the pool holds joins that transaction and does not commit it (`ShouldCommitTransaction`, `command-inl.h`).
 
+### `any` columns
+
+A column of type `any` stores only `Any` or `Null` (observed on a local cluster, 25.4.260522002). Sources are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`.
+
+- Over RPC, a typed scalar (`Int64`, `String`, `Boolean`, `Composite`) in an `any` column is refused with 307. `Any` bytes are validated and stored as sent, so text YSON stays text.
+- Over HTTP, every value for an `any` column is stored as binary YSON, map key order kept: `EncodeUnversionedAnyValue` (`yt/yt/client/table_client/value_consumer.cpp:276-284`), nested values through a `TBufferedBinaryYsonWriter` (`table_consumer.cpp:190-208`). A top-level `#` becomes `Any("#")`: `enable_null_to_yson_entity_conversion` defaults to true (`config.cpp:396-397`, same directory).
+- With binary YSON output, `lookup_rows` and `select_rows` copy a stored `Any` into the answer unchanged (`OnRaw`, `yt/yt/library/formats/unversioned_value_yson_writer.cpp:69-71`; raw writes on for binary only, `format.cpp:80-84`). A value stored as text arrives as text tokens inside binary rows.
+
 ## Cypress: naming and locks
 
 Observed:

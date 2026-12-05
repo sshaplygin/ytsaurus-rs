@@ -49,19 +49,20 @@ pub fn row_from_wire(row: &wire::Row, columns: &[String]) -> ApiResult<Row> {
                 columns.len()
             ))
         })?;
-        named.set(name.clone(), from_wire_value(&value.value));
+        named.set(name.clone(), from_wire_value(name, &value.value)?);
     }
     Ok(named)
 }
 
-/// The wire carries a `Value::Any` as length-prefixed bytes, so nothing here
-/// would notice bytes that are not YSON; the cluster would refuse them after a
-/// round trip. Checked before sending instead, as the HTTP client must and the
-/// Go client does (`yson.Writer.RawNode`), in binary or text YSON.
+/// A `Value::Any` is written as [`Value::to_yson`] makes it: checked to be one
+/// YSON value without top-level attributes or a repeated map key, binary or
+/// text, and sent as canonical binary YSON, the bytes the HTTP proxy would
+/// store for it. The wire would carry anything as length-prefixed bytes; the
+/// cluster would refuse bad ones only after a round trip.
+///
+/// A scalar is sent typed, whatever the column's type: the client has no
+/// schema. The proxy refuses a typed scalar in an `any` column with 307.
 fn to_wire_value(column: &str, value: &Value) -> ApiResult<wire::Value> {
-    if let Value::Any(bytes) = value {
-        check_one_yson_value(column, bytes)?;
-    }
     Ok(match value {
         Value::Null => wire::Value::Null,
         Value::Int64(number) => wire::Value::Int64(*number),
@@ -69,40 +70,41 @@ fn to_wire_value(column: &str, value: &Value) -> ApiResult<wire::Value> {
         Value::Double(number) => wire::Value::Double(*number),
         Value::Boolean(flag) => wire::Value::Boolean(*flag),
         Value::String(bytes) => wire::Value::String(Bytes::from(bytes.clone())),
-        Value::Any(bytes) => wire::Value::Any(Bytes::from(bytes.clone())),
+        Value::Any(_) => wire::Value::Any(Bytes::from(value.to_yson().map_err(|error| {
+            ApiError::Conversion(format!(
+                "refused before sending: column {column:?}: {}",
+                message(error)
+            ))
+        })?)),
     })
 }
 
-/// Refuses bytes that are not exactly one YSON value, binary or text.
-fn check_one_yson_value(column: &str, bytes: &[u8]) -> ApiResult<()> {
-    use ytsaurus_yson::{YsonFormat, YsonValue, from_slice};
-
-    let binary = match from_slice::<YsonValue>(bytes, YsonFormat::Binary) {
-        Ok(_) => return Ok(()),
-        Err(error) => error,
-    };
-    from_slice::<YsonValue>(bytes, YsonFormat::Text)
-        .map(|_| ())
-        .map_err(|text| {
-            ApiError::Conversion(format!(
-                "refused before sending: column {column:?} holds a Value::Any that is not \
-                 one YSON value (binary: {binary}; text: {text})"
-            ))
-        })
-}
-
-fn from_wire_value(value: &wire::Value) -> Value {
-    match value {
+/// A wire `Any` or `Composite` is YSON, read with [`Value::from_yson`] as the
+/// HTTP client reads the same column: a stored scalar is the scalar, `#` is
+/// null, a list or a map is binary YSON with map keys sorted.
+fn from_wire_value(column: &str, value: &wire::Value) -> ApiResult<Value> {
+    Ok(match value {
         wire::Value::Null => Value::Null,
         wire::Value::Int64(number) => Value::Int64(*number),
         wire::Value::Uint64(number) => Value::Uint64(*number),
         wire::Value::Double(number) => Value::Double(*number),
         wire::Value::Boolean(flag) => Value::Boolean(*flag),
         wire::Value::String(bytes) => Value::String(bytes.to_vec()),
-        // Composite has no neutral counterpart — the interface says so — and
-        // its payload is YSON either way, so it arrives as `Any` rather than
-        // being dropped.
-        wire::Value::Any(bytes) | wire::Value::Composite(bytes) => Value::Any(bytes.to_vec()),
+        wire::Value::Any(bytes) | wire::Value::Composite(bytes) => Value::from_yson(bytes)
+            .map_err(|error| {
+                ApiError::Conversion(format!(
+                    "column {column:?} in the reply: {}",
+                    message(error)
+                ))
+            })?,
+    })
+}
+
+/// The text of a conversion error, without the variant's own prefix.
+fn message(error: ApiError) -> String {
+    match error {
+        ApiError::Conversion(message) => message,
+        other => other.to_string(),
     }
 }
 
@@ -155,16 +157,99 @@ mod tests {
             assert!(row_to_wire(&row, &names).is_ok(), "{valid:?}");
         }
 
-        for invalid in [&b"not a yson value"[..], b"[1;2", b"1 2"] {
+        for invalid in [
+            &b"not a yson value"[..],
+            b"[1;2",
+            b"1 2",
+            b"<a=1>{}",
+            b"{a=1;a=2}",
+        ] {
             let row = Row::new().with("v", Value::Any(invalid.to_vec()));
             let error = row_to_wire(&row, &names).unwrap_err();
             assert!(
                 matches!(&error, ApiError::Conversion(message)
-                    if message.starts_with("refused before sending: column \"v\" holds a Value::Any")),
+                    if message.starts_with("refused before sending: column \"v\": Value::Any")),
                 "{invalid:?}: {error:?}"
             );
             assert!(!error.is_retryable());
         }
+    }
+
+    #[test]
+    fn an_any_value_is_sent_as_canonical_binary_yson() {
+        let names = vec!["v".to_owned()];
+        for (sent, wire_bytes) in [
+            (
+                &b"{b=1;a=2}"[..],
+                &b"{\x01\x02a=\x02\x04;\x01\x02b=\x02\x02}"[..],
+            ),
+            (b" [1; 2] ", b"[\x02\x02;\x02\x04]"),
+            (b"2", b"\x02\x04"),
+            (b"\x02\x04", b"\x02\x04"),
+        ] {
+            let row = Row::new().with("v", Value::Any(sent.to_vec()));
+            let wire_row = row_to_wire(&row, &names).unwrap();
+            assert_eq!(
+                wire_row[0].value,
+                wire::Value::Any(Bytes::from_static(wire_bytes)),
+                "{sent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wire_any_reads_as_the_http_client_reads_it() {
+        for (stored, expected) in [
+            (&b"\x02\x04"[..], Value::Int64(2)),
+            (b"2", Value::Int64(2)),
+            (b"#", Value::Null),
+            (b"%true", Value::Boolean(true)),
+            (b"\x01\x06abc", Value::String(b"abc".to_vec())),
+            (
+                b"{b=1;a=2}",
+                Value::Any(b"{\x01\x02a=\x02\x04;\x01\x02b=\x02\x02}".to_vec()),
+            ),
+        ] {
+            let wire_row = vec![UnversionedValue::new(
+                1,
+                wire::Value::Any(Bytes::from_static(stored)),
+            )];
+            let row = row_from_wire(&wire_row, &columns()).unwrap();
+            assert_eq!(row.get("value"), Some(&expected), "{stored:?}");
+        }
+    }
+
+    /// A scalar read from an `any` column is the scalar, and goes back typed,
+    /// which the proxy refuses for an `any` column with 307. Wrapped with
+    /// `Value::to_yson`, it goes back as the `Any` it was read from.
+    #[test]
+    fn a_scalar_read_from_an_any_column_is_written_back_typed_unless_wrapped() {
+        let stored = wire::Value::Any(Bytes::from_static(b"\x02\x04"));
+        let wire_row = vec![UnversionedValue::new(1, stored.clone())];
+        let read = row_from_wire(&wire_row, &columns()).unwrap();
+        assert_eq!(read.get("value"), Some(&Value::Int64(2)));
+
+        let sent = row_to_wire(&read, &columns()).unwrap();
+        assert_eq!(sent[0].value, wire::Value::Int64(2));
+
+        let wrapped = Value::Any(read.get("value").unwrap().to_yson().unwrap());
+        let sent = row_to_wire(&Row::new().with("value", wrapped), &columns()).unwrap();
+        assert_eq!(sent[0].value, stored);
+    }
+
+    #[test]
+    fn a_wire_any_that_is_not_yson_is_an_error_naming_the_column() {
+        let wire_row = vec![UnversionedValue::new(
+            1,
+            wire::Value::Any(Bytes::from_static(b"{a=")),
+        )];
+        let error = row_from_wire(&wire_row, &columns()).unwrap_err();
+        assert!(
+            matches!(&error, ApiError::Conversion(message)
+                if message.starts_with("column \"value\" in the reply: ")),
+            "{error:?}"
+        );
+        assert!(!error.is_retryable());
     }
 
     #[test]
@@ -185,8 +270,7 @@ mod tests {
     }
 
     /// `Composite` has no neutral counterpart, and its payload is YSON either
-    /// way. Arriving as `Any` keeps the bytes; dropping it would lose a column
-    /// the cluster did send.
+    /// way: it is read like `Any` rather than dropped.
     #[test]
     fn a_composite_value_arrives_as_any_rather_than_vanishing() {
         let wire_row = vec![UnversionedValue::new(
@@ -194,7 +278,10 @@ mod tests {
             wire::Value::Composite(Bytes::from_static(b"[1;2;3]")),
         )];
         let row = row_from_wire(&wire_row, &columns()).unwrap();
-        assert_eq!(row.get("key"), Some(&Value::Any(b"[1;2;3]".to_vec())));
+        assert_eq!(
+            row.get("key"),
+            Some(&Value::Any(b"[\x02\x02;\x02\x04;\x02\x06]".to_vec()))
+        );
     }
 
     #[test]

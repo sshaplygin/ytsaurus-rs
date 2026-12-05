@@ -214,7 +214,11 @@ mod coverage_tests {
     fn test_lexer_invalid_values() {
         assert!(from_slice::<YsonValue>(b" = 1", YsonFormat::Text).is_err());
         assert!(from_slice::<bool>(b"%maybe", YsonFormat::Text).is_err());
-        assert!(from_slice::<String>(b"\"\\x4\"", YsonFormat::Text).is_err());
+        // One hex digit is a whole escape, as in upstream's `UnescapeC`.
+        assert_eq!(
+            from_slice::<String>(b"\"\\x4\"", YsonFormat::Text).unwrap(),
+            "\u{4}"
+        );
     }
 
     #[test]

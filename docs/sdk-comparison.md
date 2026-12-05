@@ -225,6 +225,7 @@ Dynamic-table rows are narrow and pre-release
 | Lookup, select, insert, delete | yes | yes | yes, pre-release: `ytsaurus_api::TableClient` over HTTP (`create_client`) or RPC (`create_rpc_client`) |
 | Mount, unmount | yes | yes | no; `raw_command` reaches them untyped |
 | Tablet transactions | native | yes, first class | RPC only; over HTTP, `Error::Unsupported` |
+| An `any` column read back | two libraries: `yt/cpp/mapreduce` reads rows over HTTP only, as `TNode` scalars (its RPC client throws "not supported yet via RPC client", `rpc_client/raw_client.cpp:1228-1258`); `yt/yt/client` over RPC returns the stored `EValueType::Any` | `yson.Unmarshal` on the stored bytes (`yt/go/wire/decode.go:275-276`; both cited at `b335ac71193e69d9e943a4d8d7dc971121331e8c`) | one mapping for both transports, `Value::from_yson`: a stored scalar reads as the scalar, a list or a map as binary YSON with sorted keys ([why](protocol-reference.md#any-columns)) |
 | Wait for a tablet state | no | `migrate.MountAndWait` | no |
 | Queues and consumers | native | yes | non-goal |
 | Query Tracker | native | yes | non-goal; reachable through `raw_command`, see below |

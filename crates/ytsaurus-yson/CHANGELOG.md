@@ -8,9 +8,20 @@ list below is that record: everything that differs from upstream `ba2044c`.
 
 ## Unreleased
 
-Comments reworded in `src/{de,lib,scan,varint}.rs` and
-`tests/{attribute,coverage,ytsaurus_protocol}_tests.rs`: history restated as what the
-code does, and `scan_value`'s doc shortened. No code changed.
+- Comments reworded in `src/{de,lib,scan,varint}.rs` and
+  `tests/{attribute,coverage,ytsaurus_protocol}_tests.rs`: history restated as what the
+  code does, and `scan_value`'s doc shortened. No code changed by this entry.
+- Binary mode also reads text tokens and whitespace (not comments) between tokens, as
+  YTsaurus's lexer does (`yt/yt/core/yson/lexer_detail.h`, ytsaurus/ytsaurus@b335ac7):
+  the HTTP proxy returns an `any` value stored as text unchanged in binary output.
+  Pure binary input decodes as before. Tests: `tests/mixed_stream_tests.rs`.
+- A text number that does not parse and reaches the end of input with no `u`
+  (`-`, `1e`, `-.`, `18446744073709551615`), or a `%` literal cut short (`%tr`),
+  is `UnexpectedEof`, not a parse error, so `scan_value` reports `Incomplete`.
+- Text tokens follow upstream (`detail.h`, `escape.cpp`): `\v` is whitespace, `%`
+  continues an unquoted string, `%+inf` reads, and quoted strings unescape `\a \b
+  \f \v \u \U` and one-digit `\x` (`\x` alone is `x`). `tests/coverage_tests.rs`
+  now expects `"\x4"` to be `\x04`, not an error.
 
 ## 0.3.1 - 2026-08-16
 

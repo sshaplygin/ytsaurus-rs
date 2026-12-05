@@ -259,7 +259,8 @@ not text:
    `unwrap_or("")`), losing the name and colliding every such attribute.
 
 Also added: `Serialize` for `YsonValue`/`YsonNode`, `Copy` on `YsonFormat`,
-`Serializer::with_buffer`/`into_output`, and the `scan` module.
+`Serializer::with_buffer`/`into_output`, the `scan` module, and text tokens in
+binary mode, as YTsaurus's own lexer reads them.
 
 The fork and the three defects are
 [reported upstream](https://github.com/ss123she/yson-rs/issues/1). Known

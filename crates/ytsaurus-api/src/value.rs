@@ -10,8 +10,13 @@
 //! should not have to know which, so the id is an implementation detail of the
 //! RPC side.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue};
+
+use crate::{Error, Result};
 
 /// One column value.
 ///
@@ -30,8 +35,18 @@ pub enum Value {
     /// `String`: a column may legitimately hold something that is not UTF-8.
     String(Vec<u8>),
     /// A YSON-encoded value of any shape: exactly one value, in binary or text
-    /// YSON. Both transports refuse anything else before sending, with
-    /// [`Error::Conversion`](crate::Error::Conversion).
+    /// YSON, without top-level attributes and with no map that repeats a key.
+    /// [`Value::to_yson_value`] refuses anything else with [`Error::Conversion`].
+    ///
+    /// A read gives `Any` only for a list or a map, as binary YSON; a stored
+    /// scalar reads back as the scalar ([`Value::from_yson_value`]), and a map
+    /// stored with a repeated key keeps the last value.
+    ///
+    /// **Over RPC, send a scalar bound for an `any` column as
+    /// `Value::Any(value.to_yson()?)`.** The RPC proxy refuses a typed scalar
+    /// there with code 307, so a row read over RPC from such a column does not
+    /// write back unchanged. HTTP accepts both
+    /// ([why](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#any-columns)).
     Any(Vec<u8>),
 }
 
@@ -79,6 +94,262 @@ impl Value {
 
     pub fn is_null(&self) -> bool {
         matches!(self, Self::Null)
+    }
+
+    /// Maps one decoded YSON value onto a column value: the mapping both
+    /// transports read with.
+    ///
+    /// `#` is [`Value::Null`]; an integer, a double, a boolean or a string is
+    /// the matching scalar; a list or a map is [`Value::Any`] holding its
+    /// binary YSON, map keys sorted. Top-level attributes are dropped, as a
+    /// table value cannot have them; nested ones stay in the encoding.
+    ///
+    /// ```
+    /// use ytsaurus_api::Value;
+    /// use ytsaurus_yson::{YsonNode, YsonValue};
+    ///
+    /// let two = YsonValue { attributes: None, node: YsonNode::Int64(2) };
+    /// assert_eq!(Value::from_yson_value(&two), Value::Int64(2));
+    /// ```
+    pub fn from_yson_value(value: &YsonValue) -> Self {
+        match &value.node {
+            YsonNode::Entity => Self::Null,
+            YsonNode::Int64(number) => Self::Int64(*number),
+            YsonNode::Uint64(number) => Self::Uint64(*number),
+            YsonNode::Double(number) => Self::Double(*number),
+            YsonNode::Boolean(flag) => Self::Boolean(*flag),
+            YsonNode::String(bytes) => Self::String(bytes.clone()),
+            YsonNode::List(_) | YsonNode::Map(_) => match encode_binary(&value.node) {
+                Ok(bytes) => Self::Any(bytes),
+                // `YsonNode`'s `Serialize` has no failing path.
+                Err(_) => Self::Null,
+            },
+        }
+    }
+
+    /// Parses exactly one YSON value, binary or text, and maps it with
+    /// [`Value::from_yson_value`]. The result is always accepted by
+    /// [`Value::to_yson`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Conversion`] if `bytes` is not exactly one YSON value in
+    /// either encoding; the message names both parse errors.
+    ///
+    /// ```
+    /// use ytsaurus_api::Value;
+    ///
+    /// assert_eq!(Value::from_yson(b"\x02\x04")?, Value::Int64(2));
+    /// assert_eq!(Value::from_yson(b"2")?, Value::Int64(2));
+    /// assert_eq!(Value::from_yson(b"#")?, Value::Null);
+    /// assert_eq!(Value::from_yson(b"{b=1;a=2}")?, Value::from_yson(b"{a=2;b=1}")?);
+    /// assert_eq!(Value::from_yson(b"<a=1>[1]")?, Value::from_yson(b"[1]")?);
+    /// assert!(Value::from_yson(b"1 2").is_err());
+    /// # Ok::<(), ytsaurus_api::Error>(())
+    /// ```
+    pub fn from_yson(bytes: &[u8]) -> Result<Self> {
+        Ok(Self::from_yson_value(&parse_one(bytes, "the bytes are")?.0))
+    }
+
+    /// The value as a YSON node: the mapping both transports write with. A
+    /// scalar becomes its node, [`Value::Null`] becomes `#`, and
+    /// [`Value::Any`] is parsed, binary first and then text. For every value
+    /// [`Value::from_yson_value`] returns, this gives back the node it read,
+    /// top-level attributes aside.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Conversion`] if a [`Value::Any`] is not exactly one YSON value
+    /// in either encoding; has top-level attributes, empty ones included
+    /// (`<a=1>{}`, `<>{}`), which the cluster refuses on both transports with
+    /// "Table values cannot have top-level attributes" (observed on a local
+    /// cluster); or repeats a key in a map or an attribute map at any depth
+    /// (`{a=1;a=2}`), which a decoded node cannot hold.
+    pub fn to_yson_value(&self) -> Result<YsonValue> {
+        let node = match self {
+            Self::Null => YsonNode::Entity,
+            Self::Int64(number) => YsonNode::Int64(*number),
+            Self::Uint64(number) => YsonNode::Uint64(*number),
+            Self::Double(number) => YsonNode::Double(*number),
+            Self::Boolean(flag) => YsonNode::Boolean(*flag),
+            Self::String(bytes) => YsonNode::String(bytes.clone()),
+            Self::Any(bytes) => {
+                let (value, format) = parse_one(bytes, "Value::Any is")?;
+                // The parser drops an empty `<>`, so look at the bytes too: `<`
+                // is not a binary marker, and only attributes start with it.
+                // Whitespace is the parser's: `\t`, `\n`, `\v`, `\f`, `\r`, space.
+                let first = bytes
+                    .iter()
+                    .find(|byte| !matches!(byte, b'\t'..=b'\r' | b' '));
+                if value.attributes.is_some() || first == Some(&b'<') {
+                    return Err(Error::Conversion(
+                        "Value::Any has top-level attributes, which a table value cannot have"
+                            .to_owned(),
+                    ));
+                }
+                // A decoded map keeps one value per key, so a repeated key
+                // would be sent as different data than the caller wrote.
+                if let Ok(RepeatedKey(Some(key))) = ytsaurus_yson::from_slice(bytes, format) {
+                    return Err(Error::Conversion(format!(
+                        "Value::Any repeats the key {:?} in one map, and only one of its \
+                         values would be sent",
+                        String::from_utf8_lossy(&key)
+                    )));
+                }
+                return Ok(value);
+            }
+        };
+        Ok(YsonValue {
+            attributes: None,
+            node,
+        })
+    }
+
+    /// The value as binary YSON, from [`Value::to_yson_value`]. Canonical: map
+    /// keys come out sorted.
+    ///
+    /// # Errors
+    ///
+    /// As [`Value::to_yson_value`].
+    ///
+    /// ```
+    /// use ytsaurus_api::Value;
+    ///
+    /// assert_eq!(Value::Int64(2).to_yson()?, b"\x02\x04");
+    /// let any = Value::Any(b"{b=1;a=2}".to_vec());
+    /// assert_eq!(any.to_yson()?, Value::Any(b"{a=2;b=1}".to_vec()).to_yson()?);
+    /// # Ok::<(), ytsaurus_api::Error>(())
+    /// ```
+    pub fn to_yson(&self) -> Result<Vec<u8>> {
+        encode_binary(&self.to_yson_value()?)
+            .map_err(|error| Error::Conversion(format!("cannot encode as binary YSON: {error}")))
+    }
+}
+
+/// Parses exactly one YSON value, binary first and then text, and says which
+/// encoding read it.
+fn parse_one(bytes: &[u8], subject: &str) -> Result<(YsonValue, YsonFormat)> {
+    match ytsaurus_yson::from_slice(bytes, YsonFormat::Binary) {
+        Ok(value) => Ok((value, YsonFormat::Binary)),
+        Err(binary) => match ytsaurus_yson::from_slice(bytes, YsonFormat::Text) {
+            Ok(value) => Ok((value, YsonFormat::Text)),
+            Err(text) => Err(Error::Conversion(format!(
+                "{subject} not one YSON value (binary: {binary}; text: {text})"
+            ))),
+        },
+    }
+}
+
+fn encode_binary(
+    value: &impl serde::Serialize,
+) -> std::result::Result<Vec<u8>, ytsaurus_yson::YsonError> {
+    let mut serializer = ytsaurus_yson::ser::Serializer::with_buffer(Vec::new(), true);
+    value.serialize(&mut serializer)?;
+    Ok(serializer.into_output())
+}
+
+/// The first key a YSON value repeats within one map or one attribute map, at
+/// any depth. The deserializer hands an attribute name to a map visitor with
+/// an `@` in front, so a repeated attribute is reported as `@name`.
+struct RepeatedKey(Option<Vec<u8>>);
+
+impl<'de> Deserialize<'de> for RepeatedKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(RepeatedKeyVisitor)
+    }
+}
+
+struct RepeatedKeyVisitor;
+
+impl<'de> Visitor<'de> for RepeatedKeyVisitor {
+    type Value = RepeatedKey;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("any YSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<RepeatedKey, E> {
+        Ok(RepeatedKey(None))
+    }
+
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<RepeatedKey, E> {
+        Ok(RepeatedKey(None))
+    }
+
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<RepeatedKey, E> {
+        Ok(RepeatedKey(None))
+    }
+
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<RepeatedKey, E> {
+        Ok(RepeatedKey(None))
+    }
+
+    fn visit_str<E>(self, _: &str) -> std::result::Result<RepeatedKey, E> {
+        Ok(RepeatedKey(None))
+    }
+
+    fn visit_bytes<E>(self, _: &[u8]) -> std::result::Result<RepeatedKey, E> {
+        Ok(RepeatedKey(None))
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<RepeatedKey, E> {
+        Ok(RepeatedKey(None))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(
+        self,
+        mut seq: A,
+    ) -> std::result::Result<RepeatedKey, A::Error> {
+        let mut repeated = None;
+        while let Some(RepeatedKey(found)) = seq.next_element()? {
+            repeated = repeated.or(found);
+        }
+        Ok(RepeatedKey(repeated))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut map: A,
+    ) -> std::result::Result<RepeatedKey, A::Error> {
+        let mut seen = HashSet::new();
+        let mut repeated = None;
+        while let Some(Key(key)) = map.next_key()? {
+            let RepeatedKey(found) = map.next_value()?;
+            repeated = repeated.or(found);
+            if repeated.is_none() && seen.contains(&key) {
+                repeated = Some(key);
+            } else {
+                seen.insert(key);
+            }
+        }
+        Ok(RepeatedKey(repeated))
+    }
+}
+
+/// A map key or attribute name, as bytes.
+struct Key(Vec<u8>);
+
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct KeyVisitor;
+
+        impl Visitor<'_> for KeyVisitor {
+            type Value = Key;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a map key")
+            }
+
+            fn visit_str<E>(self, key: &str) -> std::result::Result<Key, E> {
+                Ok(Key(key.as_bytes().to_vec()))
+            }
+
+            fn visit_bytes<E>(self, key: &[u8]) -> std::result::Result<Key, E> {
+                Ok(Key(key.to_vec()))
+            }
+        }
+
+        deserializer.deserialize_any(KeyVisitor)
     }
 }
 
@@ -273,6 +544,158 @@ mod tests {
     fn display_is_readable_and_does_not_choke_on_binary() {
         let row = Row::new().with("key", 1i64).with("blob", vec![0xff, 0x00]);
         assert_eq!(row.to_string(), r#"{key=Int64(1), blob=<2 bytes>}"#);
+    }
+
+    fn assert_refused(result: Result<impl fmt::Debug>, expected: &str) {
+        match result {
+            Err(error @ Error::Conversion(_)) => {
+                assert!(!error.is_retryable());
+                let message = error.to_string();
+                assert!(message.contains(expected), "{message}");
+            }
+            other => panic!("expected a conversion error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_variant_survives_the_round_trip_through_yson() {
+        let values = [
+            Value::Null,
+            Value::Int64(-7),
+            Value::Uint64(u64::MAX),
+            Value::Double(1.5),
+            Value::Boolean(true),
+            Value::String(vec![0xff, 0x00, b'a']),
+            Value::Any(b"[\x02\x02;\x02\x04]".to_vec()),
+            Value::Any(b"{\x01\x02a=\x02\x04;\x01\x02b=\x02\x02}".to_vec()),
+        ];
+        for value in values {
+            let encoded = value.to_yson().unwrap();
+            assert_eq!(Value::from_yson(&encoded).unwrap(), value, "{encoded:?}");
+            assert_eq!(
+                Value::from_yson_value(&value.to_yson_value().unwrap()),
+                value
+            );
+        }
+    }
+
+    #[test]
+    fn scalars_read_as_scalars_in_either_encoding() {
+        assert_eq!(Value::from_yson(b"\x02\x04").unwrap(), Value::Int64(2));
+        assert_eq!(Value::from_yson(b"2").unwrap(), Value::Int64(2));
+        assert_eq!(Value::from_yson(b"#").unwrap(), Value::Null);
+        assert_eq!(Value::from_yson(b"%true").unwrap(), Value::Boolean(true));
+        assert_eq!(Value::from_yson(b"3u").unwrap(), Value::Uint64(3));
+        assert_eq!(Value::from_yson(b"x").unwrap(), Value::from("x"));
+    }
+
+    #[test]
+    fn a_map_reads_as_binary_yson_with_sorted_keys() {
+        assert_eq!(
+            Value::from_yson(b"{b=1;a=2}").unwrap(),
+            Value::Any(b"{\x01\x02a=\x02\x04;\x01\x02b=\x02\x02}".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_list_reads_as_binary_yson() {
+        assert_eq!(
+            Value::from_yson(b"[1;2]").unwrap(),
+            Value::Any(b"[\x02\x02;\x02\x04]".to_vec())
+        );
+    }
+
+    #[test]
+    fn top_level_attributes_on_a_read_value_are_dropped() {
+        for (read, plain) in [
+            (&b"<a=1>2"[..], &b"2"[..]),
+            (b"<a=1>#", b"#"),
+            (b"<a=1>[1]", b"[1]"),
+            (b"<\x01\x02a=\x02\x02>{b=[<c=1>2]}", b"{b=[<c=1>2]}"),
+        ] {
+            let value = Value::from_yson(read).unwrap();
+            assert_eq!(value, Value::from_yson(plain).unwrap(), "{read:?}");
+            // What a read gives, a write takes.
+            assert_eq!(Value::from_yson(&value.to_yson().unwrap()).unwrap(), value);
+        }
+        assert_eq!(
+            Value::from_yson(b"<a=1>[1]").unwrap(),
+            Value::Any(b"[\x02\x02]".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_repeated_map_key_is_refused_on_write() {
+        for input in [
+            &b"{a=1;a=2}"[..],
+            b"{\x01\x02a=\x02\x02;\x01\x02a=\x02\x04}",
+            b"[1;{b=2;a=1;a=2}]",
+            b"{x={a=1;a=2}}",
+        ] {
+            assert_refused(
+                Value::Any(input.to_vec()).to_yson_value(),
+                "Value::Any repeats the key \"a\" in one map",
+            );
+            assert_refused(Value::Any(input.to_vec()).to_yson(), "repeats the key");
+        }
+        // A nested attribute map is a map too.
+        assert_refused(
+            Value::Any(b"[<a=1;a=2>3]".to_vec()).to_yson(),
+            "repeats the key \"@a\"",
+        );
+        // The same key in two different maps is not a repeat.
+        assert!(
+            Value::Any(b"{a=1;b={a=2};c=[{a=3};{a=4}]}".to_vec())
+                .to_yson()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_repeated_map_key_read_keeps_the_last_value() {
+        assert_eq!(
+            Value::from_yson(b"{a=1;a=2}").unwrap(),
+            Value::Any(b"{\x01\x02a=\x02\x04}".to_vec())
+        );
+    }
+
+    #[test]
+    fn any_in_text_is_written_as_canonical_binary() {
+        assert_eq!(
+            Value::Any(b"{b=1;a=2}".to_vec()).to_yson().unwrap(),
+            b"{\x01\x02a=\x02\x04;\x01\x02b=\x02\x02}"
+        );
+        assert_eq!(Value::Any(b"#".to_vec()).to_yson().unwrap(), b"#");
+        assert_eq!(Value::Null.to_yson().unwrap(), b"#");
+    }
+
+    #[test]
+    fn any_with_nested_attributes_is_accepted() {
+        assert!(Value::Any(b"[<a=1>2]".to_vec()).to_yson().is_ok());
+    }
+
+    #[test]
+    fn invalid_yson_is_a_conversion_error() {
+        for input in [&b""[..], b"{a=", b"1 2", b"\x02"] {
+            assert_refused(Value::from_yson(input), "not one YSON value (binary: ");
+            assert_refused(
+                Value::Any(input.to_vec()).to_yson_value(),
+                "Value::Any is not one YSON value (binary: ",
+            );
+            assert_refused(Value::Any(input.to_vec()).to_yson(), "; text: ");
+        }
+    }
+
+    #[test]
+    fn any_with_top_level_attributes_is_refused() {
+        // `\v` is whitespace to the parser, so it must be to the check too.
+        for input in [&b"<a=1>{}"[..], b"<a=1>2", b"<>[1]", b" <>1", b"\x0b<>[1]"] {
+            assert_refused(
+                Value::Any(input.to_vec()).to_yson_value(),
+                "top-level attributes",
+            );
+            assert_refused(Value::Any(input.to_vec()).to_yson(), "top-level attributes");
+        }
     }
 
     #[test]

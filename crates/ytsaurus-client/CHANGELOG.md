@@ -34,6 +34,12 @@
   attribute that does not encode, an incomplete Skiff stream) is the new
   `ClientError::Encode`, "refused before sending", naming the command. It was
   `Decode`, whose message said a response could not be decoded.
+- Lookups and selects read a row whose `any` value is stored as text, as RPC
+  clients store it; it failed with "Invalid binary marker". Values map through
+  `Value::from_yson_value` and `to_yson_value`, which also refuse a
+  `Value::Any` with top-level attributes or a repeated map key before sending.
+- `select_rows_dynamic` names `select_rows` in a `Decode` error, not
+  `lookup_rows`.
 
 ## 0.3.1 - 2026-08-16
 

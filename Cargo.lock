@@ -1646,6 +1646,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.19",
+ "ytsaurus-yson",
 ]
 
 [[package]]
@@ -1722,7 +1723,6 @@ dependencies = [
  "tokio",
  "ytsaurus-api",
  "ytsaurus-proto",
- "ytsaurus-yson",
 ]
 
 [[package]]

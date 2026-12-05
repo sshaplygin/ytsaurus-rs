@@ -36,8 +36,8 @@ pub enum Scan {
 
 /// Returns the length of the first complete YSON value in `input`.
 ///
-/// The returned length includes leading whitespace and comments (text format
-/// only), so `&input[..len]` can go straight to [`crate::from_slice`]. A
+/// The returned length includes leading whitespace, and comments in text
+/// format, so `&input[..len]` can go straight to [`crate::from_slice`]. A
 /// leading item separator is *not* consumed: strip it before calling.
 ///
 /// # Errors
@@ -288,9 +288,55 @@ mod tests {
     }
 
     #[test]
+    fn scans_text_tokens_in_binary_mode() {
+        assert_eq!(complete(b"2;", YsonFormat::Binary), 1);
+        assert_eq!(complete(b" -1 ;", YsonFormat::Binary), 3);
+        assert_eq!(complete(b"%true;", YsonFormat::Binary), 5);
+        assert_eq!(complete(b"[\x02\x04;2u;1.5]", YsonFormat::Binary), 11);
+        assert_eq!(complete(b"[ \x02\x04 ; x ]", YsonFormat::Binary), 10);
+
+        // {a={b=1;a=2}};{a=#}, the first with a binary key and a text value.
+        let one = b"{\x01\x02a={b=1;a=2}}";
+        let mut two = one.to_vec();
+        two.extend_from_slice(b";{a=#}");
+        assert_eq!(complete(one, YsonFormat::Binary), one.len());
+        assert_eq!(complete(&two, YsonFormat::Binary), one.len());
+    }
+
+    #[test]
+    fn a_cut_inside_a_text_token_is_incomplete() {
+        // Every text token is cut somewhere here: `-`, `1.5e`, `%fal`, `%`,
+        // `"q`, `ide`, `-.`, `%+`, a uint64 above `i64::MAX` before its `u`.
+        // None of those cuts is malformed input.
+        let mixed = b"{\x01\x02a=[-12;1.5e3;%false;\"q\";2u;ident;18446744073709551615u;-.5;\
+                      %+inf;b%c];b=%true}";
+        let text = b"{a=[-12;1.5e3;%false;\"q\";2u;ident;18446744073709551615u;-.5;\
+                     %+inf;b%c];b=%true}";
+        for (full, format) in [(&mixed[..], YsonFormat::Binary), (text, YsonFormat::Text)] {
+            assert_eq!(complete(full, format), full.len());
+            for cut in 0..full.len() {
+                assert_eq!(
+                    scan_value(&full[..cut], format).expect("no error"),
+                    Scan::Incomplete,
+                    "{format:?} cut at {cut}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rejects_malformed_input() {
         // Undefined marker.
         assert!(scan_value(&[0x07], YsonFormat::Binary).is_err());
+        // Comments are not read in binary mode.
+        assert!(scan_value(b"/* c */\x02\x02", YsonFormat::Binary).is_err());
+        assert!(scan_value(b"[\x02\x02;/]", YsonFormat::Binary).is_err());
+        // A malformed text literal inside a binary list.
+        assert!(scan_value(b"[%x]", YsonFormat::Binary).is_err());
+        // A number that does not parse and does not reach the end of the input.
+        assert!(scan_value(b"[18446744073709551616u]", YsonFormat::Binary).is_err());
+        assert!(scan_value(b"[-.]", YsonFormat::Binary).is_err());
+        assert!(scan_value(b"[18446744073709551615]", YsonFormat::Binary).is_err());
         // Map with no `=`.
         assert!(scan_value(b"{a 1}", YsonFormat::Text).is_err());
         // Closing bracket with nothing open.

@@ -16,9 +16,16 @@ in a patch release. The scope is deliberately narrow: transactions,
 - Through `TableClient`, a rowset that does not encode or decode is
   `Error::Conversion`, and a malformed packet, protobuf or protocol answer
   `Error::Local`; both were a retryable `Error::Transport`.
-- A `Value::Any` that is not one YSON value, binary or text, is refused before
-  sending with `Error::Conversion`, as over HTTP; the cluster refused it after
-  a round trip.
+- A `Value::Any` is sent as canonical binary YSON (`Value::to_yson`), as HTTP
+  stores it. One that is not one YSON value, has top-level attributes or
+  repeats a map key is refused before sending with `Error::Conversion`.
+- **Reads changed:** `Any` and `Composite` decode with `Value::from_yson`, as
+  over HTTP. A stored scalar is the scalar (`Int64(2)`, not
+  `Any(b"\x02\x04")`), `#` is `Null`, a list or a map is binary YSON with
+  sorted keys; bytes that do not parse are `Error::Conversion`.
+- **A row read from an `any` column holding a scalar no longer writes back
+  unchanged:** the scalar is sent typed, and the proxy refuses a typed scalar
+  in an `any` column with 307. Send `Value::Any(value.to_yson()?)` there.
 
 ## 0.3.1 - 2026-08-16
 

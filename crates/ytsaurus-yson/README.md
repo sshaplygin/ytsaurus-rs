@@ -83,7 +83,7 @@ The markers this crate implements, from the
 ## Testing
 
 ```sh
-cargo test -p ytsaurus-yson      # 99 tests
+cargo test -p ytsaurus-yson
 cargo bench -p ytsaurus-yson     # see BENCHMARKS.md
 ```
 
