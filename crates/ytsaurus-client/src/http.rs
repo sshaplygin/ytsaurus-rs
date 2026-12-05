@@ -161,6 +161,31 @@ const NO_TRANSACTION: &[&str] = &[
     "poll_job_shell",
 ];
 
+/// Commands whose `transaction_id` the proxy looks up only among its sticky
+/// transactions, so a client bound to a transaction is refused them before
+/// anything is sent ([`Transport::in_transaction`]).
+///
+/// Read from `yt/yt/client/driver` at `ytsaurus/ytsaurus@b335ac7`: commands
+/// whose options derive from `TTabletTransactionOptions` resolve the id through
+/// `TTabletReadCommandBase::GetClientBase` or
+/// `TTabletWriteCommandBase::GetTransaction` (`command-inl.h`), and `lock_rows`
+/// reads the pool itself (`table_commands.cpp`). A master transaction from
+/// `Client::start_transaction` is never in that pool, so each would be answered
+/// with 11000 ([dynamic tables over
+/// HTTP](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#dynamic-tables-over-http)).
+/// `advance_consumer` is the older name of `advance_queue_consumer`.
+const STICKY_TRANSACTION_ONLY: &[&str] = &[
+    "lookup_rows",
+    "select_rows",
+    "explain_query",
+    "insert_rows",
+    "delete_rows",
+    "lock_rows",
+    "push_queue_producer",
+    "advance_queue_consumer",
+    "advance_consumer",
+];
+
 /// Whether `command` is one the blanket transaction stamp skips. Also read by
 /// `Client::execute_batch` for each part, so that the list exists once.
 pub(crate) fn takes_no_transaction(command: &str) -> bool {
@@ -777,7 +802,7 @@ impl Transport {
             _ => None,
         };
 
-        let stamped = self.in_transaction(command, parameters);
+        let stamped = self.in_transaction(command, parameters)?;
         let parameters = stamped.as_ref().unwrap_or(parameters);
 
         let base = self.base_for(repeatable);
@@ -807,23 +832,36 @@ impl Transport {
     ///
     /// A command that already names a transaction keeps it
     /// (`commit_transaction` and its siblings). A command with no transaction
-    /// to be in ([`NO_TRANSACTION`]) is left alone.
-    fn in_transaction(&self, command: &str, parameters: &YsonValue) -> Option<YsonValue> {
-        let id = self.transaction.as_ref()?;
+    /// to be in ([`NO_TRANSACTION`]) is left alone. A command the proxy
+    /// resolves only among its sticky transactions
+    /// ([`STICKY_TRANSACTION_ONLY`]) fails with
+    /// [`ClientError::BoundTransaction`], before the heavy-proxy lookup and
+    /// before anything is sent.
+    fn in_transaction(&self, command: &str, parameters: &YsonValue) -> Result<Option<YsonValue>> {
+        let Some(id) = self.transaction.as_ref() else {
+            return Ok(None);
+        };
 
         if takes_no_transaction(command) {
-            return None;
+            return Ok(None);
         }
 
         if let ytsaurus_yson::YsonNode::Map(m) = &parameters.node
             && m.contains_key(TRANSACTION_ID.as_bytes())
         {
-            return None;
+            return Ok(None);
+        }
+
+        if STICKY_TRANSACTION_ONLY.contains(&command) {
+            return Err(ClientError::BoundTransaction {
+                command: command.to_owned(),
+                transaction: id.clone(),
+            });
         }
 
         let mut tagged = parameters.clone();
         insert(&mut tagged, TRANSACTION_ID, string(id));
-        Some(tagged)
+        Ok(Some(tagged))
     }
 
     /// Which address one command is sent to.
@@ -1093,7 +1131,7 @@ impl Transport {
         command: &str,
         parameters: &YsonValue,
     ) -> Result<ureq::Body> {
-        let stamped = self.in_transaction(command, parameters);
+        let stamped = self.in_transaction(command, parameters)?;
         let parameters = stamped.as_ref().unwrap_or(parameters);
 
         // Through `retry::run` for the span; `Repeatable::Heavy` caps it at one
@@ -1139,7 +1177,7 @@ impl Transport {
         parameters: &YsonValue,
         rows: &mut dyn std::io::Read,
     ) -> Result<Vec<u8>> {
-        let stamped = self.in_transaction(command, parameters);
+        let stamped = self.in_transaction(command, parameters)?;
         let parameters = stamped.as_ref().unwrap_or(parameters);
 
         // One attempt, as in `open`, but the span covers the whole transfer. A
@@ -2577,6 +2615,7 @@ mod tests {
         let params = map([("path", string("//tmp/out"))]);
         let stamped = transport(Some("3-5d231-10001-db88"))
             .in_transaction("write_table", &params)
+            .expect("not refused")
             .expect("stamped");
 
         assert_eq!(
@@ -2589,7 +2628,12 @@ mod tests {
     fn an_unbound_client_leaves_the_parameters_alone() {
         // `None` rather than a copy: this is every command's hot path.
         let params = map([("path", string("//tmp/out"))]);
-        assert!(transport(None).in_transaction("get", &params).is_none());
+        assert!(
+            transport(None)
+                .in_transaction("get", &params)
+                .expect("not refused")
+                .is_none()
+        );
     }
 
     #[test]
@@ -2602,6 +2646,7 @@ mod tests {
         assert!(
             transport(Some("some-other-one"))
                 .in_transaction("commit_transaction", &params)
+                .expect("not refused")
                 .is_none()
         );
     }
@@ -2623,10 +2668,84 @@ mod tests {
             "abort_operation",
         ] {
             assert!(
-                bound.in_transaction(command, &params).is_none(),
+                bound
+                    .in_transaction(command, &params)
+                    .expect("not refused")
+                    .is_none(),
                 "{command} was stamped with a transaction id"
             );
         }
+    }
+
+    #[test]
+    fn a_bound_client_refuses_every_sticky_only_command_unless_it_names_a_transaction() {
+        let bound = transport(Some("3-5d231-10001-db88"));
+        let params = map([("path", string("//tmp/t"))]);
+
+        for &command in STICKY_TRANSACTION_ONLY {
+            let refused = bound.in_transaction(command, &params);
+            assert!(
+                matches!(
+                    &refused,
+                    Err(ClientError::BoundTransaction { command: c, transaction })
+                        if c == command && transaction == "3-5d231-10001-db88"
+                ),
+                "{command}: {refused:?}"
+            );
+        }
+
+        // A transaction named in the parameters is the caller's choice: a
+        // sticky tablet transaction, say, which the proxy can find.
+        let named = map([
+            ("path", string("//tmp/t")),
+            ("transaction_id", string("the-one-i-meant")),
+        ]);
+        assert!(
+            bound
+                .in_transaction("insert_rows", &named)
+                .expect("not refused")
+                .is_none()
+        );
+
+        // Neighbours that are not resolved in the sticky pool are stamped.
+        for command in ["trim_rows", "mount_table", "read_table"] {
+            assert!(
+                bound
+                    .in_transaction(command, &params)
+                    .expect("not refused")
+                    .is_some(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_raw_sticky_only_command_from_a_bound_client_is_refused_before_connecting() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = crate::Client::new(&format!("http://{}", listener.local_addr().unwrap()))
+            .with_timeout(Duration::from_secs(1))
+            .with_transaction("3-5d231-10001-db88");
+
+        let error = client
+            .raw_command(
+                Method::Get,
+                "explain_query",
+                &map([("query", string("* from [//tmp/t]"))]),
+                None,
+            )
+            .expect_err("refused");
+        assert!(
+            matches!(&error, ClientError::BoundTransaction { command, .. } if command == "explain_query"),
+            "{error:?}"
+        );
+        assert!(!crate::retry::is_retriable(&error), "{error}");
+
+        let accepted = listener.accept().map(|_| ());
+        assert!(
+            matches!(&accepted, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "a request reached the listener: {accepted:?}"
+        );
     }
 
     /// A real self-signed CA, generated for these tests with `openssl req
@@ -4069,6 +4188,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert!(
             transport(Some("3-5d231-10001-db88"))
                 .in_transaction("start_operation", &params)
+                .expect("not refused")
                 .is_some()
         );
     }

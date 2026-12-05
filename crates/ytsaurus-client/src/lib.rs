@@ -619,8 +619,10 @@ impl Client {
 
     /// Binds this client to an existing transaction.
     ///
-    /// Every command it then sends happens inside that transaction. Nothing
-    /// pings it on this path, so it expires unless its owner or
+    /// Every command it then sends happens inside that transaction, except the
+    /// dynamic-table and queue commands, the `*_rows_dynamic` methods among
+    /// them, which fail with [`ClientError::BoundTransaction`] before they are
+    /// sent. Nothing pings it on this path, so it expires unless its owner or
     /// [`Client::ping_transaction`] keeps it alive; finish it with
     /// [`Client::commit_transaction`] or [`Client::abort_transaction`]. No round
     /// trip and no thread, unlike [`Client::attach_transaction`].

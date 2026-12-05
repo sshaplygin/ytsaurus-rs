@@ -183,6 +183,7 @@ once.
 | Wait for a waitable lock | `GetAcquiredFuture()` | no helper | yes, with a mandatory deadline |
 | Unlock | yes | yes | no |
 | Child-key / attribute locks | yes | yes | no: whole-node only |
+| Dynamic-table rows on the handle | no: `IClient` only | no: `TabletTx` only | refused before sending, over HTTP |
 
 `Transaction::detach` stops the keep-alive and leaves the transaction running;
 `attach_transaction` turns the id into a pinging handle elsewhere, reading the
@@ -204,6 +205,14 @@ by-id commands.
   start eats a larger share of it: no setting
   ([why](protocol-reference.md#transactions)).
 - Go's `Tx.Finished()` is pushed; `Transaction::is_lost` is polled: no setting.
+- Neither official client has lookup, select, insert or delete rows on a master
+  transaction: C++ declares them on
+  [`IClient`](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/cpp/mapreduce/interface/client.h#L280),
+  not on `ITransaction`, and Go's
+  [`Tx`](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/go/yt/interface.go#L1344)
+  has no `TabletClient`. A `Transaction` derefs to `Client`, so the HTTP client
+  refuses them at run time instead; the proxy would answer 11000
+  ([why](protocol-reference.md#dynamic-tables-over-http)).
 
 ## Dynamic tables, administration, the rest
 

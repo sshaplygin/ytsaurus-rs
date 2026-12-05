@@ -180,6 +180,34 @@ pub enum ClientError {
         reason: String,
     },
 
+    /// Refused by this client before anything was sent: the client is bound to
+    /// a transaction ([`Client::with_transaction`](crate::Client::with_transaction),
+    /// a [`Transaction`](crate::Transaction)'s client), and the command is a
+    /// dynamic-table or queue command, which cannot run inside it over HTTP.
+    ///
+    /// The proxy looks such a command's `transaction_id` up only among its
+    /// sticky transactions, which a master transaction from
+    /// [`Client::start_transaction`](crate::Client::start_transaction) is never
+    /// in, and answers 11000
+    /// ([dynamic tables over HTTP](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#dynamic-tables-over-http)).
+    /// Send it from a client with no transaction bound, where each call is its
+    /// own tablet transaction, or name a transaction in the parameters of
+    /// [`Client::raw_command`](crate::Client::raw_command).
+    #[error(
+        "{command}: this client is bound to transaction {transaction}, and over \
+         HTTP a dynamic-table or queue command cannot run inside it: the proxy \
+         looks the id up only among its sticky transactions and answers 11000. \
+         Send it from a client with no transaction bound, where each call is \
+         its own tablet transaction, or use the RPC transport for a tablet \
+         transaction."
+    )]
+    BoundTransaction {
+        /// The API command that was refused.
+        command: String,
+        /// The transaction the client is bound to.
+        transaction: String,
+    },
+
     /// Refused by this client: the environment did not describe a cluster, a
     /// call or its arguments failed a local check before the request was sent,
     /// or [`Client::lock_waiting`](crate::Client::lock_waiting) ran out of time.

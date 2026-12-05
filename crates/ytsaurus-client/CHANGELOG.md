@@ -22,6 +22,10 @@
   UTF-8 is `Decode`, as malformed JSON already was.
 - An `Http` error quotes the length of a non-UTF-8 body in bytes, not the
   length of its text after invalid bytes became U+FFFD.
+- A client bound to a transaction refuses dynamic-table and queue commands,
+  the `*_rows_dynamic` methods and `raw_command` alike, with the new
+  `ClientError::BoundTransaction` (`Error::Unsupported` through `TableClient`)
+  before sending: over HTTP the proxy answered 11000 to each of them.
 
 ## 0.3.1 - 2026-08-16
 
