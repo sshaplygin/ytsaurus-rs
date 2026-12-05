@@ -8,6 +8,12 @@ this crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This crate is **pre-release**: the interface both transports implement has not
 settled, the version is 0.x, and the API may change in a patch release.
 
+## Unreleased
+
+- Added `Error::Local`, a refusal in the caller's process that will repeat,
+  and `Error::local_from`. **`Error` is now `#[non_exhaustive]`: a `match` on
+  it needs a `_` arm.**
+
 ## 0.3.1 - 2026-08-16
 
 No changes to this crate beyond the version, which tracks the workspace.

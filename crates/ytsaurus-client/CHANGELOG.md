@@ -26,6 +26,10 @@
   the `*_rows_dynamic` methods and `raw_command` alike, with the new
   `ClientError::BoundTransaction` (`Error::Unsupported` through `TableClient`)
   before sending: over HTTP the proxy answered 11000 to each of them.
+- Through `TableClient`, only a failure this client would retry is
+  retryable: `Decode` is `Error::Conversion`, a timeout `Error::Timeout`, and
+  `Config`, `Redirected`, `ResponseTooLarge` or a refused certificate
+  `Error::Local`; all were `Error::Transport`.
 
 ## 0.3.1 - 2026-08-16
 

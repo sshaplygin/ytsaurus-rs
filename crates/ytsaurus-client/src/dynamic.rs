@@ -180,9 +180,9 @@ impl Client {
     ///   [`ClientError::Redirected`] off the origin with a token or keys, or
     ///   past 10 redirects; [`ClientError::ResponseTooLarge`] past 512 MiB.
     ///
-    /// Through [`TableClient`](ytsaurus_api::TableClient), `BoundTransaction`
-    /// is `Error::Unsupported`, `Cluster` is `Error::Cluster` with its code if
-    /// it fits in `i32`, and the rest is `Error::Transport`.
+    /// Through [`TableClient`](ytsaurus_api::TableClient), only what this client
+    /// would retry is retryable; `Decode` is `Error::Conversion`, and a refusal
+    /// that will repeat is `Error::Local`.
     pub fn lookup_rows_dynamic(
         &self,
         path: &str,
@@ -297,7 +297,23 @@ impl Client {
 // The shared interface.
 
 /// Maps this crate's error onto the interface's.
+///
+/// [`Error::is_retryable`](ytsaurus_api::Error::is_retryable) is true only for
+/// `Transport` and `Timeout`, so a failure lands there only when this client's
+/// own retry rules ([`crate::retry::is_retriable`]) would repeat it:
+///
+/// - `Cluster` is `Cluster`, with its code when the code fits in `i32`; an
+///   `Http` answer with no readable error is `Cluster` without a code, or
+///   `Transport` for a status this client retries;
+/// - `BoundTransaction` is `Unsupported`;
+/// - `Decode`, a row refused before sending or an answer that does not
+///   decode, is `Conversion`;
+/// - a `Transport` that ran out of time is `Timeout`;
+/// - anything else is `Transport` when this client would retry it and `Local`
+///   when not: `Config`, `Redirected`, `ResponseTooLarge`, a refused
+///   certificate.
 fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
+    let retriable = crate::retry::is_retriable(&error);
     match &error {
         // Callers of the interface match YTsaurus codes whatever the transport;
         // HTTP's i64 narrows to RPC's int32, which holds the same codes.
@@ -305,12 +321,22 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
             let code = i32::try_from(*code).ok();
             ytsaurus_api::Error::cluster_from(operation, code, error)
         }
+        ClientError::Http { .. } if !retriable => {
+            ytsaurus_api::Error::cluster_from(operation, None, error)
+        }
         ClientError::BoundTransaction { .. } => ytsaurus_api::Error::Unsupported {
             transport: ytsaurus_api::Transport::Http,
             what: "dynamic-table calls from a client bound to a transaction; \
                    use a client with none bound",
         },
-        _ => ytsaurus_api::Error::transport_from(operation, error),
+        ClientError::Decode { .. } => ytsaurus_api::Error::Conversion(error.to_string()),
+        ClientError::Transport { source, .. } if matches!(**source, ureq::Error::Timeout(_)) => {
+            ytsaurus_api::Error::Timeout {
+                operation: operation.to_owned(),
+            }
+        }
+        _ if retriable => ytsaurus_api::Error::transport_from(operation, error),
+        _ => ytsaurus_api::Error::local_from(operation, error),
     }
 }
 
@@ -591,43 +617,92 @@ mod tests {
     }
 
     #[test]
-    fn the_interface_keeps_cluster_codes_and_reports_the_rest_as_transport() {
+    fn the_interface_calls_retryable_only_what_this_client_would_retry() {
+        use ytsaurus_api::Error as Api;
+
         let cluster = |code| ClientError::Cluster {
             command: "lookup_rows".to_owned(),
             code,
             message: "refused".to_owned(),
             raw: String::new(),
         };
+        let http = |status| ClientError::Http {
+            command: "lookup_rows".to_owned(),
+            status,
+            body: "<html>".to_owned(),
+        };
+        let transport = |error| ClientError::Transport {
+            command: "lookup_rows".to_owned(),
+            source: Box::new(error),
+        };
 
         let mapped = map_error("lookup_rows", cluster(1702));
-        assert!(
-            matches!(mapped, ytsaurus_api::Error::Cluster { .. }),
-            "{mapped:?}"
-        );
+        assert!(matches!(mapped, Api::Cluster { .. }), "{mapped:?}");
         assert_eq!(mapped.code(), Some(1702));
-
         let mapped = map_error("lookup_rows", cluster(i64::from(i32::MAX) + 1));
-        assert!(
-            matches!(mapped, ytsaurus_api::Error::Cluster { .. }),
-            "{mapped:?}"
-        );
+        assert!(matches!(mapped, Api::Cluster { .. }), "{mapped:?}");
         assert_eq!(mapped.code(), None);
 
-        let decode = ClientError::Decode {
-            command: "lookup_rows".to_owned(),
-            reason: "malformed row".to_owned(),
-        };
-        let timeout = ClientError::Transport {
-            command: "lookup_rows".to_owned(),
-            source: Box::new(ureq::Error::Timeout(ureq::Timeout::Global)),
-        };
-        let config = ClientError::Config("no tls in this build".to_owned());
-        for error in [decode, timeout, config] {
+        // (error, what it maps to, whether the interface calls it retryable)
+        let cases: Vec<(ClientError, &str, bool)> = vec![
+            (http(400), "Cluster", false),
+            (http(503), "Transport", true),
+            (
+                ClientError::Decode {
+                    command: "lookup_rows".to_owned(),
+                    reason: "malformed row".to_owned(),
+                },
+                "Conversion",
+                false,
+            ),
+            (
+                transport(ureq::Error::Timeout(ureq::Timeout::Global)),
+                "Timeout",
+                true,
+            ),
+            (
+                transport(ureq::Error::Io(std::io::Error::from(
+                    std::io::ErrorKind::ConnectionReset,
+                ))),
+                "Transport",
+                true,
+            ),
+            (
+                ClientError::Config("no tls in this build".to_owned()),
+                "Local",
+                false,
+            ),
+            (
+                ClientError::ResponseTooLarge {
+                    command: "lookup_rows".to_owned(),
+                    limit: 1,
+                },
+                "Local",
+                false,
+            ),
+            (
+                ClientError::BoundTransaction {
+                    command: "lookup_rows".to_owned(),
+                    transaction: "1-2-3-4".to_owned(),
+                },
+                "Unsupported",
+                false,
+            ),
+        ];
+        for (error, expected, retryable) in cases {
+            let shown = format!("{error:?}");
             let mapped = map_error("lookup_rows", error);
-            assert!(
-                matches!(mapped, ytsaurus_api::Error::Transport { .. }),
-                "{mapped:?}"
-            );
+            let variant = match &mapped {
+                Api::Cluster { .. } => "Cluster",
+                Api::Transport { .. } => "Transport",
+                Api::Timeout { .. } => "Timeout",
+                Api::Conversion(_) => "Conversion",
+                Api::Unsupported { .. } => "Unsupported",
+                Api::Local { .. } => "Local",
+                _ => "other",
+            };
+            assert_eq!(variant, expected, "{shown} -> {mapped:?}");
+            assert_eq!(mapped.is_retryable(), retryable, "{shown} -> {mapped:?}");
         }
     }
 }
