@@ -1191,8 +1191,10 @@ impl Transport {
     /// `/hosts` is the only one. It gets what a command gets (the token, the
     /// no-TLS guard, the caller headers) except the timeout and retry policy:
     /// one attempt bounded by [`HOSTS_TIMEOUT`], because a heavy command waits
-    /// on it holding the lock. A failed lookup is retried after
-    /// [`HOSTS_RETRY_AFTER`] by a later heavy command.
+    /// on it holding the lock. A later heavy command asks again after
+    /// [`HOSTS_RETRY_AFTER`] when the failure is
+    /// [`worth_asking_again`](crate::retry::worth_asking_again), and after
+    /// [`HOST_LIST_REFRESH_INTERVAL`] otherwise ([`Transport::base_for`]).
     ///
     /// It goes to the configured address. A same-origin redirect is followed; a
     /// cross-origin one is refused with [`ClientError::Redirected`], which the
