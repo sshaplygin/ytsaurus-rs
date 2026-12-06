@@ -281,9 +281,9 @@ pub trait TableClient: Send + Sync {
     /// has **one entry per key, in the order asked**, and a key with no row
     /// comes back as `None`.
     ///
-    /// Columns come in the order the server sends them, on both transports;
-    /// without [`LookupOptions::columns`] that is the schema's. A `struct`
-    /// column's bytes differ by transport; see the
+    /// Columns come in the order the server sends them, on both transports:
+    /// that of [`LookupOptions::columns`], or the schema's without it. A
+    /// `struct` column's bytes differ by transport; see the
     /// [divergences](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/rpc-compatibility.md#deliberate-divergences).
     fn lookup_rows(
         &self,

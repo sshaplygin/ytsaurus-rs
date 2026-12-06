@@ -535,11 +535,13 @@ mod tests {
     #[test]
     fn columns_keep_the_order_the_server_sends() {
         // As the proxy answered on a table with schema key, z, a: a lookup and
-        // `select *` in schema order, `select z, a, key` in select-list order.
+        // `select *` in schema order; `select z, a, key` and a lookup with
+        // `columns` z, a, key in the order asked.
         let schema_order = b"{\x01\x06key=\x02\x02;\x01\x02z=\x01\x02Z;\x01\x02a=\x01\x02A};";
         let select_order = b"{\x01\x02z=\x01\x02Z;\x01\x02a=\x01\x02A;\x01\x06key=\x02\x02};";
         for (command, fragment, expected) in [
             ("lookup_rows", &schema_order[..], ["key", "z", "a"]),
+            ("lookup_rows", &select_order[..], ["z", "a", "key"]),
             ("select_rows", &schema_order[..], ["key", "z", "a"]),
             ("select_rows", &select_order[..], ["z", "a", "key"]),
         ] {
