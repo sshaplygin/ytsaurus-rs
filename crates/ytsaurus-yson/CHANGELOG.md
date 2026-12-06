@@ -8,6 +8,10 @@ list below is that record: everything that differs from upstream `ba2044c`.
 
 ## Unreleased
 
+- A newtype struct reads its inner value, as it is serialized: `struct Id(i64)` reads
+  `5` and round-trips, `struct W(YsonValue)` reads at all. `[5]` no longer reads into
+  `Id`; into `W(YsonValue)` it is now the list `[5]`, not `5`.
+  Tests: `tests/option_and_newtype_tests.rs`.
 - `Option<T>` hands the value's attributes to `T`: `<a=1>5` into `Option<YsonValue>`,
   `Option<WithAttributes<..>>` or an `Option` of a struct with `@` fields keeps `a=1`,
   and a second `<...>` is `T`'s error. `#` and `<...>#` stay `None` for every `T`,

@@ -50,6 +50,9 @@ impl<'de> de::Deserializer<'de> for ReadValueHandoff {
 /// and an entity's attributes are read through `YsonValue`, not
 /// `Option<YsonValue>`. On any other value `Option<T>` is `Some` of exactly
 /// what `T` reads from the same bytes, attributes and errors included.
+///
+/// A newtype struct reads as its inner value, the form it is serialized in:
+/// `struct Id(i64)` reads `5`, not `[5]`.
 pub struct Deserializer<'de> {
     pub(crate) lexer: YsonIterator<'de>,
     pub(crate) is_reading_attributes: bool,
@@ -428,10 +431,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
             READ_VALUE.with(Cell::take);
             return result;
         }
-        if !self.is_reading_attributes {
-            self.skip_attributes()?;
-        }
-        self.deserialize_any(visitor)
+        visitor.visit_newtype_struct(self)
     }
 
     fn deserialize_tuple<V>(self, _len: usize, visitor: V) -> Result<V::Value, Self::Error>
