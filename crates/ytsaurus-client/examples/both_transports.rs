@@ -19,7 +19,10 @@
 //!
 //! `YT_PROXY` and `YT_RPC_PROXY` override the addresses.
 
-use ytsaurus_api::{LookupOptions, Row, SelectOptions, TableClient, Value};
+use ytsaurus_api::{
+    DeleteOptions, InsertOptions, LookupOptions, Row, SelectOptions, StartTransactionOptions,
+    TableClient, Value,
+};
 
 const TABLE: &str = "//tmp/ytsaurus_both_transports";
 
@@ -66,7 +69,7 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
         })
         .collect();
 
-    client.insert_rows(TABLE, &rows)?;
+    client.insert_rows(TABLE, &rows, &InsertOptions::default())?;
     println!("   wrote {} rows", rows.len());
 
     // One answer per key asked for, including the key that is not there.
@@ -92,12 +95,13 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
 
     // Tablet transactions are sticky to one proxy, which an HTTP client cannot
     // hold, so here the transports differ and the interface says so.
-    match client.start_transaction() {
+    match client.start_transaction(&StartTransactionOptions::default()) {
         Ok(transaction) => {
             println!("   transaction {}", transaction.id());
             transaction.insert_rows(
                 TABLE,
                 &[Row::new().with("key", 42i64).with("value", "in tx")],
+                &InsertOptions::default(),
             )?;
             transaction.ping()?;
             transaction.abort()?;
@@ -110,13 +114,19 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
             assert!(after[0].is_none(), "an aborted write must not be visible");
             println!("   the aborted write is not visible");
         }
-        Err(ytsaurus_api::Error::Unsupported { transport, what }) => {
+        Err(ytsaurus_api::Error::Unsupported {
+            transport, what, ..
+        }) => {
             println!("   no transaction: {transport} does not support {what}");
         }
         Err(error) => return Err(error.into()),
     }
 
-    client.delete_rows(TABLE, &[Row::new().with("key", 2i64)])?;
+    client.delete_rows(
+        TABLE,
+        &[Row::new().with("key", 2i64)],
+        &DeleteOptions::default(),
+    )?;
     println!("   deleted key 2");
 
     // Reduced to strings so two transports can be compared directly.
@@ -144,6 +154,7 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
             .iter()
             .map(|key| Row::new().with("key", *key))
             .collect::<Vec<_>>(),
+        &DeleteOptions::default(),
     )?;
 
     Ok(summary)

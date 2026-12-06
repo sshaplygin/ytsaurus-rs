@@ -227,6 +227,9 @@ Dynamic-table rows are narrow and pre-release
 | Tablet transactions | native | yes, first class | RPC only; over HTTP, `Error::Unsupported` |
 | An `any` column read back | two libraries: `yt/cpp/mapreduce` reads rows over HTTP only, as `TNode` scalars (its RPC client throws "not supported yet via RPC client", `rpc_client/raw_client.cpp:1228-1258`); `yt/yt/client` over RPC returns the stored `EValueType::Any` | `yson.Unmarshal` on the stored bytes (`yt/go/wire/decode.go:275-276`; both cited at `b335ac71193e69d9e943a4d8d7dc971121331e8c`) | one mapping for both transports, `Value::from_yson`: a stored scalar reads as the scalar, a list or a map as binary YSON with sorted keys ([why](protocol-reference.md#any-columns)) |
 | A scalar written to an `any` column | `yt/yt/client` over RPC sends rows as built (`api/rpc_proxy/transaction_impl.cpp:414-538`): the caller picks `Any` (`MakeUnversionedAnyValue`), and a typed scalar gets 307. The driver, behind the HTTP proxy or over an RPC connection (its mount cache asks `GetTableMountInfo`, `api/rpc_proxy/table_mount_cache.cpp:47`), wraps the scalar ([how](protocol-reference.md#any-columns)) | the Go type decides: a field of type `any`, a map, a struct or a slice other than `[]byte` goes as `Any`; a `string`, `[]byte` or `int64` field, and every scalar in a map row, goes typed and gets 307 (`yt/go/wire/encode.go:323-325, 339-398`). `GetTableMountInfo` only builds the lock mask of `LockRows` (`yt/go/yt/internal/rpcclient/encoder.go:751-762`; all cited at `b335ac71193e69d9e943a4d8d7dc971121331e8c`) | as the C++ and Go RPC clients: typed over RPC, so a scalar bound for an `any` column goes as `Value::Any(value.to_yson()?)`; over HTTP the proxy wraps it ([`any` columns](protocol-reference.md#any-columns)) |
+| Write options outside a transaction | the wrapper sends `update`, `aggregate`, `atomicity`, `durability`, `require_sync_replica` and `lock_type` for `insert_rows`, and `atomicity`, `durability` and `require_sync_replica` for `delete_rows`, each only when set (`yt/cpp/mapreduce/http_client/rpc_parameters_serialization.cpp:701-743`); over RPC the wrapper throws "not supported yet via RPC client" | `InsertRowsOptions` has `Atomicity`, `Update`, `Aggregate`, `RequireSyncReplica`; `DeleteRowsOptions` only `RequireSyncReplica`. The RPC client starts the implicit transaction with no options and sends neither `Update` nor `Atomicity` (`yt/go/yt/internal/rpcclient/client.go:717, 755`, `encoder.go:1122-1131`) | `InsertOptions` (`update`, `atomicity`) and `DeleteOptions` (`atomicity`) on both transports: HTTP sends them when set, RPC starts its implicit transaction with the atomicity |
+| Atomicity of a tablet transaction | `TTransactionStartOptions::Atomicity` | `StartTabletTxOptions.Atomicity` | `StartTransactionOptions::with_atomicity` |
+| `select_rows` output limit | `OutputRowLimit`; `FailOnIncompleteResult`, default `true` (`yt/cpp/mapreduce/interface/client_method_options.h:1190-1202`) | `OutputRowLimit`; `FailOnIncompleteResult`, sent only when set | `SelectOptions::output_row_limit`; `fail_on_incomplete_result` is not sent, so a larger result fails with 1710 ([observed](protocol-reference.md#partial-rows-atomicity-and-the-select-limit)) |
 | Wait for a tablet state | no | `migrate.MountAndWait` | no |
 | Queues and consumers | native | yes | non-goal |
 | Query Tracker | native | yes | non-goal; reachable through `raw_command`, see below |
@@ -234,6 +237,23 @@ Dynamic-table rows are narrow and pre-release
 | Maintenance, users, tokens | native | yes | no; outside the client's charter, no decision recorded |
 | Test fixture | `TTestFixture` | `yttest`, dockertest | a shell script and self-checking examples |
 | Code generation | protobuf row classes | `yt-gen-client` emits ~8 000 lines | `#[derive(TableRow)]` |
+
+Two write rules are this client's own, a deviation from both references:
+
+- `atomicity` on a write inside a `TableTransaction` is refused with
+  `Error::Local`. The driver ignores a write's `atomicity` under a
+  `transaction_id` (`TTabletWriteCommandBase::GetTransaction`,
+  `yt/yt/client/driver/command-inl.h:353-369`), and the Go RPC client ignores
+  it everywhere; a value that is either ignored or a repeat of the
+  transaction's own is refused rather than passed over.
+- `update = Some(false)` is refused over RPC with `Error::Unsupported`. The
+  native `TModifyRowsOptions` has no such option
+  (`yt/yt/client/api/dynamic_table_transaction.h:79-117`) and Go's RPC client
+  drops `Update`, so both send a partial row as given and the stored values of
+  the left-out columns stay; honouring `update=false` would need the table
+  schema to send the nulls.
+
+Sources in this section are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`.
 
 ### Query Tracker through `raw_command`
 

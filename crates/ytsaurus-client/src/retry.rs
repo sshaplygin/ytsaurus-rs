@@ -388,6 +388,39 @@ fn contains_code(value: &serde_json::Value, wanted: &[i64]) -> bool {
         .is_some_and(|inner| inner.iter().any(|error| contains_code(error, wanted)))
 }
 
+/// Every code in an error document, outermost first, depth first: the order
+/// [`raw_contains_code`] searches in.
+///
+/// A code that does not fit in `i32`, the width both transports share, is
+/// left out. A document that is not JSON gives no codes; the caller falls
+/// back to the outer code it already has.
+pub(crate) fn raw_codes(raw: &str) -> Vec<i32> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let mut codes = Vec::new();
+    collect_codes(&value, &mut codes);
+    codes
+}
+
+fn collect_codes(value: &serde_json::Value, codes: &mut Vec<i32>) {
+    if let Some(code) = value
+        .get("code")
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|code| i32::try_from(code).ok())
+    {
+        codes.push(code);
+    }
+    for inner in value
+        .get("inner_errors")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        collect_codes(inner, codes);
+    }
+}
+
 /// Whether putting the question to the cluster again could plausibly get a
 /// different answer.
 ///
@@ -982,5 +1015,25 @@ mod tests {
                 assert!(group.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
             }
         }
+    }
+
+    #[test]
+    fn raw_codes_lists_every_code_outermost_first() {
+        let raw = r#"{"code":1,"message":"Error getting mount info","inner_errors":[
+            {"code":1,"message":"wrapper","inner_errors":[{"code":500,"message":"no child"}]},
+            {"code":3,"message":"timeout"}]}"#;
+        assert_eq!(raw_codes(raw), [1, 1, 500, 3]);
+    }
+
+    #[test]
+    fn raw_codes_drops_a_code_that_does_not_fit_in_i32() {
+        let raw = r#"{"code":4294967296,"inner_errors":[{"code":500}]}"#;
+        assert_eq!(raw_codes(raw), [500]);
+    }
+
+    #[test]
+    fn raw_codes_of_a_document_that_is_not_json_is_empty() {
+        assert!(raw_codes("").is_empty());
+        assert!(raw_codes("<html>bad gateway</html>").is_empty());
     }
 }

@@ -10,16 +10,19 @@
 //! It is what implements [`ytsaurus_api::TableClient`], so a caller can hold one
 //! interface and choose the transport at construction, as the C++ client does.
 //!
-//! **It gives up the concurrency.** One call at a time, and the multiplexing
-//! the connection is capable of goes unused. Anything that wants it should use
-//! [`crate::Client`] directly and bring its own runtime.
+//! Calls from several threads are correct and overlap on the one connection:
+//! each thread blocks on its own call, and the connection's reader and writer
+//! tasks run on whichever of those threads holds the runtime at the time. One
+//! thread at a time drives the runtime's I/O. For many requests in flight, use
+//! [`crate::Client`] directly with a runtime of your own.
 
 use std::sync::Arc;
 
 use tokio::runtime::Runtime;
 use ytsaurus_api::{
-    Error as ApiError, LookupOptions, MaybeRow, Result as ApiResult, Row, SelectOptions,
-    TableClient, TableTransaction, Transport,
+    DeleteOptions, Error as ApiError, InsertOptions, LookupOptions, MaybeRow, Result as ApiResult,
+    Row, SelectOptions, StartTransactionOptions as ApiStartTransactionOptions, TableClient,
+    TableTransaction, Transport,
 };
 
 use crate::client::{Client as AsyncClient, StartTransactionOptions, Transaction, TransactionType};
@@ -29,12 +32,10 @@ mod convert;
 
 pub use convert::{row_from_wire, row_to_wire};
 
-/// A synchronous RPC-proxy client.
+/// A synchronous client bound to one RPC proxy; it does no discovery.
 ///
-/// Cheap to clone in the sense that matters — the runtime and connection are
-/// shared — but it is not `Clone`, because two handles driving one
-/// current-thread runtime from two threads would serialise on it in a way that
-/// looks like a deadlock rather than like contention.
+/// `Send + Sync`: share one across threads behind an `Arc`. Concurrent calls
+/// overlap on its connection, as the [module docs](self) describe.
 pub struct Client {
     runtime: Arc<Runtime>,
     inner: AsyncClient,
@@ -77,10 +78,9 @@ impl ClientBuilder {
     }
 
     pub fn connect(self) -> ApiResult<Client> {
-        // Current-thread: this facade drives one call at a time, so a
-        // multi-thread runtime would cost threads for concurrency that is not
-        // there. `enable_all` because the connection needs the timer and the
-        // network driver.
+        // Current-thread: the calling threads drive it, one at a time, and it
+        // starts no threads of its own. `enable_all` because the connection
+        // needs the timer and the network driver.
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -110,7 +110,7 @@ impl ClientBuilder {
 /// [`ApiError::is_retryable`] is true only for `Transport` and `Timeout`, so
 /// only a failure of the connection lands there:
 ///
-/// - `Response` is `Cluster`, with the server's code;
+/// - `Response` is `Cluster`, with every code of the server's nested error;
 /// - `Timeout` is `Timeout`;
 /// - `Connect`, `Io` and `ConnectionClosed` are `Transport`;
 /// - `Wire`, a rowset that does not encode or decode, is `Conversion`;
@@ -121,16 +121,14 @@ fn map_error(operation: &str, error: crate::Error) -> ApiError {
         crate::Error::Response {
             error: reported, ..
         } => {
-            let code = Some(reported.code);
-            ApiError::cluster_from(operation, code, error)
+            let codes = reported.codes();
+            ApiError::cluster_from(operation, codes, error)
         }
-        crate::Error::Timeout { .. } => ApiError::Timeout {
-            operation: operation.to_owned(),
-        },
+        crate::Error::Timeout { .. } => ApiError::timeout(operation),
         crate::Error::Connect { .. }
         | crate::Error::Io(_)
         | crate::Error::ConnectionClosed { .. } => ApiError::transport_from(operation, error),
-        crate::Error::Wire(_) => ApiError::Conversion(format!("{operation}: {error}")),
+        crate::Error::Wire(_) => ApiError::conversion_from(operation, error),
         crate::Error::Decode { .. } | crate::Error::Protocol(_) | crate::Error::Packet(_) => {
             ApiError::local_from(operation, error)
         }
@@ -174,7 +172,7 @@ type MaybeRowWire = Option<wire::Row>;
 fn rpc_select_options(options: &SelectOptions) -> crate::client::SelectOptions {
     crate::client::SelectOptions {
         timestamp: options.timestamp,
-        output_row_limit: options.limit,
+        output_row_limit: options.output_row_limit,
     }
 }
 
@@ -185,6 +183,68 @@ fn rpc_lookup_options(options: &LookupOptions) -> crate::client::LookupOptions {
     crate::client::LookupOptions {
         timestamp: options.timestamp,
         columns: options.columns.clone(),
+    }
+}
+
+/// The rpc options a transaction starts with.
+fn rpc_start_options(options: &ApiStartTransactionOptions) -> StartTransactionOptions {
+    let rpc = StartTransactionOptions::default().with_atomicity(options.atomicity);
+    match options.timeout {
+        Some(timeout) => rpc.with_timeout(timeout),
+        None => rpc,
+    }
+}
+
+/// `update = Some(false)` asks for a left-out column to become null. Over RPC
+/// that means sending the nulls, and naming them needs the table schema, which
+/// this client does not fetch.
+fn refuse_null_filling(options: &InsertOptions) -> ApiResult<()> {
+    if options.update == Some(false) {
+        return Err(ApiError::unsupported(
+            Transport::Rpc,
+            "insert_rows with update=false, which needs the table schema",
+        ));
+    }
+    Ok(())
+}
+
+/// Inside a transaction the atomicity is the transaction's own.
+fn refuse_atomicity_in_a_transaction(
+    operation: &str,
+    atomicity: Option<ytsaurus_api::Atomicity>,
+) -> ApiResult<()> {
+    if atomicity.is_some() {
+        return Err(ApiError::local(
+            operation,
+            "atomicity is the transaction's; set it in StartTransactionOptions",
+        ));
+    }
+    Ok(())
+}
+
+impl Client {
+    /// Starts a tablet transaction, driven synchronously.
+    fn begin(&self, options: StartTransactionOptions) -> ApiResult<BlockingTransaction> {
+        let transaction = self
+            .runtime
+            .block_on(
+                self.inner
+                    .start_transaction(TransactionType::Tablet, options),
+            )
+            .map_err(|error| map_error("start_transaction", error))?;
+        Ok(BlockingTransaction {
+            runtime: Arc::clone(&self.runtime),
+            transaction,
+        })
+    }
+
+    /// A tablet transaction with `atomicity`, for one write outside a
+    /// transaction.
+    fn begin_implicit(
+        &self,
+        atomicity: Option<ytsaurus_api::Atomicity>,
+    ) -> ApiResult<BlockingTransaction> {
+        self.begin(StartTransactionOptions::default().with_atomicity(atomicity.unwrap_or_default()))
     }
 }
 
@@ -230,34 +290,27 @@ impl TableClient for Client {
             .collect()
     }
 
-    fn insert_rows(&self, path: &str, rows: &[Row]) -> ApiResult<()> {
+    fn insert_rows(&self, path: &str, rows: &[Row], options: &InsertOptions) -> ApiResult<()> {
         // The RPC proxy has no standalone insert: writes belong to a tablet
-        // transaction. HTTP's `insert_rows` opens one implicitly, so this does
-        // the same and the two behave alike.
-        let transaction = self.start_transaction()?;
-        transaction.insert_rows(path, rows)?;
-        transaction.commit()
+        // transaction. HTTP's `insert_rows` opens one implicitly, with the
+        // request's atomicity, so this does the same.
+        refuse_null_filling(options)?;
+        let transaction = self.begin_implicit(options.atomicity)?;
+        transaction.write_rows(path, rows)?;
+        transaction.finish()
     }
 
-    fn delete_rows(&self, path: &str, keys: &[Row]) -> ApiResult<()> {
-        let transaction = self.start_transaction()?;
-        transaction.delete_rows(path, keys)?;
-        transaction.commit()
+    fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> ApiResult<()> {
+        let transaction = self.begin_implicit(options.atomicity)?;
+        transaction.remove_rows(path, keys)?;
+        transaction.finish()
     }
 
-    fn start_transaction(&self) -> ApiResult<Box<dyn TableTransaction + '_>> {
-        let transaction = self
-            .runtime
-            .block_on(
-                self.inner
-                    .start_transaction(TransactionType::Tablet, StartTransactionOptions::default()),
-            )
-            .map_err(|error| map_error("start_transaction", error))?;
-
-        Ok(Box::new(BlockingTransaction {
-            runtime: Arc::clone(&self.runtime),
-            transaction,
-        }))
+    fn start_transaction(
+        &self,
+        options: &ApiStartTransactionOptions,
+    ) -> ApiResult<Box<dyn TableTransaction + '_>> {
+        Ok(Box::new(self.begin(rpc_start_options(options))?))
     }
 }
 
@@ -265,6 +318,32 @@ impl TableClient for Client {
 struct BlockingTransaction {
     runtime: Arc<Runtime>,
     transaction: Transaction,
+}
+
+impl BlockingTransaction {
+    fn write_rows(&self, path: &str, rows: &[Row]) -> ApiResult<()> {
+        let columns = column_names(rows);
+        let wire_rows = to_wire_rows(rows, &columns)?;
+        let borrowed: Vec<&str> = columns.iter().map(String::as_str).collect();
+        self.runtime
+            .block_on(self.transaction.insert_rows(path, &borrowed, &wire_rows))
+            .map_err(|error| map_error("insert_rows", error))
+    }
+
+    fn remove_rows(&self, path: &str, keys: &[Row]) -> ApiResult<()> {
+        let key_columns = column_names(keys);
+        let wire_keys = to_wire_rows(keys, &key_columns)?;
+        let borrowed: Vec<&str> = key_columns.iter().map(String::as_str).collect();
+        self.runtime
+            .block_on(self.transaction.delete_rows(path, &borrowed, &wire_keys))
+            .map_err(|error| map_error("delete_rows", error))
+    }
+
+    fn finish(self) -> ApiResult<()> {
+        self.runtime
+            .block_on(self.transaction.commit())
+            .map_err(|error| map_error("commit_transaction", error))
+    }
 }
 
 impl TableTransaction for BlockingTransaction {
@@ -309,22 +388,15 @@ impl TableTransaction for BlockingTransaction {
             .collect()
     }
 
-    fn insert_rows(&self, path: &str, rows: &[Row]) -> ApiResult<()> {
-        let columns = column_names(rows);
-        let wire_rows = to_wire_rows(rows, &columns)?;
-        let borrowed: Vec<&str> = columns.iter().map(String::as_str).collect();
-        self.runtime
-            .block_on(self.transaction.insert_rows(path, &borrowed, &wire_rows))
-            .map_err(|error| map_error("insert_rows", error))
+    fn insert_rows(&self, path: &str, rows: &[Row], options: &InsertOptions) -> ApiResult<()> {
+        refuse_atomicity_in_a_transaction("insert_rows", options.atomicity)?;
+        refuse_null_filling(options)?;
+        self.write_rows(path, rows)
     }
 
-    fn delete_rows(&self, path: &str, keys: &[Row]) -> ApiResult<()> {
-        let columns = column_names(keys);
-        let wire_keys = to_wire_rows(keys, &columns)?;
-        let borrowed: Vec<&str> = columns.iter().map(String::as_str).collect();
-        self.runtime
-            .block_on(self.transaction.delete_rows(path, &borrowed, &wire_keys))
-            .map_err(|error| map_error("delete_rows", error))
+    fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> ApiResult<()> {
+        refuse_atomicity_in_a_transaction("delete_rows", options.atomicity)?;
+        self.remove_rows(path, keys)
     }
 
     fn ping(&self) -> ApiResult<()> {
@@ -334,10 +406,7 @@ impl TableTransaction for BlockingTransaction {
     }
 
     fn commit(self: Box<Self>) -> ApiResult<()> {
-        let this = *self;
-        this.runtime
-            .block_on(this.transaction.commit())
-            .map_err(|error| map_error("commit_transaction", error))
+        self.finish()
     }
 
     fn abort(self: Box<Self>) -> ApiResult<()> {
@@ -361,7 +430,7 @@ mod tests {
         };
         assert!(matches!(
             map_error("lookup_rows", timeout),
-            ApiError::Timeout { .. }
+            ApiError::Timeout { operation, .. } if operation == "lookup_rows"
         ));
 
         let io = crate::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
@@ -372,9 +441,10 @@ mod tests {
         let wire = crate::Error::Wire(crate::wire::WireError::TrailingBytes(3));
         let mapped = map_error("lookup_rows", wire);
         assert!(
-            matches!(&mapped, ApiError::Conversion(message) if message.starts_with("lookup_rows: ")),
+            matches!(&mapped, ApiError::Conversion { operation, .. } if operation == "lookup_rows"),
             "{mapped:?}"
         );
+        assert!(mapped.to_string().starts_with("lookup_rows: "), "{mapped}");
         assert!(!mapped.is_retryable());
 
         let protocol =
@@ -395,11 +465,49 @@ mod tests {
     }
 
     #[test]
-    fn lookup_columns_are_passed_through() {
-        let options = LookupOptions {
-            columns: vec!["key".to_owned(), "value".to_owned()],
-            timestamp: Some(5),
+    fn a_code_nested_in_the_answer_is_found_through_the_interface() {
+        let reported = crate::error::YtError {
+            code: ytsaurus_api::error::codes::GENERIC,
+            message: "Error getting mount info".to_owned(),
+            attributes: Vec::new(),
+            inner_errors: vec![crate::error::YtError {
+                code: ytsaurus_api::error::codes::RESOLVE_ERROR,
+                message: "Node //tmp/t has no child".to_owned(),
+                attributes: Vec::new(),
+                inner_errors: Vec::new(),
+            }],
         };
+        let response = crate::Error::Response {
+            service: "ApiService".to_owned(),
+            method: "LookupRows".to_owned(),
+            error: Box::new(reported),
+        };
+        let mapped = map_error("lookup_rows", response);
+        assert_eq!(mapped.code(), Some(ytsaurus_api::error::codes::GENERIC));
+        assert!(mapped.has_code(ytsaurus_api::error::codes::RESOLVE_ERROR));
+        assert_eq!(mapped.codes(), [1, 500]);
+    }
+
+    #[test]
+    fn the_start_options_reach_the_rpc_request() {
+        let defaults = rpc_start_options(&ApiStartTransactionOptions::default());
+        assert_eq!(defaults.atomicity, ytsaurus_api::Atomicity::Full);
+        assert_eq!(defaults.timeout, crate::client::DEFAULT_TRANSACTION_TIMEOUT);
+
+        let set = rpc_start_options(
+            &ApiStartTransactionOptions::default()
+                .with_atomicity(ytsaurus_api::Atomicity::None)
+                .with_timeout(std::time::Duration::from_secs(40)),
+        );
+        assert_eq!(set.atomicity, ytsaurus_api::Atomicity::None);
+        assert_eq!(set.timeout, std::time::Duration::from_secs(40));
+    }
+
+    #[test]
+    fn lookup_columns_are_passed_through() {
+        let options = LookupOptions::default()
+            .with_columns(["key", "value"])
+            .with_timestamp(5);
         let rpc = rpc_lookup_options(&options);
         assert_eq!(rpc.columns, ["key", "value"]);
         assert_eq!(rpc.timestamp, Some(5));
@@ -408,10 +516,9 @@ mod tests {
     #[test]
     fn select_limit_is_an_rpc_field_and_leaves_the_query_alone() {
         let query = "* from [//tmp/t] limit 100;";
-        let options = SelectOptions {
-            timestamp: Some(99),
-            limit: Some(10),
-        };
+        let options = SelectOptions::default()
+            .with_timestamp(99)
+            .with_output_row_limit(10);
 
         let rpc = rpc_select_options(&options);
         assert_eq!(rpc.timestamp, Some(99));

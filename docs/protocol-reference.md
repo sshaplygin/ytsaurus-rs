@@ -332,6 +332,16 @@ Observed:
 - A query that does not parse gets code 1, `Error while parsing query`. A wrong-typed insert gets code 1; a wrong-typed lookup key gets 307.
 - The 11000 (`Sticky transaction … is not found, …; consider using RPC API instead`) comes from the proxy's sticky transaction pool, the only place `TTabletReadCommandBase::GetClientBase` and `TTabletWriteCommandBase::GetTransaction` (`yt/yt/client/driver/command-inl.h`) look `transaction_id` up. `start_transaction` registers a sticky transaction in the pool of the proxy that answered it and detaches any other; every type but master is sticky, a master one only with `sticky=%true` (`transaction_commands.cpp`). `Client::start_transaction` asks for no `sticky`, so its id always misses. The same 11000 answers `explain_query`, `lock_rows`, `push_queue_producer`, `advance_queue_consumer` and `advance_consumer` under such a transaction (same version, local cluster). A write under a `transaction_id` the pool holds joins that transaction and does not commit it (`ShouldCommitTransaction`, `command-inl.h`).
 
+### Partial rows, atomicity and the select limit
+
+Both transports, observed on a local cluster, 25.4.260522002. Driver sources are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`, in `yt/yt/client/driver`.
+
+- A row that leaves a column out of a sorted table: HTTP `insert_rows` sets the column to null, with no `update` parameter or with `update=%false`, and keeps the stored value with `update=%true`. RPC `ModifyRows` with `RMT_WRITE` keeps it. An explicit null sets null on both. The driver registers `update` with default `false` and parses with `SetTreatMissingAsNull(!Update)` (`table_commands.cpp:1145-1146, 1190`).
+- On an ordered table a left-out column is stored as null on both transports. HTTP refuses `update=%true` there with code 1, `Cannot use "update" mode for ordered tables` (`table_commands.cpp:1174-1176`); RPC accepts the row.
+- `output_row_limit` on `select_rows` is a ceiling, not a `LIMIT`: a result with more rows fails with code 1710, `Query terminated prematurely due to excessive output`, and returns no rows, on both transports. A limit of 10 on 10 rows returns them. `fail_on_incomplete_result=%false` returns the first N instead; `input_row_limit` fails the same way with 1709. `LIMIT N` in the query text truncates.
+- A table with `atomicity=none` accepts writes only from a transaction with atomicity `none`. A write in a `full` one fails at commit with code 1, `Invalid atomicity mode: "full" instead of "none"`. HTTP `insert_rows` and `delete_rows` both take `atomicity`, which the driver uses for the transaction it starts when no `transaction_id` is given (`TTabletWriteCommandBase`, `command-inl.h:331-369`; `TDeleteRowsOptions`, `command.h:258-272`); under a `transaction_id` it is ignored. RPC writes take the atomicity of their tablet transaction. `TableClient` writes with `Atomicity::None`, inside and outside an RPC transaction, were accepted.
+- Over RPC a missing table is code 1 too, with 500 nested deeper: `TableClient` reported codes `[1, 1, 1, 500, 500]` over HTTP and `[1, 1, 1, 1, 500, 500]` over RPC.
+
 ### `any` columns
 
 A column of type `any` stores only `Any` or `Null` (observed on a local cluster, 25.4.260522002). Sources are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`.

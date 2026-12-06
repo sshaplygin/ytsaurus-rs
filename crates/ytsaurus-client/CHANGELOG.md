@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`insert_rows_dynamic` and `delete_rows_dynamic` take `&InsertOptions` and
+  `&DeleteOptions`**, sending `update` and `atomicity` when set.
+  `Error::Cluster` from `TableClient` carries every code of the nested error.
 - **`ColumnType`, `OperationInfo`, `OperationStatus`, `OperationList`,
   `OperationEvent`, `JobInfo`, `JobFailure`, `Lock` and `CachedFile` are
   `#[non_exhaustive]`.** Fields stay readable; a `match` on `ColumnType` needs a

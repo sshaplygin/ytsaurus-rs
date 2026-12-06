@@ -22,6 +22,10 @@ in a patch release. The scope is deliberately narrow: transactions,
   `#[non_exhaustive]`, with `with_*` setters. `LookupOptions::column_filter` is
   now `columns: Vec<String>`, and the type has no lifetime.** `Atomicity` is
   `ytsaurus_api::Atomicity`.
+- `blocking::Client` takes the new write options and refuses `update =
+  Some(false)` with `Unsupported`; its `Error::Cluster` carries every code of
+  the nested error. Calls from several threads are correct and overlap on the
+  one connection.
 - Through `TableClient`, a rowset that does not encode or decode is
   `Error::Conversion`, and a malformed packet, protobuf or protocol answer
   `Error::Local`; both were a retryable `Error::Transport`.

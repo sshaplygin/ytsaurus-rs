@@ -478,3 +478,195 @@ async fn no_token_means_no_credentials_on_the_wire() {
         "a client with no token must not send a credentials extension"
     );
 }
+
+// The blocking facade, through `ytsaurus_api::TableClient`. It owns a runtime
+// and cannot be called from inside one, so these are plain tests and the stub
+// runs on a runtime of its own.
+
+mod through_the_interface {
+    use super::*;
+    use ytsaurus_api::{
+        Atomicity, DeleteOptions, Error as ApiError, InsertOptions, Row, StartTransactionOptions,
+        TableClient, Transport,
+    };
+    use ytsaurus_rpc::blocking;
+
+    /// A stub on its own runtime, answering a transaction and empty writes.
+    fn writable_stub() -> (tokio::runtime::Runtime, StubProxy) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let stub = runtime.block_on(stub_proxy(|method| match method {
+            "StartTransaction" => (transaction_reply(), Vec::new()),
+            _ => (Vec::new(), Vec::new()),
+        }));
+        (runtime, stub)
+    }
+
+    fn methods(stub: &StubProxy) -> Vec<String> {
+        stub.requests()
+            .into_iter()
+            .map(|request| request.header.method)
+            .collect()
+    }
+
+    fn start_request(stub: &StubProxy) -> proto::api::TReqStartTransaction {
+        proto::api::TReqStartTransaction::decode(stub.method("StartTransaction").body).unwrap()
+    }
+
+    fn row() -> Row {
+        Row::new().with("key", 1i64).with("value", "one")
+    }
+
+    #[test]
+    fn update_false_is_refused_before_anything_is_sent() {
+        let (_runtime, stub) = writable_stub();
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        let error = client
+            .insert_rows(
+                "//tmp/t",
+                &[row()],
+                &InsertOptions::default().with_update(false),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ApiError::Unsupported {
+                    transport: Transport::Rpc,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(methods(&stub).is_empty(), "{:?}", methods(&stub));
+
+        // Keeping the stored value is what RPC does anyway: the rows go as given.
+        client
+            .insert_rows(
+                "//tmp/t",
+                &[row()],
+                &InsertOptions::default().with_update(true),
+            )
+            .unwrap();
+        assert_eq!(
+            methods(&stub),
+            ["StartTransaction", "ModifyRows", "CommitTransaction"]
+        );
+    }
+
+    #[test]
+    fn a_write_outside_a_transaction_starts_one_with_its_atomicity() {
+        let (_runtime, stub) = writable_stub();
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        client
+            .insert_rows(
+                "//tmp/t",
+                &[row()],
+                &InsertOptions::default().with_atomicity(Atomicity::None),
+            )
+            .unwrap();
+        assert_eq!(start_request(&stub).atomicity, Some(1));
+        assert_eq!(
+            methods(&stub),
+            ["StartTransaction", "ModifyRows", "CommitTransaction"]
+        );
+    }
+
+    #[test]
+    fn a_delete_outside_a_transaction_starts_one_with_its_atomicity() {
+        let (_runtime, stub) = writable_stub();
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        client
+            .delete_rows(
+                "//tmp/t",
+                &[Row::new().with("key", 1i64)],
+                &DeleteOptions::default().with_atomicity(Atomicity::None),
+            )
+            .unwrap();
+        assert_eq!(start_request(&stub).atomicity, Some(1));
+        let body =
+            proto::api::TReqModifyRows::decode(stub.method("ModifyRows").body.clone()).unwrap();
+        assert_eq!(body.row_modification_types, vec![1], "RMT_DELETE");
+    }
+
+    #[test]
+    fn a_default_write_starts_a_full_transaction() {
+        let (_runtime, stub) = writable_stub();
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        client
+            .insert_rows("//tmp/t", &[row()], &InsertOptions::default())
+            .unwrap();
+        assert_eq!(start_request(&stub).atomicity, Some(0));
+    }
+
+    #[test]
+    fn a_transaction_starts_with_its_options() {
+        let (_runtime, stub) = writable_stub();
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        let transaction = client
+            .start_transaction(
+                &StartTransactionOptions::default()
+                    .with_atomicity(Atomicity::None)
+                    .with_timeout(std::time::Duration::from_secs(40)),
+            )
+            .unwrap();
+        let request = start_request(&stub);
+        assert_eq!(request.atomicity, Some(1));
+        assert_eq!(request.timeout, Some(40_000_000), "microseconds");
+        transaction.abort().unwrap();
+    }
+
+    #[test]
+    fn atomicity_inside_a_transaction_is_refused_locally() {
+        let (_runtime, stub) = writable_stub();
+        let client = blocking::Client::connect(&stub.address).unwrap();
+        let transaction = client
+            .start_transaction(&StartTransactionOptions::default())
+            .unwrap();
+
+        let insert = transaction
+            .insert_rows(
+                "//tmp/t",
+                &[row()],
+                &InsertOptions::default().with_atomicity(Atomicity::Full),
+            )
+            .unwrap_err();
+        let delete = transaction
+            .delete_rows(
+                "//tmp/t",
+                &[Row::new().with("key", 1i64)],
+                &DeleteOptions::default().with_atomicity(Atomicity::None),
+            )
+            .unwrap_err();
+        for (operation, error) in [("insert_rows", insert), ("delete_rows", delete)] {
+            assert!(
+                matches!(&error, ApiError::Local { operation: named, .. } if named == operation),
+                "{error:?}"
+            );
+            assert!(!error.is_retryable());
+        }
+        assert_eq!(
+            methods(&stub),
+            ["StartTransaction"],
+            "no ModifyRows was sent"
+        );
+
+        // Without atomicity the same write goes out.
+        transaction
+            .insert_rows("//tmp/t", &[row()], &InsertOptions::default())
+            .unwrap();
+        transaction.commit().unwrap();
+        assert_eq!(
+            methods(&stub),
+            ["StartTransaction", "ModifyRows", "CommitTransaction"]
+        );
+    }
+}

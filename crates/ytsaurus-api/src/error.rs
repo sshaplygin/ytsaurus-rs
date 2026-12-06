@@ -5,47 +5,65 @@
 //! belongs in an interface the other implements. This keeps what a caller can
 //! actually act on and carries the original underneath, so nothing is lost.
 
+/// A transport's own error, kept underneath an interface error.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
 /// A failure from either transport.
 ///
-/// Non-exhaustive: a `match` needs a `_` arm, so that a transport can report a
-/// kind of failure this version does not name.
+/// Non-exhaustive, and so is each variant: a `match` needs a `_` arm and a
+/// variant pattern needs `..`, so that a transport can report a kind of
+/// failure, or a field, this version does not name. Build one with the
+/// constructors.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
     /// The cluster refused the request.
     ///
-    /// `code` is the YTsaurus error code where one was reported. Both
-    /// transports produce them from the same table, so a caller can match on
-    /// them without knowing which wire it is on.
+    /// Both transports produce the codes from the same table, so a caller can
+    /// match on them without knowing which wire it is on.
     #[error("{operation} failed: {message}")]
+    #[non_exhaustive]
     Cluster {
         operation: String,
         message: String,
+        /// The outermost code; equal to `codes.first()` as this crate builds
+        /// it.
         code: Option<i32>,
+        /// Every code in the nested error, outermost first, depth first.
+        codes: Vec<i32>,
         #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+        source: Option<BoxError>,
     },
 
     /// The cluster could not be reached, or the connection failed mid-request.
     #[error("{operation}: {message}")]
+    #[non_exhaustive]
     Transport {
         operation: String,
         message: String,
         #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+        source: Option<BoxError>,
     },
 
     /// The request did not complete inside its deadline.
     #[error("{operation} timed out")]
+    #[non_exhaustive]
     Timeout { operation: String },
 
     /// A value or row could not be converted between this interface's model and
     /// the transport's.
-    #[error("{0}")]
-    Conversion(String),
+    #[error("{operation}: {message}")]
+    #[non_exhaustive]
+    Conversion {
+        operation: String,
+        message: String,
+        #[source]
+        source: Option<BoxError>,
+    },
 
     /// The transport does not implement this, and says so rather than pretending.
     #[error("{transport} does not support {what}")]
+    #[non_exhaustive]
     Unsupported {
         transport: crate::Transport,
         what: &'static str,
@@ -55,21 +73,47 @@ pub enum Error {
     /// an answer the client will not accept, rather than by the cluster or the
     /// network. The same call fails the same way again.
     #[error("{operation}: {message}")]
+    #[non_exhaustive]
     Local {
         operation: String,
         message: String,
         #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+        source: Option<BoxError>,
     },
 }
 
 impl Error {
-    /// The YTsaurus error code, if the cluster reported one.
+    /// The outermost YTsaurus error code, if the cluster reported one.
     pub fn code(&self) -> Option<i32> {
         match self {
             Self::Cluster { code, .. } => *code,
             _ => None,
         }
+    }
+
+    /// Every YTsaurus error code in the nested error, outermost first, depth
+    /// first. Empty unless this is [`Error::Cluster`].
+    pub fn codes(&self) -> &[i32] {
+        match self {
+            Self::Cluster { codes, .. } => codes,
+            _ => &[],
+        }
+    }
+
+    /// Whether `code` appears anywhere in the nested error.
+    ///
+    /// A missing table is code 1 with `RESOLVE_ERROR` (500) nested under it,
+    /// so [`Error::code`] alone does not find it:
+    ///
+    /// ```
+    /// use ytsaurus_api::{Error, error::codes};
+    ///
+    /// let error = Error::cluster("lookup_rows", "Error getting mount info", [1, 500]);
+    /// assert_eq!(error.code(), Some(codes::GENERIC));
+    /// assert!(error.has_code(codes::RESOLVE_ERROR));
+    /// ```
+    pub fn has_code(&self, code: i32) -> bool {
+        self.codes().contains(&code)
     }
 
     /// Whether this is worth trying again.
@@ -83,16 +127,19 @@ impl Error {
         matches!(self, Self::Transport { .. } | Self::Timeout { .. })
     }
 
-    /// Builds a cluster refusal.
+    /// Builds a cluster refusal. `codes` is every code of the nested error,
+    /// outermost first; `None` and `Some(code)` work too.
     pub fn cluster(
         operation: impl Into<String>,
         message: impl Into<String>,
-        code: Option<i32>,
+        codes: impl IntoIterator<Item = i32>,
     ) -> Self {
+        let codes: Vec<i32> = codes.into_iter().collect();
         Self::Cluster {
             operation: operation.into(),
             message: message.into(),
-            code,
+            code: codes.first().copied(),
+            codes,
             source: None,
         }
     }
@@ -100,26 +147,25 @@ impl Error {
     /// Builds a cluster refusal that keeps the transport's own error.
     pub fn cluster_from(
         operation: impl Into<String>,
-        code: Option<i32>,
+        codes: impl IntoIterator<Item = i32>,
         source: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
+        let codes: Vec<i32> = codes.into_iter().collect();
         Self::Cluster {
             operation: operation.into(),
             message: source.to_string(),
-            code,
+            code: codes.first().copied(),
+            codes,
             source: Some(Box::new(source)),
         }
     }
 
-    /// Builds a local refusal that keeps the transport's own error.
-    pub fn local_from(
-        operation: impl Into<String>,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        Self::Local {
+    /// Builds a transport failure.
+    pub fn transport(operation: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Transport {
             operation: operation.into(),
-            message: source.to_string(),
-            source: Some(Box::new(source)),
+            message: message.into(),
+            source: None,
         }
     }
 
@@ -129,6 +175,60 @@ impl Error {
         source: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
         Self::Transport {
+            operation: operation.into(),
+            message: source.to_string(),
+            source: Some(Box::new(source)),
+        }
+    }
+
+    /// Builds a timeout.
+    pub fn timeout(operation: impl Into<String>) -> Self {
+        Self::Timeout {
+            operation: operation.into(),
+        }
+    }
+
+    /// Builds a conversion failure.
+    pub fn conversion(operation: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Conversion {
+            operation: operation.into(),
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    /// Builds a conversion failure that keeps the underlying error.
+    pub fn conversion_from(
+        operation: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::Conversion {
+            operation: operation.into(),
+            message: source.to_string(),
+            source: Some(Box::new(source)),
+        }
+    }
+
+    /// Builds a refusal by a transport that does not implement `what`.
+    pub fn unsupported(transport: crate::Transport, what: &'static str) -> Self {
+        Self::Unsupported { transport, what }
+    }
+
+    /// Builds a local refusal.
+    pub fn local(operation: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Local {
+            operation: operation.into(),
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    /// Builds a local refusal that keeps the transport's own error.
+    pub fn local_from(
+        operation: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::Local {
             operation: operation.into(),
             message: source.to_string(),
             source: Some(Box::new(source)),
@@ -213,10 +313,62 @@ mod tests {
 
     #[test]
     fn an_unsupported_operation_names_the_transport() {
-        let error = Error::Unsupported {
-            transport: crate::Transport::Rpc,
-            what: "operations",
-        };
+        let error = Error::unsupported(crate::Transport::Rpc, "operations");
         assert_eq!(error.to_string(), "RPC does not support operations");
+    }
+
+    #[test]
+    fn a_nested_code_is_found_and_the_outer_one_is_the_code() {
+        let error = Error::cluster("lookup_rows", "x", [1, 1, 500]);
+        assert_eq!(error.code(), Some(1));
+        assert_eq!(error.codes(), [1, 1, 500]);
+        assert!(error.has_code(codes::RESOLVE_ERROR));
+        assert!(!error.has_code(codes::TIMEOUT));
+    }
+
+    #[test]
+    fn a_cluster_refusal_without_a_code_has_none() {
+        let error = Error::cluster("lookup_rows", "x", None);
+        assert_eq!(error.code(), None);
+        assert!(error.codes().is_empty());
+        assert!(!error.has_code(codes::GENERIC));
+
+        let error = Error::cluster_from("lookup_rows", Some(1702), Underlying);
+        assert_eq!(error.codes(), [codes::TABLET_NOT_MOUNTED]);
+    }
+
+    #[test]
+    fn only_a_cluster_refusal_has_codes() {
+        let error = Error::transport("select_rows", "connection reset");
+        assert!(error.codes().is_empty());
+        assert!(error.is_retryable());
+        assert!(Error::timeout("select_rows").is_retryable());
+    }
+
+    #[test]
+    fn a_conversion_failure_names_its_operation() {
+        let error = Error::conversion("row_to_wire", "column \"k\" is not in the name table");
+        assert_eq!(
+            error.to_string(),
+            "row_to_wire: column \"k\" is not in the name table"
+        );
+        assert!(!error.is_retryable());
+
+        let error = Error::conversion_from("Value::to_yson", Underlying);
+        assert_eq!(
+            error.to_string(),
+            "Value::to_yson: the underlying thing broke"
+        );
+        assert!(describe(&error).contains("caused by: the underlying thing broke"));
+    }
+
+    #[test]
+    fn a_local_refusal_can_be_built_from_a_message() {
+        let error = Error::local("insert_rows", "atomicity is the transaction's");
+        assert_eq!(
+            error.to_string(),
+            "insert_rows: atomicity is the transaction's"
+        );
+        assert!(!error.is_retryable());
     }
 }
