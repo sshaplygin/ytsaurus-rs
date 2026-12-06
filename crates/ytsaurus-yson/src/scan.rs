@@ -56,7 +56,7 @@ pub enum Scan {
 pub fn scan_value(input: &[u8], format: YsonFormat) -> Result<Scan, YsonError> {
     let mut lexer = YsonIterator::new(input, matches!(format, YsonFormat::Binary));
 
-    match scan_tree(&mut lexer, 1) {
+    match scan_tree(&mut lexer, 1, &mut ()) {
         Ok(()) => Ok(Scan::Complete { len: lexer.pos() }),
         // Running past the end of the buffer means "not enough bytes yet", not
         // "broken". The caller distinguishes the two by knowing whether the
@@ -66,12 +66,28 @@ pub fn scan_value(input: &[u8], format: YsonFormat) -> Result<Scan, YsonError> {
     }
 }
 
+/// Receives every attribute block a scan finds well formed.
+pub(crate) trait AttributeLog {
+    /// The block whose `<` ends at byte `start` ends at byte `end`, after its
+    /// `>`, and scans with its values `depth` levels deep.
+    fn record(&mut self, start: usize, end: usize, depth: usize);
+}
+
+/// Records nothing.
+impl AttributeLog for () {
+    fn record(&mut self, _start: usize, _end: usize, _depth: usize) {}
+}
+
 /// `<tree> = [ <attributes> ], <object>` for a node `depth` levels deep.
 ///
 /// The depth limit is [`MAX_DEPTH`], the deserializer's and
 /// [`crate::parse_value`]'s too, so anything this accepts can be decoded, and
 /// a hostile stream cannot drive the scanner into deep recursion.
-fn scan_tree(lexer: &mut YsonIterator<'_>, depth: usize) -> Result<(), YsonError> {
+fn scan_tree(
+    lexer: &mut YsonIterator<'_>,
+    depth: usize,
+    log: &mut impl AttributeLog,
+) -> Result<(), YsonError> {
     if depth > MAX_DEPTH {
         return Err(YsonError::Custom("Recursion limit exceeded".into()));
     }
@@ -79,17 +95,20 @@ fn scan_tree(lexer: &mut YsonIterator<'_>, depth: usize) -> Result<(), YsonError
     let mut token = lexer.next_token()?;
 
     if matches!(token, Token::BeginAttributes) {
-        scan_fragment(lexer, depth + 1, Token::EndAttributes)?;
+        let start = lexer.pos();
+        scan_fragment(lexer, depth + 1, Token::EndAttributes, log)?;
+        log.record(start, lexer.pos(), depth + 1);
         token = lexer.next_token()?;
     }
 
-    scan_object(lexer, depth, token)
+    scan_object(lexer, depth, token, log)
 }
 
 fn scan_object(
     lexer: &mut YsonIterator<'_>,
     depth: usize,
     token: Token<'_>,
+    log: &mut impl AttributeLog,
 ) -> Result<(), YsonError> {
     match token {
         Token::String(_)
@@ -99,8 +118,8 @@ fn scan_object(
         | Token::Boolean(_)
         | Token::Entity => Ok(()),
 
-        Token::BeginList => scan_list(lexer, depth + 1),
-        Token::BeginMap => scan_fragment(lexer, depth + 1, Token::EndMap),
+        Token::BeginList => scan_list(lexer, depth + 1, log),
+        Token::BeginMap => scan_fragment(lexer, depth + 1, Token::EndMap, log),
 
         other => Err(YsonError::UnexpectedToken {
             expected: "a YSON value",
@@ -112,7 +131,11 @@ fn scan_object(
 
 /// `<list-fragment> = { <list-item>, ";" }, [ <list-item> ]` up to `]`, each
 /// item `depth` levels deep.
-fn scan_list(lexer: &mut YsonIterator<'_>, depth: usize) -> Result<(), YsonError> {
+fn scan_list(
+    lexer: &mut YsonIterator<'_>,
+    depth: usize,
+    log: &mut impl AttributeLog,
+) -> Result<(), YsonError> {
     loop {
         match lexer.peek_byte()? {
             b']' => {
@@ -122,18 +145,19 @@ fn scan_list(lexer: &mut YsonIterator<'_>, depth: usize) -> Result<(), YsonError
             b';' => {
                 lexer.next_token()?;
             }
-            _ => scan_tree(lexer, depth)?,
+            _ => scan_tree(lexer, depth, log)?,
         }
     }
 }
 
 /// `<map-fragment> = { <key-value-pair>, ";" }, [ <key-value-pair> ]` up to
 /// `end` (`}` for a map, `>` for an attribute block), each value `depth`
-/// levels deep.
+/// levels deep. Every attribute block inside it goes to `log`.
 pub(crate) fn scan_fragment(
     lexer: &mut YsonIterator<'_>,
     depth: usize,
     end: Token<'static>,
+    log: &mut impl AttributeLog,
 ) -> Result<(), YsonError> {
     let end_byte = match end {
         Token::EndMap => b'}',
@@ -173,7 +197,7 @@ pub(crate) fn scan_fragment(
                 });
             }
         }
-        scan_tree(lexer, depth)?;
+        scan_tree(lexer, depth, log)?;
     }
 }
 

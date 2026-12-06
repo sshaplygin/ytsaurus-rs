@@ -58,6 +58,9 @@ struct ControlRecord {
 // YSON: <table_index=1>#
 ```
 
+`Option<T>` is `None` on `#` and `<...>#`, so an entity's attributes need a plain
+`YsonValue`; [`de::Deserializer`](src/de.rs) has the rest of the contract.
+
 For columns holding arbitrary bytes rather than text, use
 [`serde_bytes`](https://docs.rs/serde_bytes); see limitation 3 below.
 

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::{error::YsonError, node::Token};
 
+#[derive(Clone, Copy)]
 pub(crate) struct YsonIterator<'a> {
     input: &'a [u8],
     pos: usize,
@@ -20,6 +21,11 @@ impl<'a> YsonIterator<'a> {
     /// Byte offset of the cursor, i.e. how much of `input` has been consumed.
     pub(crate) fn pos(&self) -> usize {
         self.pos
+    }
+
+    /// Moves the cursor to `pos`, which must be a token boundary of the input.
+    pub(crate) fn set_pos(&mut self, pos: usize) {
+        self.pos = pos;
     }
 
     pub(crate) fn peek_byte(&mut self) -> Result<u8, YsonError> {

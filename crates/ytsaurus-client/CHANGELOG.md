@@ -60,6 +60,9 @@
   and job readers read a map key that starts with `@`, or `$value`, into a
   `YsonValue` as a key: `{"@type"=x}` was `#` with an attribute, and `$value`
   beside another key failed with `Decode`.
+- `get_as` and `read_table_rows` read a newtype struct from its inner value:
+  `5` into `struct UserId(i64)` failed and `[5]` read, now the reverse. An
+  `Option<YsonValue>` keeps the value's attributes: `<a=1>5` was `Some(5)`.
 
 ## 0.3.1 - 2026-08-16
 

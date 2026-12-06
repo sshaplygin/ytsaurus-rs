@@ -11,6 +11,9 @@
 - `Row::value` and reduce keys read a map key `@x` or `$value` as a key. A row
   `<x=1>{"$value"=#}` or `<x=1>{"@key_switch"=%true}` is a row; it was dropped
   as a control record or read as a key switch.
+- `Row::parse` reads a newtype struct from its inner value: `5` into
+  `struct UserId(i64)` failed and `[5]` read, now the reverse. An
+  `Option<YsonValue>` keeps the value's attributes: `<a=1>5` was `Some(5)`.
 
 ## 0.3.1 - 2026-08-16
 
