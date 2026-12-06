@@ -375,27 +375,14 @@ impl LookupOptions {
 pub struct SelectOptions {
     /// The read timestamp; see [`LookupOptions::timestamp`].
     pub timestamp: Option<Timestamp>,
-    /// Sent as the request's `output_row_limit`. If the result has more rows,
-    /// the query fails with code 1710
-    /// ([`QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED`](crate::error::codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED))
-    /// and returns no rows, unless
-    /// [`fail_on_incomplete_result`](Self::fail_on_incomplete_result) is
-    /// `Some(false)`. To read the first N rows, write `LIMIT N` in the query.
-    /// `None` leaves the server's default limit, 1 000 000 rows in upstream's
-    /// configuration.
+    /// Sent as `TReqSelectRows.output_row_limit` when set. A ceiling that
+    /// fails the query, not a `LIMIT`; the contract is
+    /// [`ytsaurus_api::SelectOptions::output_row_limit`].
     pub output_row_limit: Option<u64>,
-    /// Sent as `TReqSelectRows.fail_on_incomplete_result` when set; `None` is
-    /// the server's default, `true`. `Some(false)` turns off both row-limit
-    /// failures, including at the server's default limits:
-    /// - a result past [`output_row_limit`](Self::output_row_limit) is cut at
-    ///   the limit instead of failing with 1710;
-    /// - a query that reads past the server's input row limit, which these
-    ///   options cannot set, runs on the rows read so far instead of failing
-    ///   with 1709, so an aggregate or a filter covers part of the table.
-    ///
-    /// The caller is not told of either cut: the server reports it only in
-    /// `TRspSelectRows.statistics` (`incomplete_input`, `incomplete_output`),
-    /// which this client does not return.
+    /// Sent as `TReqSelectRows.fail_on_incomplete_result` when set.
+    /// `Some(false)` cuts the output and the input at their limits without
+    /// telling the caller: `TRspSelectRows.statistics` is not returned. The
+    /// contract is [`ytsaurus_api::SelectOptions::fail_on_incomplete_result`].
     pub fail_on_incomplete_result: Option<bool>,
 }
 

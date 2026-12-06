@@ -35,10 +35,13 @@
 //! a MapReduce job is a synchronous, single-purpose process. So the shared
 //! interface blocks.
 //!
-//! `ytsaurus-rpc`'s own API stays `async`, and callers who want multiplexed
-//! in-flight requests — the entire reason the RPC proxy exists — should use it
-//! directly rather than through this. What this buys is portability between
-//! transports, not concurrency.
+//! `ytsaurus-rpc`'s own API stays `async`, and async callers who want many
+//! requests in flight on one task should use it directly rather than through
+//! this. What this buys is portability between transports.
+//!
+//! [`TableClient`] is `Send + Sync`, so threads can share one client. Calls
+//! from several threads through the RPC blocking facade are correct and
+//! overlap on its one connection, with one thread at a time driving its I/O.
 //!
 //! # What it covers
 //!

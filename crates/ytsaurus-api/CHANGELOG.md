@@ -25,6 +25,10 @@ settled, the version is 0.x, and the API may change in a patch release.
   error, and a constructor for every variant. **Each variant is
   `#[non_exhaustive]`; `Conversion` is a struct variant with `operation`,
   `message` and `source`.**
+- `Error::cluster` and `Error::cluster_from` take the codes as `impl
+  IntoIterator<Item = i32>`, where they took `Option<i32>`; `None` and
+  `Some(code)` still compile. `Error::Conversion` displays as `{operation}:
+  {message}`. Added `BoxError`, the type of every `source`.
 - Added `SelectOptions::fail_on_incomplete_result`, sent only when set:
   `Some(false)` silently cuts output and input at their limits instead of
   failing with 1710 or 1709. Added `codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED`

@@ -208,10 +208,9 @@ impl Client {
     /// As [`Client::lookup_rows_dynamic`], except that there are no keys, so no
     /// [`Value::Any`] is checked before sending and no key can be refused, and
     /// a redirect off the origin is refused only when a token is set.
-    /// [`ClientError::Cluster`] also covers a query that does not parse, and,
-    /// unless `fail_on_incomplete_result` is `Some(false)`, a result past
-    /// `output_row_limit` (code 1710) or a read past the server's input row
-    /// limit (1709).
+    /// [`ClientError::Cluster`] also covers a query that does not parse, and
+    /// the two row-limit failures [`SelectOptions::fail_on_incomplete_result`]
+    /// describes.
     pub fn select_rows_dynamic(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>> {
         let mut params = vec![
             ("query", yson_build::string(query)),
