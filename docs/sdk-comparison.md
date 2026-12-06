@@ -142,6 +142,18 @@ official clients log request bodies, proxy choices and connection lifecycles.
 Whether Skiff becomes the default format is undecided; see
 [`benchmarking.md`](benchmarking.md). Protobuf rows are not implemented.
 
+An entity with attributes, `<a=1>#`, read into an `Option<T>` is `None` for
+every `T`, as C++ reads it into `std::optional<T>`
+([tree](https://github.com/ytsaurus/ytsaurus/blob/fc29a9591b9325a0c86035a43ecbb17dfe5ad414/yt/yt/core/ytree/serialize-inl.h#L633-L643),
+[pull parser](https://github.com/ytsaurus/ytsaurus/blob/fc29a9591b9325a0c86035a43ecbb17dfe5ad414/yt/yt/core/yson/pull_parser_deserialize-inl.h#L197-L203)).
+Go makes a `*T` nil only for a bare `#`, so a struct with `,attr` fields reads
+`<A=12>#` as a value with `A` set
+([`decodeReflectPtr`](https://github.com/ytsaurus/ytsaurus/blob/fc29a9591b9325a0c86035a43ecbb17dfe5ad414/yt/go/yson/reflect.go#L329-L344),
+[`TestUnmarshalEntity`](https://github.com/ytsaurus/ytsaurus/blob/fc29a9591b9325a0c86035a43ecbb17dfe5ad414/yt/go/yson/unmarshal_test.go#L115-L131)).
+This client follows C++; an entity's attributes are read through a plain
+`YsonValue`. A newtype struct is written and read as its inner value, as
+C++'s `TStrongTypedef` and Go's named types are.
+
 ## Operations and the job model
 
 | | C++ | Go | Rust |
