@@ -20,7 +20,8 @@ pub struct SkiffRow {
     /// Index of this row in its table, from `$row_index`.
     ///
     /// `None` when the table's schema has no `$row_index`, or the stream has
-    /// not sent a value yet. After a `nothing`, the last value plus one.
+    /// not sent a value for this table yet. After a `nothing`, this table's
+    /// last value plus one.
     pub row_index: Option<i64>,
     /// Index of the requested input range, from `$range_index`.
     ///
@@ -281,7 +282,7 @@ fn optional_int64(schema: &Schema) -> bool {
 }
 
 /// The indexes of one input table. `row_index` is unset until the stream sends
-/// one, as in the C++ reader.
+/// one for that table.
 #[derive(Debug, Clone, Copy)]
 struct ControlState {
     row_index: Option<i64>,

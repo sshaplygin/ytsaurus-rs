@@ -183,3 +183,46 @@ fn range_index_is_zero_until_the_stream_names_a_range() {
     let range_indexes: Vec<_> = indexes.iter().map(|(_, range)| *range).collect();
     assert_eq!(range_indexes, [Some(0), Some(2), Some(2)]);
 }
+
+/// One row of `schema()` for input table `table`.
+fn row_of_table(table: u16, row_index: Value, range_index: Value) -> Vec<u8> {
+    let mut encoder = Encoder::new(Vec::new(), schema()).unwrap();
+    encoder
+        .write(&Value::Tuple(vec![
+            Value::Boolean(false),
+            row_index,
+            range_index,
+            Value::Uint64(0),
+        ]))
+        .unwrap();
+    let mut bytes = encoder.into_inner().unwrap();
+    // A one-table encoder writes table index 0 as the leading variant16 tag.
+    bytes[..2].copy_from_slice(&table.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn indexes_are_kept_per_input_table() {
+    let mut input = row_of_table(0, present(10), present(2));
+    input.extend(row_of_table(1, absent(), absent()));
+    input.extend(row_of_table(0, absent(), absent()));
+    let format = Format::new(vec![
+        SchemaRef::Inline(schema()),
+        SchemaRef::Inline(schema()),
+    ])
+    .unwrap();
+    let mut reader = SkiffJobReader::new(Cursor::new(input), format).unwrap();
+    let mut indexes = Vec::new();
+    while let Some(row) = reader.next_row().unwrap() {
+        indexes.push((row.table_index, row.row_index, row.range_index));
+    }
+
+    assert_eq!(
+        indexes,
+        [
+            (0, Some(10), Some(2)),
+            (1, None, Some(0)),
+            (0, Some(11), Some(2)),
+        ]
+    );
+}
