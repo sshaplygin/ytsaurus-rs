@@ -23,7 +23,11 @@ use crate::{Error, Result};
 /// unchanged. `Composite` is deliberately absent: HTTP renders it as YSON and
 /// RPC as a distinct wire type, and unifying them would mean claiming a
 /// round-trip this crate cannot guarantee. Use [`Value::Any`] and read the YSON.
+///
+/// `#[non_exhaustive]`, so a later variant is not a breaking change: a `match`
+/// outside this crate needs a `_` arm.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
     Null,
     Int64(i64),
@@ -151,7 +155,7 @@ impl Value {
     /// ```
     pub fn from_yson(bytes: &[u8]) -> Result<Self> {
         Ok(Self::from_yson_value(
-            &parse_one(bytes, "the bytes are")?.value,
+            &parse_one("Value::from_yson", bytes, "the bytes are")?.value,
         ))
     }
 
@@ -178,11 +182,11 @@ impl Value {
             Self::Boolean(flag) => YsonNode::Boolean(*flag),
             Self::String(bytes) => YsonNode::String(bytes.clone()),
             Self::Any(bytes) => {
-                let parsed = parse_one(bytes, "Value::Any is")?;
+                let parsed = parse_one("Value::to_yson_value", bytes, "Value::Any is")?;
                 if parsed.top_level_attributes {
-                    return Err(Error::Conversion(
-                        "Value::Any has top-level attributes, which a table value cannot have"
-                            .to_owned(),
+                    return Err(Error::conversion(
+                        "Value::to_yson_value",
+                        "Value::Any has top-level attributes, which a table value cannot have",
                     ));
                 }
                 // A decoded map keeps one value per key, so a repeated key
@@ -191,10 +195,13 @@ impl Value {
                 if let Some(repeated) = parsed.repeated_key {
                     let prefix = if repeated.in_attributes { "@" } else { "" };
                     let key = format!("{prefix}{}", String::from_utf8_lossy(&repeated.key));
-                    return Err(Error::Conversion(format!(
-                        "Value::Any repeats the key {key:?} in one map, and only one of its \
-                         values would be sent"
-                    )));
+                    return Err(Error::conversion(
+                        "Value::to_yson_value",
+                        format!(
+                            "Value::Any repeats the key {key:?} in one map, and only one of \
+                             its values would be sent"
+                        ),
+                    ));
                 }
                 return Ok(parsed.value);
             }
@@ -221,19 +228,24 @@ impl Value {
     /// # Ok::<(), ytsaurus_api::Error>(())
     /// ```
     pub fn to_yson(&self) -> Result<Vec<u8>> {
-        encode_binary(&self.to_yson_value()?)
-            .map_err(|error| Error::Conversion(format!("cannot encode as binary YSON: {error}")))
+        encode_binary(&self.to_yson_value()?).map_err(|error| {
+            Error::conversion(
+                "Value::to_yson",
+                format!("cannot encode as binary YSON: {error}"),
+            )
+        })
     }
 }
 
 /// Parses exactly one YSON value, binary first and then text, with
-/// attributes apart from map keys.
-fn parse_one(bytes: &[u8], subject: &str) -> Result<ParsedValue> {
+/// attributes apart from map keys. `operation` names the caller in a refusal.
+fn parse_one(operation: &str, bytes: &[u8], subject: &str) -> Result<ParsedValue> {
     ytsaurus_yson::parse_value(bytes, YsonFormat::Binary).or_else(|binary| {
         ytsaurus_yson::parse_value(bytes, YsonFormat::Text).map_err(|text| {
-            Error::Conversion(format!(
-                "{subject} not one YSON value (binary: {binary}; text: {text})"
-            ))
+            Error::conversion(
+                operation,
+                format!("{subject} not one YSON value (binary: {binary}; text: {text})"),
+            )
         })
     })
 }
@@ -441,7 +453,7 @@ mod tests {
 
     fn assert_refused(result: Result<impl fmt::Debug>, expected: &str) {
         match result {
-            Err(error @ Error::Conversion(_)) => {
+            Err(error @ Error::Conversion { .. }) => {
                 assert!(!error.is_retryable());
                 let message = error.to_string();
                 assert!(message.contains(expected), "{message}");

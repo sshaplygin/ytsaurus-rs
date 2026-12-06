@@ -13,7 +13,8 @@
 //! ```
 //!
 //! `YT_RPC_PROXY` overrides the address, `YT_TOKEN` supplies a token for a
-//! cluster with authentication on. The table is created over HTTP, because
+//! cluster with authentication on. The table is created over HTTP, at
+//! `YT_PROXY` (`host:port`, no scheme; `localhost:8000` by default), because
 //! creating and mounting tables is Cypress work this crate deliberately does
 //! not wrap — the RPC path here is exactly the subset it claims.
 

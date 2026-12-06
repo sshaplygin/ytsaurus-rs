@@ -723,6 +723,83 @@ fn the_parameters_travel_as_a_header_and_not_a_query_string() {
 }
 
 #[test]
+fn a_dynamic_write_sends_update_and_atomicity_only_when_set() {
+    use ytsaurus_api::{Atomicity, DeleteOptions, InsertOptions, Row};
+
+    let rows = [Row::new().with("key", 1_i64)];
+    let write = |options: InsertOptions| {
+        let rows = rows.clone();
+        parameters(&capture(move |proxy| {
+            let client = Client::new(proxy).with_retries(RetryPolicy::none());
+            client
+                .insert_rows_dynamic("//tmp/d", &rows, &options)
+                .expect("writes");
+        }))
+    };
+    let delete = |options: DeleteOptions| {
+        let rows = rows.clone();
+        parameters(&capture(move |proxy| {
+            let client = Client::new(proxy).with_retries(RetryPolicy::none());
+            client
+                .delete_rows_dynamic("//tmp/d", &rows, &options)
+                .expect("deletes");
+        }))
+    };
+
+    let set = write(
+        InsertOptions::default()
+            .with_update(true)
+            .with_atomicity(Atomicity::None),
+    );
+    assert!(set.contains("update=%true"), "{set}");
+    assert!(set.contains("atomicity=none"), "{set}");
+
+    let nulls = write(InsertOptions::default().with_update(false));
+    assert!(nulls.contains("update=%false"), "{nulls}");
+    assert!(!nulls.contains("atomicity"), "{nulls}");
+
+    let unset = write(InsertOptions::default());
+    assert!(!unset.contains("update"), "{unset}");
+    assert!(!unset.contains("atomicity"), "{unset}");
+
+    let set = delete(DeleteOptions::default().with_atomicity(Atomicity::None));
+    assert!(set.contains("atomicity=none"), "{set}");
+    assert!(!set.contains("update"), "{set}");
+
+    let full = delete(DeleteOptions::default().with_atomicity(Atomicity::Full));
+    assert!(full.contains("atomicity=full"), "{full}");
+
+    let unset = delete(DeleteOptions::default());
+    assert!(!unset.contains("atomicity"), "{unset}");
+}
+
+#[test]
+fn a_select_sends_fail_on_incomplete_result_only_when_set() {
+    use ytsaurus_api::SelectOptions;
+
+    let select = |options: SelectOptions| {
+        parameters(&capture(move |proxy| {
+            let client = Client::new(proxy).with_retries(RetryPolicy::none());
+            let _ = client.select_rows_dynamic("* from [//tmp/d]", &options);
+        }))
+    };
+
+    let cut = select(
+        SelectOptions::default()
+            .with_output_row_limit(3)
+            .with_fail_on_incomplete_result(false),
+    );
+    assert!(cut.contains("output_row_limit=3u"), "{cut}");
+    assert!(cut.contains("fail_on_incomplete_result=%false"), "{cut}");
+
+    let fail = select(SelectOptions::default().with_fail_on_incomplete_result(true));
+    assert!(fail.contains("fail_on_incomplete_result=%true"), "{fail}");
+
+    let unset = select(SelectOptions::default().with_output_row_limit(3));
+    assert!(!unset.contains("fail_on_incomplete_result"), "{unset}");
+}
+
+#[test]
 fn a_token_is_carried_as_an_oauth_authorization() {
     let head = capture(|proxy| {
         let client = Client::with_token(proxy, "secret-token").with_retries(RetryPolicy::none());
@@ -1497,8 +1574,8 @@ fn every_heavy_shape_goes_there_and_the_cluster_is_asked_once() {
     let key = [ytsaurus_api::Row::new().with("k", 1_i64)];
     let _ = client.lookup_rows_dynamic("//tmp/d", &key, &Default::default());
     let _ = client.select_rows_dynamic("* from [//tmp/d]", &Default::default());
-    let _ = client.insert_rows_dynamic("//tmp/d", &key);
-    let _ = client.delete_rows_dynamic("//tmp/d", &key);
+    let _ = client.insert_rows_dynamic("//tmp/d", &key, &Default::default());
+    let _ = client.delete_rows_dynamic("//tmp/d", &key, &Default::default());
 
     // The `get` is the buffered `read_file`'s size check, a light command, so
     // it stays on the configured address.

@@ -110,10 +110,13 @@ impl Drop for Connection {
     fn drop(&mut self) {
         // Aborting skips the tail of `read_loop`, so `closed` is never set and
         // the waiters are never woken on this path. That is sound only because
-        // every call borrows the `Connection`: there can be no waiter left to
-        // wake, and nobody can ask for one afterwards. Anything that hands out
-        // calls outliving the connection — an owned handle, a `'static`
-        // future — has to close the waiters here instead.
+        // every pending call holds a strong reference to the connection,
+        // directly or through a borrow of its owner: `invoke` borrows the
+        // `Connection`, and a `Client` or `Transaction` that a spawned future
+        // owns keeps the `Arc` around it alive. So there can be no waiter left
+        // to wake, and nobody can ask for one afterwards. Anything that hands
+        // out calls outliving the connection, such as a future that does not
+        // hold it, has to close the waiters here instead.
         self.reader_task.abort();
     }
 }

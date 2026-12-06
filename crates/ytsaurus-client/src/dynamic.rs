@@ -12,8 +12,10 @@
 //! list fragment, one map per row, as in [`Client::write_table_rows`], and the
 //! format is named on every request.
 
-use ytsaurus_api::{LookupOptions, MaybeRow, Row, SelectOptions, Value};
-use ytsaurus_yson::{YsonNode, YsonValue};
+use ytsaurus_api::{
+    Atomicity, DeleteOptions, InsertOptions, LookupOptions, MaybeRow, Row, SelectOptions, Value,
+};
+use ytsaurus_yson::{Entries, YsonNode, YsonValue};
 
 use crate::retry::Repeatable;
 use crate::{Client, ClientError, Method, Result, yson_build};
@@ -54,17 +56,17 @@ fn value_to_yson(command: &str, column: &str, value: &Value) -> Result<YsonValue
     })
 }
 
-/// The text of an interface error, without the variant's own prefix.
+/// The text of an interface error, without its operation.
 fn api_message(error: ytsaurus_api::Error) -> String {
     match error {
-        ytsaurus_api::Error::Conversion(message) => message,
+        ytsaurus_api::Error::Conversion { message, .. } => message,
         other => other.to_string(),
     }
 }
 
 /// Decodes a YSON list fragment of maps into rows. A `#` entity is a null row,
-/// which is how `lookup_rows` reports a key it did not find. `command` names
-/// the request in an error.
+/// which is how `lookup_rows` reports a key it did not find. Columns keep the
+/// order the proxy sends them in. `command` names the request in an error.
 ///
 /// The fragment is binary YSON, but a value stored as text in an `any` column
 /// is copied into it as stored, so text tokens appear inside binary rows; the
@@ -101,31 +103,36 @@ fn fragment_to_rows(command: &str, body: &[u8]) -> Result<Vec<MaybeRow>> {
             }
         };
 
-        let parsed = ytsaurus_yson::parse_value(&rest[..length], ytsaurus_yson::YsonFormat::Binary)
-            .map_err(|error| ClientError::Decode {
-                command: command.to_owned(),
-                reason: format!("malformed row: {error}"),
-            })?;
-        rows.push(yson_to_row(&parsed.value));
+        let parsed =
+            ytsaurus_yson::parse_entries(&rest[..length], ytsaurus_yson::YsonFormat::Binary)
+                .map_err(|error| ClientError::Decode {
+                    command: command.to_owned(),
+                    reason: format!("malformed row: {error}"),
+                })?;
+        rows.push(entries_to_row(parsed));
         rest = &rest[length..];
     }
 
     Ok(rows)
 }
 
-fn yson_to_row(value: &YsonValue) -> MaybeRow {
-    match &value.node {
-        YsonNode::Entity => None,
-        YsonNode::Map(entries) => {
+/// A repeated column is kept once, where it first appears, with its last
+/// value; the row's own attributes are dropped.
+fn entries_to_row(parsed: Entries) -> MaybeRow {
+    match parsed {
+        Entries::Map { entries, .. } => {
             let mut row = Row::new();
             for (name, value) in entries {
-                row.set(
-                    String::from_utf8_lossy(name).into_owned(),
-                    Value::from_yson_value(value),
-                );
+                let name = String::from_utf8(name)
+                    .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+                row.set(name, Value::from_yson_value(&value));
             }
             Some(row)
         }
+        Entries::Other(YsonValue {
+            node: YsonNode::Entity,
+            ..
+        }) => None,
         // Anything else is not a row; reported as an empty row rather than
         // dropped, so a caller counting answers still lines them up with keys.
         _ => Some(Row::new()),
@@ -192,14 +199,18 @@ impl Client {
         fragment_to_rows("lookup_rows", &body)
     }
 
-    /// Runs a query over HTTP.
+    /// Runs a query over HTTP. `options.output_row_limit` and
+    /// `options.fail_on_incomplete_result` are sent as the parameters of those
+    /// names when set.
     ///
     /// # Errors
     ///
     /// As [`Client::lookup_rows_dynamic`], except that there are no keys, so no
     /// [`Value::Any`] is checked before sending and no key can be refused, and
     /// a redirect off the origin is refused only when a token is set.
-    /// [`ClientError::Cluster`] also covers a query that does not parse.
+    /// [`ClientError::Cluster`] also covers a query that does not parse, and
+    /// the two row-limit failures [`SelectOptions::fail_on_incomplete_result`]
+    /// describes.
     pub fn select_rows_dynamic(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>> {
         let mut params = vec![
             ("query", yson_build::string(query)),
@@ -208,8 +219,11 @@ impl Client {
         if let Some(timestamp) = options.timestamp {
             params.push(("timestamp", yson_build::uint(timestamp)));
         }
-        if let Some(limit) = options.limit {
+        if let Some(limit) = options.output_row_limit {
             params.push(("output_row_limit", yson_build::uint(limit)));
+        }
+        if let Some(fail) = options.fail_on_incomplete_result {
+            params.push(("fail_on_incomplete_result", yson_build::boolean(fail)));
         }
 
         let body = self.raw_command_with(
@@ -228,47 +242,86 @@ impl Client {
 
     /// Writes rows over HTTP, to a heavy proxy and sent once: the master's
     /// mutation cache does not cover a tablet write, so a retry could write
-    /// twice.
+    /// twice. Each call is its own tablet transaction; over HTTP,
+    /// [`TableClient::start_transaction`](ytsaurus_api::TableClient::start_transaction)
+    /// returns [`Error::Unsupported`](ytsaurus_api::Error::Unsupported).
+    /// `options.update` and `options.atomicity` are sent as `update` and
+    /// `atomicity` when set.
     ///
     /// # Errors
     ///
     /// As [`Client::lookup_rows_dynamic`] for `rows` in place of keys, except
-    /// that the answer is not decoded and a write to a table that is not
-    /// mounted fails at commit with code 1, `has no mounted tablets`.
-    /// [`ClientError::Cluster`] also covers a row the schema refuses. After a
-    /// [`ClientError::Transport`] the write may have landed. Each call is its
-    /// own tablet transaction; over HTTP,
-    /// [`TableClient::start_transaction`](ytsaurus_api::TableClient::start_transaction)
-    /// returns [`Error::Unsupported`](ytsaurus_api::Error::Unsupported).
-    pub fn insert_rows_dynamic(&self, path: &str, rows: &[Row]) -> Result<()> {
-        self.modify_rows_dynamic("insert_rows", path, rows)
+    /// that the answer is not decoded. [`ClientError::Cluster`] also covers:
+    /// a row the schema refuses; a table that is not mounted (code 1 at
+    /// commit, `has no mounted tablets`); `update` on an ordered table (code 1,
+    /// `Cannot use "update" mode for ordered tables`); and a write to an
+    /// `atomicity=none` table without `Atomicity::None` (code 1 at commit,
+    /// `Invalid atomicity mode`). After a [`ClientError::Transport`] the write
+    /// may have landed.
+    pub fn insert_rows_dynamic(
+        &self,
+        path: &str,
+        rows: &[Row],
+        options: &InsertOptions,
+    ) -> Result<()> {
+        self.modify_rows_dynamic("insert_rows", path, rows, options.update, options.atomicity)
     }
 
-    /// Deletes rows by key over HTTP.
+    /// Deletes rows by key over HTTP, sending `options.atomicity` as
+    /// `atomicity` when set.
     ///
     /// # Errors
     ///
     /// As [`Client::insert_rows_dynamic`], for keys; [`ClientError::Cluster`]
     /// also for an ordered table, which has no key to delete by.
-    pub fn delete_rows_dynamic(&self, path: &str, keys: &[Row]) -> Result<()> {
-        self.modify_rows_dynamic("delete_rows", path, keys)
+    pub fn delete_rows_dynamic(
+        &self,
+        path: &str,
+        keys: &[Row],
+        options: &DeleteOptions,
+    ) -> Result<()> {
+        self.modify_rows_dynamic("delete_rows", path, keys, None, options.atomicity)
     }
 
-    fn modify_rows_dynamic(&self, command: &str, path: &str, rows: &[Row]) -> Result<()> {
-        let params = yson_build::map([
+    /// `update` and `atomicity` are the driver's `TInsertRowsCommand` and
+    /// `TTabletWriteCommandBase` parameters (`yt/yt/client/driver`), sent only
+    /// when set so the server's defaults apply otherwise.
+    fn modify_rows_dynamic(
+        &self,
+        command: &str,
+        path: &str,
+        rows: &[Row],
+        update: Option<bool>,
+        atomicity: Option<Atomicity>,
+    ) -> Result<()> {
+        let mut params = vec![
             ("path", yson_build::string(path)),
             ("input_format", yson_build::binary_yson_format()),
-        ]);
+        ];
+        if let Some(update) = update {
+            params.push(("update", yson_build::boolean(update)));
+        }
+        if let Some(atomicity) = atomicity {
+            params.push(("atomicity", yson_build::string(atomicity_name(atomicity))));
+        }
         let body = rows_to_fragment(command, rows)?;
         self.raw_command_with(
             Method::Put,
             command,
-            &params,
+            &yson_build::map(params),
             Some(&body),
             Repeatable::Heavy,
             None,
         )?;
         Ok(())
+    }
+}
+
+/// `EAtomicity` as the HTTP API spells it.
+fn atomicity_name(atomicity: Atomicity) -> &'static str {
+    match atomicity {
+        Atomicity::Full => "full",
+        Atomicity::None => "none",
     }
 }
 
@@ -280,9 +333,10 @@ impl Client {
 /// `Transport` and `Timeout`, so a failure lands there only when this client's
 /// own retry rules ([`crate::retry::is_retriable`]) would repeat it:
 ///
-/// - `Cluster` is `Cluster`, with its code when the code fits in `i32`; an
-///   `Http` answer with no readable error is `Cluster` without a code, or
-///   `Transport` for a status this client retries;
+/// - `Cluster` is `Cluster`, with every code of the error document when the
+///   outer one fits in `i32`; an `Http` answer with no readable error is
+///   `Cluster` without a code, or `Transport` for a status this client
+///   retries;
 /// - `BoundTransaction` is `Unsupported`;
 /// - `Encode`, a row refused before sending, and `Decode`, an answer that
 ///   does not decode, are `Conversion`;
@@ -295,25 +349,36 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
     match &error {
         // Callers of the interface match YTsaurus codes whatever the transport;
         // HTTP's i64 narrows to RPC's int32, which holds the same codes.
-        ClientError::Cluster { code, .. } => {
-            let code = i32::try_from(*code).ok();
-            ytsaurus_api::Error::cluster_from(operation, code, error)
+        ClientError::Cluster { code, raw, .. } => {
+            let outer = i32::try_from(*code).ok();
+            let codes = crate::retry::raw_codes(raw);
+            // The interface's `code` is the first of `codes`: the document's
+            // codes are used only when they start with the outer one.
+            let codes = match (outer, codes.first()) {
+                (Some(outer), Some(first)) if outer == *first => codes,
+                _ => outer.into_iter().collect(),
+            };
+            ytsaurus_api::Error::cluster_from(operation, codes, error)
         }
         ClientError::Http { .. } if !retriable => {
             ytsaurus_api::Error::cluster_from(operation, None, error)
         }
-        ClientError::BoundTransaction { .. } => ytsaurus_api::Error::Unsupported {
-            transport: ytsaurus_api::Transport::Http,
-            what: "dynamic-table calls from a client bound to a transaction; \
-                   use a client with none bound",
-        },
-        ClientError::Encode { .. } | ClientError::Decode { .. } => {
-            ytsaurus_api::Error::Conversion(error.to_string())
+        ClientError::BoundTransaction { .. } => ytsaurus_api::Error::unsupported(
+            ytsaurus_api::Transport::Http,
+            "dynamic-table calls from a client bound to a transaction; \
+             use a client with none bound",
+        ),
+        // The interface's Display names the operation, so the message drops
+        // this crate's `command: ` prefix rather than show it twice.
+        ClientError::Encode { reason, .. } => {
+            ytsaurus_api::Error::conversion(operation, format!("refused before sending: {reason}"))
         }
+        ClientError::Decode { reason, .. } => ytsaurus_api::Error::conversion(
+            operation,
+            format!("could not decode the response: {reason}"),
+        ),
         ClientError::Transport { source, .. } if matches!(**source, ureq::Error::Timeout(_)) => {
-            ytsaurus_api::Error::Timeout {
-                operation: operation.to_owned(),
-            }
+            ytsaurus_api::Error::timeout(operation)
         }
         _ if retriable => ytsaurus_api::Error::transport_from(operation, error),
         _ => ytsaurus_api::Error::local_from(operation, error),
@@ -340,13 +405,23 @@ impl ytsaurus_api::TableClient for Client {
             .map_err(|error| map_error("select_rows", error))
     }
 
-    fn insert_rows(&self, path: &str, rows: &[Row]) -> ytsaurus_api::Result<()> {
-        self.insert_rows_dynamic(path, rows)
+    fn insert_rows(
+        &self,
+        path: &str,
+        rows: &[Row],
+        options: &InsertOptions,
+    ) -> ytsaurus_api::Result<()> {
+        self.insert_rows_dynamic(path, rows, options)
             .map_err(|error| map_error("insert_rows", error))
     }
 
-    fn delete_rows(&self, path: &str, keys: &[Row]) -> ytsaurus_api::Result<()> {
-        self.delete_rows_dynamic(path, keys)
+    fn delete_rows(
+        &self,
+        path: &str,
+        keys: &[Row],
+        options: &DeleteOptions,
+    ) -> ytsaurus_api::Result<()> {
+        self.delete_rows_dynamic(path, keys, options)
             .map_err(|error| map_error("delete_rows", error))
     }
 
@@ -356,15 +431,16 @@ impl ytsaurus_api::TableClient for Client {
     /// that you use tablet transactions within HTTP API`. This refuses up
     /// front; use the RPC transport.
     /// [`insert_rows`](ytsaurus_api::TableClient::insert_rows) and
-    /// [`delete_rows`](ytsaurus_api::TableClient::delete_rows) work, each its
-    /// own atomic write.
+    /// [`delete_rows`](ytsaurus_api::TableClient::delete_rows) work, each in
+    /// a tablet transaction of its own.
     fn start_transaction(
         &self,
+        _options: &ytsaurus_api::StartTransactionOptions,
     ) -> ytsaurus_api::Result<Box<dyn ytsaurus_api::TableTransaction + '_>> {
-        Err(ytsaurus_api::Error::Unsupported {
-            transport: ytsaurus_api::Transport::Http,
-            what: "tablet transactions, which are sticky to one proxy — use the RPC transport",
-        })
+        Err(ytsaurus_api::Error::unsupported(
+            ytsaurus_api::Transport::Http,
+            "tablet transactions, which are sticky to one proxy — use the RPC transport",
+        ))
     }
 }
 
@@ -446,6 +522,84 @@ mod tests {
             Some(&Value::Any(
                 b"{\x01\x0a@type=\x01\x02x;\x01\x02v=\x02\x02}".to_vec()
             ))
+        );
+    }
+
+    fn names(row: &MaybeRow) -> Vec<&str> {
+        row.as_ref().unwrap().names().collect()
+    }
+
+    #[test]
+    fn columns_keep_the_order_the_server_sends() {
+        // As the proxy answered on a table with schema key, z, a: a lookup and
+        // `select *` in schema order; `select z, a, key` and a lookup with
+        // `columns` z, a, key in the order asked.
+        let schema_order = b"{\x01\x06key=\x02\x02;\x01\x02z=\x01\x02Z;\x01\x02a=\x01\x02A};";
+        let select_order = b"{\x01\x02z=\x01\x02Z;\x01\x02a=\x01\x02A;\x01\x06key=\x02\x02};";
+        for (command, fragment, expected) in [
+            ("lookup_rows", &schema_order[..], ["key", "z", "a"]),
+            ("lookup_rows", &select_order[..], ["z", "a", "key"]),
+            ("select_rows", &schema_order[..], ["key", "z", "a"]),
+            ("select_rows", &select_order[..], ["z", "a", "key"]),
+        ] {
+            let rows = fragment_to_rows(command, fragment).unwrap();
+            assert_eq!(names(&rows[0]), expected, "{command}");
+            assert_eq!(
+                rows[0].as_ref().unwrap().get("z").and_then(Value::as_str),
+                Some("Z")
+            );
+        }
+
+        let text = fragment_to_rows("select_rows", b"{z=1;a=2;key=3};#;{b=1;a=2}").unwrap();
+        assert_eq!(names(&text[0]), ["z", "a", "key"]);
+        assert!(text[1].is_none());
+        assert_eq!(names(&text[2]), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_repeated_column_is_read_once_with_its_last_value() {
+        let rows = fragment_to_rows("lookup_rows", b"{key=1;a=2;key=3};").unwrap();
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.len(), 2);
+        assert_eq!(row.get("key"), Some(&Value::Int64(3)));
+        assert_eq!(names(&rows[0]), ["key", "a"]);
+    }
+
+    #[test]
+    fn a_rows_own_attributes_are_dropped_and_a_scalar_is_an_empty_row() {
+        let rows = fragment_to_rows("lookup_rows", b"<x=1>{key=1;a=<y=2>3};<x=1>#;5;").unwrap();
+        assert_eq!(rows.len(), 3);
+        // A column's value goes through `Value::from_yson_value`, which reads
+        // an attributed scalar as the scalar.
+        assert_eq!(rows[0].as_ref().unwrap().get("a"), Some(&Value::Int64(3)));
+        assert!(rows[1].is_none());
+        assert!(rows[2].as_ref().unwrap().is_empty());
+        assert_eq!(names(&rows[0]), ["key", "a"]);
+    }
+
+    #[test]
+    fn a_column_name_that_is_not_utf8_is_replaced_not_refused() {
+        let rows = fragment_to_rows("lookup_rows", b"{\x01\x02\xff=1}").unwrap();
+        assert_eq!(names(&rows[0]), ["\u{fffd}"]);
+    }
+
+    #[test]
+    fn a_row_nested_past_the_limit_is_refused_and_names_the_command() {
+        let mut deep = b"{a=".to_vec();
+        deep.extend(std::iter::repeat_n(b'[', 255));
+        deep.extend(std::iter::repeat_n(b']', 255));
+        deep.push(b'}');
+        assert!(
+            fragment_to_rows("select_rows", &deep).is_ok(),
+            "256 nodes, the row's map counted"
+        );
+
+        deep.insert(3, b'[');
+        deep.insert(deep.len() - 1, b']');
+        let error = fragment_to_rows("select_rows", &deep).unwrap_err();
+        assert!(
+            matches!(&error, ClientError::Decode { command, .. } if command == "select_rows"),
+            "{error:?}"
         );
     }
 
@@ -585,11 +739,15 @@ mod tests {
             ),
             (
                 "insert_rows",
-                client.insert_rows_dynamic("//t", &rows).err(),
+                client
+                    .insert_rows_dynamic("//t", &rows, &Default::default())
+                    .err(),
             ),
             (
                 "delete_rows",
-                client.delete_rows_dynamic("//t", &rows).err(),
+                client
+                    .delete_rows_dynamic("//t", &rows, &Default::default())
+                    .err(),
             ),
         ];
         for (command, error) in results {
@@ -669,11 +827,15 @@ mod tests {
             ),
             (
                 "insert_rows",
-                client.insert_rows_dynamic("//t", &rows).err(),
+                client
+                    .insert_rows_dynamic("//t", &rows, &Default::default())
+                    .err(),
             ),
             (
                 "delete_rows",
-                client.delete_rows_dynamic("//t", &rows).err(),
+                client
+                    .delete_rows_dynamic("//t", &rows, &Default::default())
+                    .err(),
             ),
         ];
         for (command, error) in results {
@@ -695,8 +857,12 @@ mod tests {
             interface
                 .select_rows("* from [//t]", &SelectOptions::default())
                 .err(),
-            interface.insert_rows("//t", &rows).err(),
-            interface.delete_rows("//t", &rows).err(),
+            interface
+                .insert_rows("//t", &rows, &Default::default())
+                .err(),
+            interface
+                .delete_rows("//t", &rows, &Default::default())
+                .err(),
         ];
         for error in results {
             assert!(
@@ -744,6 +910,7 @@ mod tests {
         let mapped = map_error("lookup_rows", cluster(i64::from(i32::MAX) + 1));
         assert!(matches!(mapped, Api::Cluster { .. }), "{mapped:?}");
         assert_eq!(mapped.code(), None);
+        assert!(mapped.codes().is_empty());
 
         // (error, what it maps to, whether the interface calls it retryable)
         let cases: Vec<(ClientError, &str, bool)> = vec![
@@ -806,7 +973,7 @@ mod tests {
                 Api::Cluster { .. } => "Cluster",
                 Api::Transport { .. } => "Transport",
                 Api::Timeout { .. } => "Timeout",
-                Api::Conversion(_) => "Conversion",
+                Api::Conversion { .. } => "Conversion",
                 Api::Unsupported { .. } => "Unsupported",
                 Api::Local { .. } => "Local",
                 _ => "other",
@@ -814,5 +981,60 @@ mod tests {
             assert_eq!(variant, expected, "{shown} -> {mapped:?}");
             assert_eq!(mapped.is_retryable(), retryable, "{shown} -> {mapped:?}");
         }
+    }
+
+    #[test]
+    fn a_code_nested_in_the_error_document_is_found_through_the_interface() {
+        let cluster = |code, raw: &str| ClientError::Cluster {
+            command: "lookup_rows".to_owned(),
+            code,
+            message: "Error getting mount info".to_owned(),
+            raw: raw.to_owned(),
+        };
+        let nested = r#"{"code":1,"message":"Error getting mount info",
+            "inner_errors":[{"code":500,"message":"Node //t has no child"}]}"#;
+
+        let mapped = map_error("lookup_rows", cluster(1, nested));
+        assert_eq!(mapped.code(), Some(1));
+        assert_eq!(mapped.codes(), [1, 500]);
+        assert!(mapped.has_code(ytsaurus_api::error::codes::RESOLVE_ERROR));
+
+        // A document that is not JSON leaves the outer code alone.
+        let mapped = map_error("lookup_rows", cluster(1702, "not json"));
+        assert_eq!(mapped.codes(), [1702]);
+
+        // An outer code that does not fit stays absent, nested codes or not.
+        let mapped = map_error(
+            "lookup_rows",
+            cluster(
+                i64::from(i32::MAX) + 1,
+                r#"{"code":2147483648,"inner_errors":[{"code":500}]}"#,
+            ),
+        );
+        assert_eq!(mapped.code(), None);
+        assert!(mapped.codes().is_empty());
+    }
+
+    #[test]
+    fn a_conversion_failure_names_the_operation_once() {
+        let error = ClientError::Encode {
+            command: "insert_rows".to_owned(),
+            reason: "column \"v\": Value::Any is not one YSON value".to_owned(),
+        };
+        let mapped = map_error("insert_rows", error);
+        assert!(
+            matches!(&mapped, ytsaurus_api::Error::Conversion { operation, .. } if operation == "insert_rows"),
+            "{mapped:?}"
+        );
+        assert_eq!(
+            mapped.to_string(),
+            "insert_rows: refused before sending: column \"v\": Value::Any is not one YSON value"
+        );
+    }
+
+    #[test]
+    fn atomicity_is_spelled_as_the_http_api_spells_it() {
+        assert_eq!(atomicity_name(Atomicity::Full), "full");
+        assert_eq!(atomicity_name(Atomicity::None), "none");
     }
 }

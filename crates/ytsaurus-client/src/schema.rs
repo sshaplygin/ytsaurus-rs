@@ -15,6 +15,7 @@ use crate::yson_build::{boolean, list, map, string, with_attributes};
 /// in two names, `bool` for `boolean` and `yson` for `any`, and a `type`
 /// field refuses them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ColumnType {
     /// 8-bit signed integer.
     Int8,

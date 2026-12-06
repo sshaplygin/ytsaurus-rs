@@ -26,11 +26,24 @@ pub mod codes {
     pub const RPC_AUTHENTICATION_ERROR: i32 = 109;
     pub const RESOLVE_ERROR: i32 = 500;
     pub const AUTHENTICATION_ERROR: i32 = 900;
+    /// `QueryInputRowCountLimitExceeded` in
+    /// `yt/yt/client/tablet_client/public.h`: a query read more rows than the
+    /// server's input row limit, which
+    /// [`SelectOptions`](crate::client::SelectOptions) cannot set.
+    pub const QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1709;
+    /// `QueryOutputRowCountLimitExceeded`, a result past
+    /// [`SelectOptions::output_row_limit`](crate::client::SelectOptions::output_row_limit).
+    pub const QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1710;
     pub const NO_SUCH_TRANSACTION: i32 = 11000;
 }
 
 /// An error reported by the server, with its nesting preserved.
+///
+/// Built by [`YtError::from_proto`]. `#[non_exhaustive]`: the fields can be
+/// read, but a struct literal or an exhaustive pattern outside this crate
+/// does not compile, so a later field is not a breaking change.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct YtError {
     pub code: i32,
     pub message: String,
@@ -71,6 +84,21 @@ impl YtError {
             return Some(self);
         }
         self.inner_errors.iter().find_map(|inner| inner.find(code))
+    }
+
+    /// Every code in the tree, outermost first, depth first: the order
+    /// [`find`](Self::find) searches in.
+    pub fn codes(&self) -> Vec<i32> {
+        let mut codes = Vec::new();
+        self.collect_codes(&mut codes);
+        codes
+    }
+
+    fn collect_codes(&self, codes: &mut Vec<i32>) {
+        codes.push(self.code);
+        for inner in &self.inner_errors {
+            inner.collect_codes(codes);
+        }
     }
 
     /// Whether this error or any error nested inside it has this code.
@@ -116,7 +144,11 @@ impl fmt::Display for YtError {
 impl std::error::Error for YtError {}
 
 /// Anything that can go wrong in this crate.
+///
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The server answered, and the answer was a failure.
     ///
@@ -124,6 +156,7 @@ pub enum Error {
     /// leaving it inline would make every `Result` in the crate the size of the
     /// largest failure it can report.
     #[error("{service}.{method} failed: {error}")]
+    #[non_exhaustive]
     Response {
         service: String,
         method: String,
@@ -137,6 +170,7 @@ pub enum Error {
 
     /// The connection failed, or was never established.
     #[error("connection to {address} failed: {source}")]
+    #[non_exhaustive]
     Connect {
         address: String,
         #[source]
@@ -154,6 +188,7 @@ pub enum Error {
 
     /// A protobuf message did not parse.
     #[error("could not decode {message}: {source}")]
+    #[non_exhaustive]
     Decode {
         message: &'static str,
         #[source]
@@ -162,6 +197,7 @@ pub enum Error {
 
     /// The request did not complete inside its deadline.
     #[error("{service}.{method} timed out after {timeout:?}")]
+    #[non_exhaustive]
     Timeout {
         service: String,
         method: String,
@@ -170,6 +206,7 @@ pub enum Error {
 
     /// The connection was closed while this request was in flight.
     #[error("connection closed with request {request_id} in flight")]
+    #[non_exhaustive]
     ConnectionClosed { request_id: Guid },
 
     /// A rowset could not be decoded.
@@ -209,6 +246,22 @@ pub type Result<T> = std::result::Result<T, Error>;
 mod tests {
     use super::*;
     use crate::proto;
+
+    /// Upstream's `yt/yt/client/tablet_client/public.h:64-65` at
+    /// ytsaurus/ytsaurus@b335ac7, and the same as the interface's.
+    #[test]
+    fn the_query_limit_codes_are_upstreams() {
+        assert_eq!(codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED, 1709);
+        assert_eq!(codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED, 1710);
+        assert_eq!(
+            codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED,
+            ytsaurus_api::error::codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED
+        );
+        assert_eq!(
+            codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED,
+            ytsaurus_api::error::codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED
+        );
+    }
 
     fn proto_error(
         code: i32,
@@ -262,6 +315,28 @@ mod tests {
         );
         assert!(!error.has_code(codes::TIMEOUT));
         assert!(error.find(codes::TIMEOUT).is_none());
+    }
+
+    #[test]
+    fn codes_lists_the_tree_in_preorder() {
+        let wire = proto_error(
+            1,
+            "outer",
+            vec![
+                proto_error(
+                    2,
+                    "first",
+                    vec![proto_error(codes::RESOLVE_ERROR, "deepest", vec![])],
+                ),
+                proto_error(codes::TIMEOUT, "second", vec![]),
+            ],
+        );
+        let error = YtError::from_proto(&wire);
+        assert_eq!(error.codes(), [1, 2, codes::RESOLVE_ERROR, codes::TIMEOUT]);
+        assert_eq!(
+            YtError::from_proto(&proto_error(codes::GENERIC, "alone", vec![])).codes(),
+            [codes::GENERIC]
+        );
     }
 
     #[test]

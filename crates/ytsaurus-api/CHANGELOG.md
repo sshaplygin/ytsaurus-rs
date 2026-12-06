@@ -10,6 +10,31 @@ settled, the version is 0.x, and the API may change in a patch release.
 
 ## Unreleased
 
+- **`TableClient` requires `Send + Sync` and `TableTransaction` requires
+  `Send`**, so the box either constructor returns can be shared across threads;
+  an implementation that is not `Send` no longer compiles.
+- **`insert_rows`, `delete_rows` and `start_transaction` take `&InsertOptions`,
+  `&DeleteOptions` and `&StartTransactionOptions`.** Added `Atomicity`, which
+  `ytsaurus-rpc` re-exports: `atomicity` makes an `atomicity=none` table
+  writable, and `update` chooses what an omitted column becomes.
+- **`LookupOptions` and `SelectOptions` are `#[non_exhaustive]`**: build them
+  from `Default` and the `with_*` setters. **`SelectOptions::limit` is now
+  `output_row_limit`.** Past it the query fails with code 1710; it does not
+  truncate.
+- Added `Error::codes` and `Error::has_code`, which search the whole nested
+  error, and a constructor for every variant. **Each variant is
+  `#[non_exhaustive]`; `Conversion` is a struct variant with `operation`,
+  `message` and `source`.**
+- `Error::cluster` and `Error::cluster_from` take the codes as `impl
+  IntoIterator<Item = i32>`, where they took `Option<i32>`; `None` and
+  `Some(code)` still compile. `Error::Conversion` displays as `{operation}:
+  {message}`. Added `BoxError`, the type of every `source`.
+- Added `SelectOptions::fail_on_incomplete_result`, sent only when set:
+  `Some(false)` silently cuts output and input at their limits instead of
+  failing with 1710 or 1709. Added `codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED`
+  (1709) and `QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED` (1710).
+- `Value` is `#[non_exhaustive]`, so a later variant is not a breaking change:
+  a `match` on it outside this crate needs a `_` arm.
 - Added `Error::Local`, a refusal in the caller's process that will repeat,
   and `Error::local_from`. **`Error` is now `#[non_exhaustive]`: a `match` on
   it needs a `_` arm.**

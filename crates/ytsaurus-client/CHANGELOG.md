@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **`insert_rows_dynamic` and `delete_rows_dynamic` take `&InsertOptions` and
+  `&DeleteOptions`**, sending `update` and `atomicity` when set.
+  `Error::Cluster` from `TableClient` carries every code of the nested error.
+- **`ColumnType`, `OperationInfo`, `OperationStatus`, `OperationList`,
+  `OperationEvent`, `JobInfo`, `JobFailure`, `Lock` and `CachedFile` are
+  `#[non_exhaustive]`.** Fields stay readable; a `match` on `ColumnType` needs a
+  `_` arm, and destructuring one of the structs needs `..`.
+- Rows from `lookup_rows_dynamic` and `select_rows_dynamic`, and so from
+  `TableClient` over HTTP, keep the server's column order, as over RPC: the
+  schema's, the select list's or that of `LookupOptions::columns`. They were
+  sorted by name. A repeated column keeps its first position and last value.
+- `select_rows_dynamic` sends `SelectOptions::fail_on_incomplete_result` as the
+  `fail_on_incomplete_result` parameter when it is set.
 - `insert_rows_dynamic` and `delete_rows_dynamic` go to a heavy proxy, as the
   lookup and select methods do; a control proxy answers them with 503. A
   refused redirect of any of the four now advises a heavy proxy.

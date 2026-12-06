@@ -22,12 +22,16 @@ pub fn row_to_wire(row: &Row, columns: &[String]) -> ApiResult<wire::Row> {
             .iter()
             .position(|column| column == name)
             .ok_or_else(|| {
-                ApiError::Conversion(format!(
-                    "column {name:?} is not in the name table {columns:?}"
-                ))
+                ApiError::conversion(
+                    "row_to_wire",
+                    format!("column {name:?} is not in the name table {columns:?}"),
+                )
             })?;
         let id = u16::try_from(id).map_err(|_| {
-            ApiError::Conversion(format!("a row cannot have more than {} columns", u16::MAX))
+            ApiError::conversion(
+                "row_to_wire",
+                format!("a row cannot have more than {} columns", u16::MAX),
+            )
         })?;
         values.push(UnversionedValue::new(id, to_wire_value(name, value)?));
     }
@@ -43,11 +47,14 @@ pub fn row_from_wire(row: &wire::Row, columns: &[String]) -> ApiResult<Row> {
     let mut named = Row::new();
     for value in row {
         let name = columns.get(value.id as usize).ok_or_else(|| {
-            ApiError::Conversion(format!(
-                "the reply used column id {} but named only {} columns",
-                value.id,
-                columns.len()
-            ))
+            ApiError::conversion(
+                "row_from_wire",
+                format!(
+                    "the reply used column id {} but named only {} columns",
+                    value.id,
+                    columns.len()
+                ),
+            )
         })?;
         named.set(name.clone(), from_wire_value(name, &value.value)?);
     }
@@ -71,11 +78,22 @@ fn to_wire_value(column: &str, value: &Value) -> ApiResult<wire::Value> {
         Value::Boolean(flag) => wire::Value::Boolean(*flag),
         Value::String(bytes) => wire::Value::String(Bytes::from(bytes.clone())),
         Value::Any(_) => wire::Value::Any(Bytes::from(value.to_yson().map_err(|error| {
-            ApiError::Conversion(format!(
-                "refused before sending: column {column:?}: {}",
-                message(error)
-            ))
+            ApiError::conversion(
+                "row_to_wire",
+                format!(
+                    "refused before sending: column {column:?}: {}",
+                    message(error)
+                ),
+            )
         })?)),
+        other => {
+            return Err(ApiError::conversion(
+                "row_to_wire",
+                format!(
+                    "refused before sending: column {column:?}: this client cannot send {other:?}"
+                ),
+            ));
+        }
     })
 }
 
@@ -92,18 +110,18 @@ fn from_wire_value(column: &str, value: &wire::Value) -> ApiResult<Value> {
         wire::Value::String(bytes) => Value::String(bytes.to_vec()),
         wire::Value::Any(bytes) | wire::Value::Composite(bytes) => Value::from_yson(bytes)
             .map_err(|error| {
-                ApiError::Conversion(format!(
-                    "column {column:?} in the reply: {}",
-                    message(error)
-                ))
+                ApiError::conversion(
+                    "row_from_wire",
+                    format!("column {column:?} in the reply: {}", message(error)),
+                )
             })?,
     })
 }
 
-/// The text of a conversion error, without the variant's own prefix.
+/// The text of a conversion error, without its operation.
 fn message(error: ApiError) -> String {
     match error {
-        ApiError::Conversion(message) => message,
+        ApiError::Conversion { message, .. } => message,
         other => other.to_string(),
     }
 }
@@ -167,7 +185,7 @@ mod tests {
             let row = Row::new().with("v", Value::Any(invalid.to_vec()));
             let error = row_to_wire(&row, &names).unwrap_err();
             assert!(
-                matches!(&error, ApiError::Conversion(message)
+                matches!(&error, ApiError::Conversion { message, .. }
                     if message.starts_with("refused before sending: column \"v\": Value::Any")),
                 "{invalid:?}: {error:?}"
             );
@@ -270,7 +288,7 @@ mod tests {
         )];
         let error = row_from_wire(&wire_row, &columns()).unwrap_err();
         assert!(
-            matches!(&error, ApiError::Conversion(message)
+            matches!(&error, ApiError::Conversion { message, .. }
                 if message.starts_with("column \"value\" in the reply: ")),
             "{error:?}"
         );

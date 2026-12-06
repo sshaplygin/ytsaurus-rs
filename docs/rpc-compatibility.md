@@ -68,6 +68,7 @@ to a `TCredentialsExt`.
 | --- | --- |
 | Generated types for the whole `api_service.proto` | Available through `ytsaurus-proto` |
 | `StartTransaction` / `Ping` / `Commit` / `Abort` | Implemented |
+| Sticky tablet transactions | A `Transaction` owns a clone of the `Client` that started it, so every call in it goes to that proxy |
 | `LookupRows`, `SelectRows`, `ModifyRows` | Implemented |
 | `DiscoverProxies` over RPC | Implemented |
 | HTTP `discover_proxies` bootstrap | Not implemented; see gate D |
@@ -117,6 +118,15 @@ to a `TCredentialsExt`.
   `b335ac71193e69d9e943a4d8d7dc971121331e8c`); passing
   `complex_type_mode=positional` to `lookup_rows` or `select_rows` did not
   change the output on that cluster.
+- `TableClient::insert_rows` over RPC sends a row as given, so a column it
+  leaves out of a sorted table keeps its stored value; HTTP's default sets it
+  to null
+  ([observed](protocol-reference.md#partial-rows-atomicity-and-the-select-limit)).
+  `InsertOptions::with_update(true)` keeps it on both. `with_update(false)` is
+  refused over RPC with `Error::Unsupported` before anything is sent: sending
+  the nulls needs the table schema, which this client does not fetch. Neither
+  reference RPC client has the option
+  ([comparison](sdk-comparison.md#dynamic-tables-administration-the-rest)).
 - Checksums follow the C++, which skips verification when the stored value is
   `NullChecksum` (`packet.cpp` guards all three comparisons with
   `expectedChecksum != NullChecksum`); Go verifies every one. That lets a peer

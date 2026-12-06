@@ -10,6 +10,11 @@ This crate is **pre-release**. It is on crates.io because `ytsaurus-job` and
 [docs/skiff-compatibility.md](../../docs/skiff-compatibility.md) are still not
 all green, and the API may change in a patch release.
 
+## Unreleased
+
+- **`WireType` and `Value` are `#[non_exhaustive]`: a `match` on either needs a
+  `_` arm.**
+
 ## 0.3.1 - 2026-08-16
 
 ### Fixed

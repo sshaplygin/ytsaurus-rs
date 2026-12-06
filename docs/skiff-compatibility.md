@@ -72,6 +72,32 @@ payload on every row, and the reader makes ~14 `read_exact` calls a row
 through `BufReader` where the YSON path parses in place. It adds nothing to
 required test 5.
 
+## Job-control indexes
+
+`SkiffRow::row_index` and `range_index` are the C++ reader's `TMaybe` values,
+exposed as `Option` (`TSkiffTableReader` in
+`yt/cpp/mapreduce/io/skiff_table_reader.cpp` at ytsaurus/ytsaurus@b335ac7):
+
+- `row_index` is `None` until the stream sends a `$row_index` value; after
+  that, each `nothing` is the last value plus one.
+- `range_index` is `Some(0)` until the stream names a range, as C++'s
+  `GetRangeIndex()` returns `RangeIndex_.GetOrElse(0)`.
+- A table whose Skiff schema has no such column reports `None`.
+
+This reader differs from C++ in two ways:
+
+- Where it reports `None`, C++'s getters return 0: `GetRowIndex()` is
+  `RowIndex_.GetOrElse(0ULL)`, for an absent column and for one not sent yet.
+- It keeps the indexes per input table, as Go does. C++ keeps one pair for the
+  whole stream, so a `nothing` after a table switch continues the previous
+  table's count there; here it continues the count of the row's own table.
+
+Go v0.0.33 differs from this reader in two more ways (`Decoder.Next` in `skiff/decoder.go`): it
+starts `$row_index` at 0, so a leading `nothing` reads 1, and for a table with
+no system columns it counts rows and reports the count as the row index. This
+reader reports `None` in both cases; neither number is the row's index in its
+table.
+
 ## Required tests
 
 1. C++ corpus. `cargo test -p ytsaurus-skiff --test cpp_interop` asserts this

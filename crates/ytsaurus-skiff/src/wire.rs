@@ -40,6 +40,7 @@ pub const DEFAULT_MAX_ROW_BYTES: usize = 256 * 1024 * 1024;
 /// Every variant maps directly to one [`WireType`]. Compound values retain
 /// tags and wire order so they can be re-encoded without a lossy conversion.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
     /// `nothing`, an empty payload.
     Nothing,

@@ -84,6 +84,18 @@ and over the RPC proxy (`create_rpc_client`, `ytsaurus-rpc`);
 modelled; `Client::raw_command` reaches it untyped. The two Go examples have no
 Rust counterpart.
 
+The options of Go's `TabletClient` calls (`yt/go/yt/interface.go` at
+`b335ac71193e69d9e943a4d8d7dc971121331e8c`), against `ytsaurus_api`'s:
+
+| Go | Here |
+| --- | --- |
+| `LookupRowsOptions.Columns`, `Timestamp` | `LookupOptions::columns`, `timestamp`; missing rows are always kept |
+| `SelectRowsOptions.OutputRowLimit`, `FailOnIncompleteResult`, `Timestamp` | `SelectOptions::output_row_limit`, `fail_on_incomplete_result`, `timestamp`; `InputRowLimit` is not modelled |
+| `InsertRowsOptions.Update`, `Atomicity` | `InsertOptions::update`, `atomicity` |
+| `InsertRowsOptions.Aggregate`, `RequireSyncReplica` | not modelled |
+| `DeleteRowsOptions.RequireSyncReplica` | not modelled; `DeleteOptions::atomicity` has no Go counterpart |
+| `StartTabletTxOptions.Atomicity`, `Timeout` | `StartTransactionOptions::atomicity`, `timeout` |
+
 The discovery service (`discovery-client`). It speaks the bus protocol with
 protobuf bodies, not HTTP. `ytsaurus-rpc` speaks that protocol and wraps
 `DiscoverProxies`; the standalone discovery-client surface, a different

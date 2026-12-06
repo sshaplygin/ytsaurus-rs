@@ -124,9 +124,10 @@ pub fn create_client_with_token(
 /// # fn main() {}
 /// ```
 ///
-/// The address is an RPC proxy's, not the HTTP proxy's; the cluster's
-/// `discover_proxies` command lists them. This blocking facade runs one call at
-/// a time; concurrent calls need the async `ytsaurus_rpc::Client` directly.
+/// Binds the one RPC proxy at `address`, not an HTTP proxy, and does no
+/// discovery; `discover_proxies` lists them. Calls from several threads are
+/// correct and overlap on its connection, one thread at a time driving its I/O;
+/// for many requests in flight, use the async `ytsaurus_rpc::Client`.
 #[cfg(feature = "rpc")]
 pub fn create_rpc_client(
     address: &str,
@@ -238,6 +239,7 @@ struct Envelope<T> {
 
 /// A worker binary on the cluster, as [`Client::upload_worker_cached`] left it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CachedFile {
     /// Cypress path to reference from a spec.
     pub path: String,

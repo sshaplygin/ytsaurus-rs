@@ -47,9 +47,10 @@ let rows = client.lookup_rows("//tmp/table", &[key], &LookupOptions::default())?
 
 The C++ wrapper blocks, every other crate in this workspace is synchronous, and
 a MapReduce job is a synchronous, single-purpose process. Async callers use
-`ytsaurus_rpc::Client` directly, still the only way to get concurrent in-flight
-requests. This interface gives portability between transports, not
-concurrency: the blocking facade drives one call at a time.
+`ytsaurus_rpc::Client` directly, the way to keep many requests in flight. This
+interface gives portability between transports. `TableClient` is `Send + Sync`:
+calls from several threads through the RPC blocking facade are correct and
+overlap on its one connection, with one thread at a time driving its I/O.
 
 ## The row model
 

@@ -31,7 +31,7 @@ pub use crate::lexer::is_space;
 pub use crate::node::{YsonNode, YsonValue};
 pub use crate::scan::{Scan, scan_value};
 pub use crate::ser::YsonFormat;
-pub use crate::tree::{ParsedValue, RepeatedKey, parse_value};
+pub use crate::tree::{Entries, ParsedValue, RepeatedKey, parse_entries, parse_value};
 
 use crate::de::Deserializer;
 use crate::ser::Serializer;

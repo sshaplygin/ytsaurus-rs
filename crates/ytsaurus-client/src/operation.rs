@@ -241,6 +241,7 @@ impl Operation {
 
 /// One operation from [`Client::list_operations`]; [`Client::get_operation`] reads the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OperationInfo {
     /// Operation ID, in the form every other command here expects.
     pub id: String,
@@ -260,6 +261,7 @@ pub struct OperationInfo {
 
 /// The state and the suspension, which [`Client::operation_status`] reads in one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OperationStatus {
     /// `running`, `completed`, `failed`, `aborted`, `pending`, …
     pub state: String,
@@ -269,6 +271,7 @@ pub struct OperationStatus {
 
 /// The answer to [`Client::list_operations`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OperationList {
     /// The operations the filter matched.
     pub operations: Vec<OperationInfo>,
@@ -278,6 +281,7 @@ pub struct OperationList {
 
 /// An event-log entry from `list_operation_events`; none without an operations archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OperationEvent {
     /// What happened, e.g. `started_running` or `incarnation_started`.
     pub event_type: String,

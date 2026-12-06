@@ -13,6 +13,7 @@ pub type Result<T, E = JobError> = std::result::Result<T, E>;
 /// so the right response is to report the error on stderr — where the operation
 /// UI shows it — and exit non-zero. [`crate::run`] does that for you.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum JobError {
     /// Reading the input stream failed.
     #[error("reading job input: {0}")]
