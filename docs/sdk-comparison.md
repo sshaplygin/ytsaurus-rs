@@ -241,17 +241,16 @@ Dynamic-table rows are narrow and pre-release
 Two write rules are this client's own, a deviation from both references:
 
 - `atomicity` on a write inside a `TableTransaction` is refused with
-  `Error::Local`. The driver ignores a write's `atomicity` under a
-  `transaction_id` (`TTabletWriteCommandBase::GetTransaction`,
-  `yt/yt/client/driver/command-inl.h:353-369`), and the Go RPC client ignores
-  it everywhere; a value that is either ignored or a repeat of the
-  transaction's own is refused rather than passed over.
+  `Error::Local`. The driver ignores it under a `transaction_id`
+  ([protocol reference](protocol-reference.md#partial-rows-atomicity-and-the-select-limit)),
+  and the Go RPC client ignores it everywhere; a value that is either ignored
+  or a repeat of the transaction's own is refused rather than passed over.
 - `update = Some(false)` is refused over RPC with `Error::Unsupported`. The
   native `TModifyRowsOptions` has no such option
   (`yt/yt/client/api/dynamic_table_transaction.h:79-117`) and Go's RPC client
   drops `Update`, so both send a partial row as given and the stored values of
-  the left-out columns stay; honouring `update=false` would need the table
-  schema to send the nulls.
+  the left-out columns stay
+  ([divergences](rpc-compatibility.md#deliberate-divergences)).
 
 Sources in this section are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`.
 
