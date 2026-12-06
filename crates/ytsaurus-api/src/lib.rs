@@ -125,10 +125,19 @@ pub struct SelectOptions {
     /// The timestamp to read at. `None` reads the latest committed data.
     pub timestamp: Option<Timestamp>,
     /// Sent as the request's `output_row_limit`. If the result has more rows,
-    /// the query fails with code 1710 on both transports and returns no rows;
-    /// it does not cut the result. To read the first N rows, write `LIMIT N`
-    /// in the query.
+    /// the query fails with code 1710
+    /// ([`QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED`](error::codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED))
+    /// on both transports and returns no rows, unless
+    /// [`fail_on_incomplete_result`](Self::fail_on_incomplete_result) is
+    /// `Some(false)`. To read the first N rows, write `LIMIT N` in the query.
     pub output_row_limit: Option<u64>,
+    /// Sent as the request's `fail_on_incomplete_result` when set; `None` is
+    /// the server's default, `true`. With `Some(false)` a result past
+    /// [`output_row_limit`](Self::output_row_limit) is cut at the limit
+    /// instead of failing, and the caller is not told: the server reports the
+    /// cut only in the query statistics (`incomplete_output`), which neither
+    /// transport returns here.
+    pub fail_on_incomplete_result: Option<bool>,
 }
 
 impl SelectOptions {
@@ -143,6 +152,13 @@ impl SelectOptions {
     #[must_use]
     pub fn with_output_row_limit(mut self, limit: u64) -> Self {
         self.output_row_limit = Some(limit);
+        self
+    }
+
+    /// Sets [`fail_on_incomplete_result`](Self::fail_on_incomplete_result).
+    #[must_use]
+    pub fn with_fail_on_incomplete_result(mut self, fail: bool) -> Self {
+        self.fail_on_incomplete_result = Some(fail);
         self
     }
 }

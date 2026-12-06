@@ -90,7 +90,7 @@ The options of Go's `TabletClient` calls (`yt/go/yt/interface.go` at
 | Go | Here |
 | --- | --- |
 | `LookupRowsOptions.Columns`, `Timestamp` | `LookupOptions::columns`, `timestamp`; missing rows are always kept |
-| `SelectRowsOptions.OutputRowLimit`, `Timestamp` | `SelectOptions::output_row_limit`, `timestamp`; `FailOnIncompleteResult` and `InputRowLimit` are not modelled |
+| `SelectRowsOptions.OutputRowLimit`, `FailOnIncompleteResult`, `Timestamp` | `SelectOptions::output_row_limit`, `fail_on_incomplete_result`, `timestamp`; `InputRowLimit` is not modelled |
 | `InsertRowsOptions.Update`, `Atomicity` | `InsertOptions::update`, `atomicity` |
 | `InsertRowsOptions.Aggregate`, `RequireSyncReplica` | not modelled |
 | `DeleteRowsOptions.RequireSyncReplica` | not modelled; `DeleteOptions::atomicity` has no Go counterpart |

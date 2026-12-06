@@ -190,10 +190,15 @@ fn every_option_is_built_from_default_and_its_setters() {
 
     let select = SelectOptions::default()
         .with_timestamp(8)
-        .with_output_row_limit(10);
+        .with_output_row_limit(10)
+        .with_fail_on_incomplete_result(false);
     assert_eq!(
-        (select.timestamp, select.output_row_limit),
-        (Some(8), Some(10))
+        (
+            select.timestamp,
+            select.output_row_limit,
+            select.fail_on_incomplete_result
+        ),
+        (Some(8), Some(10), Some(false))
     );
 
     let insert = InsertOptions::default()
@@ -216,6 +221,7 @@ fn every_option_is_built_from_default_and_its_setters() {
     );
 
     // The defaults send nothing the caller did not ask for.
+    assert_eq!(SelectOptions::default().fail_on_incomplete_result, None);
     assert_eq!(InsertOptions::default().update, None);
     assert_eq!(InsertOptions::default().atomicity, None);
     assert_eq!(
@@ -309,4 +315,12 @@ fn a_match_on_a_value_needs_a_wildcard_arm() {
         [Value::Null, Value::Int64(1), Value::Any(b"[]".to_vec())].map(|value| kind(&value)),
         ["null", "number", "any"]
     );
+}
+
+/// The values are upstream's, `yt/yt/client/tablet_client/public.h:64-65` at
+/// ytsaurus/ytsaurus@b335ac7.
+#[test]
+fn the_query_limit_codes_are_upstreams() {
+    assert_eq!(codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED, 1709);
+    assert_eq!(codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED, 1710);
 }

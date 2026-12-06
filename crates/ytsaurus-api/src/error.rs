@@ -253,6 +253,11 @@ pub mod codes {
     /// The table is not mounted, which is the first thing to check when a
     /// dynamic-table call fails on a cluster that was just set up.
     pub const TABLET_NOT_MOUNTED: i32 = 1702;
+    /// A query read more rows than `input_row_limit`.
+    pub const QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1709;
+    /// A query returned more rows than
+    /// [`SelectOptions::output_row_limit`](crate::SelectOptions::output_row_limit).
+    pub const QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1710;
 }
 
 /// Renders a chain of sources, which is where the transport's own detail lives.

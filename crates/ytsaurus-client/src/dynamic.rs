@@ -196,14 +196,18 @@ impl Client {
         fragment_to_rows("lookup_rows", &body)
     }
 
-    /// Runs a query over HTTP.
+    /// Runs a query over HTTP. `options.output_row_limit` and
+    /// `options.fail_on_incomplete_result` are sent as the parameters of those
+    /// names when set.
     ///
     /// # Errors
     ///
     /// As [`Client::lookup_rows_dynamic`], except that there are no keys, so no
     /// [`Value::Any`] is checked before sending and no key can be refused, and
     /// a redirect off the origin is refused only when a token is set.
-    /// [`ClientError::Cluster`] also covers a query that does not parse.
+    /// [`ClientError::Cluster`] also covers a query that does not parse, and a
+    /// result past `output_row_limit` (code 1710) unless
+    /// `fail_on_incomplete_result` is `Some(false)`.
     pub fn select_rows_dynamic(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>> {
         let mut params = vec![
             ("query", yson_build::string(query)),
@@ -214,6 +218,9 @@ impl Client {
         }
         if let Some(limit) = options.output_row_limit {
             params.push(("output_row_limit", yson_build::uint(limit)));
+        }
+        if let Some(fail) = options.fail_on_incomplete_result {
+            params.push(("fail_on_incomplete_result", yson_build::boolean(fail)));
         }
 
         let body = self.raw_command_with(

@@ -216,11 +216,13 @@ fn present_rows_from_wire(
 type MaybeRowWire = Option<wire::Row>;
 
 /// Maps the common options onto the RPC request without changing the query
-/// text. `TReqSelectRows` has an `output_row_limit` field for exactly this.
+/// text. `TReqSelectRows` has `output_row_limit` and
+/// `fail_on_incomplete_result` fields for exactly this.
 fn rpc_select_options(options: &SelectOptions) -> crate::client::SelectOptions {
     crate::client::SelectOptions {
         timestamp: options.timestamp,
         output_row_limit: options.output_row_limit,
+        fail_on_incomplete_result: options.fail_on_incomplete_result,
     }
 }
 
@@ -575,6 +577,10 @@ mod tests {
         let rpc = rpc_select_options(&options);
         assert_eq!(rpc.timestamp, Some(99));
         assert_eq!(rpc.output_row_limit, Some(10));
+        assert_eq!(rpc.fail_on_incomplete_result, None);
         assert_eq!(query, "* from [//tmp/t] limit 100;");
+
+        let cut = rpc_select_options(&options.with_fail_on_incomplete_result(false));
+        assert_eq!(cut.fail_on_incomplete_result, Some(false));
     }
 }

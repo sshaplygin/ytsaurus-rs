@@ -774,6 +774,32 @@ fn a_dynamic_write_sends_update_and_atomicity_only_when_set() {
 }
 
 #[test]
+fn a_select_sends_fail_on_incomplete_result_only_when_set() {
+    use ytsaurus_api::SelectOptions;
+
+    let select = |options: SelectOptions| {
+        parameters(&capture(move |proxy| {
+            let client = Client::new(proxy).with_retries(RetryPolicy::none());
+            let _ = client.select_rows_dynamic("* from [//tmp/d]", &options);
+        }))
+    };
+
+    let cut = select(
+        SelectOptions::default()
+            .with_output_row_limit(3)
+            .with_fail_on_incomplete_result(false),
+    );
+    assert!(cut.contains("output_row_limit=3u"), "{cut}");
+    assert!(cut.contains("fail_on_incomplete_result=%false"), "{cut}");
+
+    let fail = select(SelectOptions::default().with_fail_on_incomplete_result(true));
+    assert!(fail.contains("fail_on_incomplete_result=%true"), "{fail}");
+
+    let unset = select(SelectOptions::default().with_output_row_limit(3));
+    assert!(!unset.contains("fail_on_incomplete_result"), "{unset}");
+}
+
+#[test]
 fn a_token_is_carried_as_an_oauth_authorization() {
     let head = capture(|proxy| {
         let client = Client::with_token(proxy, "secret-token").with_retries(RetryPolicy::none());

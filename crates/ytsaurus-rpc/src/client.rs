@@ -376,9 +376,19 @@ pub struct SelectOptions {
     /// The read timestamp; see [`LookupOptions::timestamp`].
     pub timestamp: Option<Timestamp>,
     /// Sent as the request's `output_row_limit`. If the result has more rows,
-    /// the query fails with code 1710 and returns no rows; it does not cut the
-    /// result. To read the first N rows, write `LIMIT N` in the query.
+    /// the query fails with code 1710
+    /// ([`QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED`](crate::error::codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED))
+    /// and returns no rows, unless
+    /// [`fail_on_incomplete_result`](Self::fail_on_incomplete_result) is
+    /// `Some(false)`. To read the first N rows, write `LIMIT N` in the query.
     pub output_row_limit: Option<u64>,
+    /// Sent as `TReqSelectRows.fail_on_incomplete_result` when set; `None` is
+    /// the server's default, `true`. With `Some(false)` a result past
+    /// [`output_row_limit`](Self::output_row_limit) is cut at the limit
+    /// instead of failing, and the caller is not told: the server reports the
+    /// cut in `TRspSelectRows.statistics.incomplete_output`, which this
+    /// client does not return.
+    pub fail_on_incomplete_result: Option<bool>,
 }
 
 impl SelectOptions {
@@ -393,6 +403,13 @@ impl SelectOptions {
     #[must_use]
     pub fn with_output_row_limit(mut self, limit: u64) -> Self {
         self.output_row_limit = Some(limit);
+        self
+    }
+
+    /// Sets [`fail_on_incomplete_result`](Self::fail_on_incomplete_result).
+    #[must_use]
+    pub fn with_fail_on_incomplete_result(mut self, fail: bool) -> Self {
+        self.fail_on_incomplete_result = Some(fail);
         self
     }
 }
@@ -630,6 +647,7 @@ fn select_request(query: &str, options: &SelectOptions) -> proto::api::TReqSelec
         query: query.to_owned(),
         timestamp: options.timestamp,
         output_row_limit: options.output_row_limit,
+        fail_on_incomplete_result: options.fail_on_incomplete_result,
         ..Default::default()
     }
 }
@@ -859,11 +877,27 @@ mod tests {
             &SelectOptions {
                 timestamp: Some(99),
                 output_row_limit: Some(10),
+                fail_on_incomplete_result: None,
             },
         );
         assert_eq!(request.query, "* from [//tmp/t]");
         assert_eq!(request.timestamp, Some(99));
         assert_eq!(request.output_row_limit, Some(10));
+        assert_eq!(
+            request.fail_on_incomplete_result, None,
+            "unset is omitted, so the server's default applies"
+        );
+    }
+
+    #[test]
+    fn select_sends_fail_on_incomplete_result_only_when_set() {
+        for fail in [false, true] {
+            let options = SelectOptions::default()
+                .with_output_row_limit(3)
+                .with_fail_on_incomplete_result(fail);
+            let request = select_request("* from [//tmp/t]", &options);
+            assert_eq!(request.fail_on_incomplete_result, Some(fail));
+        }
     }
 
     #[test]

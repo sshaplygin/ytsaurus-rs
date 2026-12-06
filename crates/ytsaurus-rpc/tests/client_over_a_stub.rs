@@ -429,6 +429,43 @@ async fn a_select_outside_a_transaction_omits_the_timestamp() {
         select.timestamp, None,
         "a select with no timestamp must omit the field, not send zero"
     );
+    assert_eq!(select.fail_on_incomplete_result, None);
+}
+
+#[tokio::test]
+async fn a_select_sends_fail_on_incomplete_result_when_set() {
+    let stub = stub_proxy(|_| {
+        (
+            proto::api::TRspSelectRows {
+                rowset_descriptor: proto::api::TRowsetDescriptor {
+                    wire_format_version: Some(1),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            vec![wire::encode_rowset(&[]).unwrap()],
+        )
+    })
+    .await;
+
+    let client = Client::connect(&stub.address).await.unwrap();
+    client
+        .select_rows(
+            "* from [//tmp/t]",
+            SelectOptions::default()
+                .with_output_row_limit(3)
+                .with_fail_on_incomplete_result(false),
+        )
+        .await
+        .unwrap();
+
+    let select =
+        proto::api::TReqSelectRows::decode(stub.method("SelectRows").body.clone()).unwrap();
+    assert_eq!(
+        (select.output_row_limit, select.fail_on_incomplete_result),
+        (Some(3), Some(false))
+    );
 }
 
 #[tokio::test]

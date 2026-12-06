@@ -26,6 +26,12 @@ pub mod codes {
     pub const RPC_AUTHENTICATION_ERROR: i32 = 109;
     pub const RESOLVE_ERROR: i32 = 500;
     pub const AUTHENTICATION_ERROR: i32 = 900;
+    /// `QueryInputRowCountLimitExceeded` in
+    /// `yt/yt/client/tablet_client/public.h`.
+    pub const QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1709;
+    /// `QueryOutputRowCountLimitExceeded`, a result past
+    /// [`SelectOptions::output_row_limit`](crate::client::SelectOptions::output_row_limit).
+    pub const QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1710;
     pub const NO_SUCH_TRANSACTION: i32 = 11000;
 }
 
@@ -238,6 +244,22 @@ pub type Result<T> = std::result::Result<T, Error>;
 mod tests {
     use super::*;
     use crate::proto;
+
+    /// Upstream's `yt/yt/client/tablet_client/public.h:64-65` at
+    /// ytsaurus/ytsaurus@b335ac7, and the same as the interface's.
+    #[test]
+    fn the_query_limit_codes_are_upstreams() {
+        assert_eq!(codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED, 1709);
+        assert_eq!(codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED, 1710);
+        assert_eq!(
+            codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED,
+            ytsaurus_api::error::codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED
+        );
+        assert_eq!(
+            codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED,
+            ytsaurus_api::error::codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED
+        );
+    }
 
     fn proto_error(
         code: i32,
