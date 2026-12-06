@@ -96,6 +96,27 @@ to a `TCredentialsExt`.
   payload while the length word counts it, and its own reader reads it back.
   `TestCompositeWriterDropsItsPayload` in `tests/rpc-go-interop/` pins the
   defect and fails if the Go SDK is fixed.
+- `TableClient` maps an `any` column's values as the HTTP client does, not as
+  the C++ RPC client, which hands the stored `Any` back: a read goes through
+  `Value::from_yson`, and a write of a `Value::Any` sends `Value::to_yson`,
+  canonical binary YSON
+  ([comparison](sdk-comparison.md#dynamic-tables-administration-the-rest)).
+  Writes still differ: a scalar is sent typed, with no schema lookup, as the
+  C++ and Go RPC clients send it. The proxy refuses a typed scalar in an
+  `any` column with 307, so a scalar read from one has to be written back as
+  `Value::Any(value.to_yson()?)`; HTTP accepts both
+  ([`any` columns](protocol-reference.md#any-columns)).
+- A `Composite` value (a `struct` or `variant` column) is read with the same
+  `Value::from_yson`, but the bytes differ: RPC carries the positional form
+  (`[7;"x"]`, a variant as `[1;"w"]`), HTTP the named one (`{a=7;b="x"}`,
+  `["y";"w"]`), so the same cell reads as two different `Value::Any`s
+  (observed on a local cluster, 25.4.260522002; a `list` column agrees).
+  Named is the YSON format's default `complex_type_mode`
+  (`yt/yt/client/formats/config.cpp:22-23`, converted per column in
+  `yt/yt/library/formats/unversioned_value_yson_writer.cpp:22-39`, both at
+  `b335ac71193e69d9e943a4d8d7dc971121331e8c`); passing
+  `complex_type_mode=positional` to `lookup_rows` or `select_rows` did not
+  change the output on that cluster.
 - Checksums follow the C++, which skips verification when the stored value is
   `NullChecksum` (`packet.cpp` guards all three comparisons with
   `expectedChecksum != NullChecksum`); Go verifies every one. That lets a peer

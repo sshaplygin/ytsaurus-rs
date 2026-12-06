@@ -4,7 +4,10 @@ use serde::{Serialize, ser};
 /// Supported format for YSON data representation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum YsonFormat {
-    /// Binary format
+    /// Binary format.
+    ///
+    /// Decoding also reads text tokens and whitespace between tokens, as
+    /// YTsaurus's own lexer does; encoding writes binary only.
     Binary,
     /// Text format (human readable)
     Text,

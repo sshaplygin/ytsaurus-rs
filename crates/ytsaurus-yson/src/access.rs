@@ -159,13 +159,18 @@ impl<'de> MapAccess<'de> for FlatStructAccess<'_, 'de> {
         V: DeserializeSeed<'de>,
     {
         if self.is_value_only {
-            return seed.deserialize(&mut *self.de);
+            // The body is the node `new` counted, not a level below it.
+            self.de.leave_recursion();
+            let value = seed.deserialize(&mut *self.de);
+            self.de.enter_recursion()?;
+            return value;
         }
 
         let token = self.de.lexer.next_token()?;
         if token != Token::KeyValueSeparator {
             return Err(YsonError::Custom(format!("Expected '=', got {token:?}")));
         }
+        self.de.check_child_depth()?;
         seed.deserialize(&mut *self.de)
     }
 }
@@ -203,6 +208,7 @@ impl<'de> de::VariantAccess<'de> for EnumAccess<'_, 'de> {
             if token != Token::KeyValueSeparator {
                 return Err(YsonError::Custom("Expected '='".into()));
             }
+            self.de.check_child_depth()?;
             let val_token = self.de.lexer.next_token()?;
             if val_token != Token::Entity {
                 return Err(YsonError::Custom(
@@ -221,6 +227,7 @@ impl<'de> de::VariantAccess<'de> for EnumAccess<'_, 'de> {
         if token != Token::KeyValueSeparator {
             return Err(YsonError::Custom("Expected '='".into()));
         }
+        self.de.check_child_depth()?;
         seed.deserialize(self.de)
     }
 
@@ -268,21 +275,16 @@ impl<'de> MapAccess<'de> for EmptyMapAccess {
     }
 }
 
+/// The attributes, then the body, of one node: neither is a level below it,
+/// so this counts no depth of its own.
 pub(crate) struct AttributesWrapperAccess<'a, 'de: 'a> {
     de: &'a mut Deserializer<'de>,
     state: u8,
 }
 
 impl<'a, 'de> AttributesWrapperAccess<'a, 'de> {
-    pub(crate) fn new(de: &'a mut Deserializer<'de>) -> Result<Self, YsonError> {
-        de.enter_recursion()?;
-        Ok(AttributesWrapperAccess { de, state: 0 })
-    }
-}
-
-impl Drop for AttributesWrapperAccess<'_, '_> {
-    fn drop(&mut self) {
-        self.de.leave_recursion();
+    pub(crate) fn new(de: &'a mut Deserializer<'de>) -> Self {
+        AttributesWrapperAccess { de, state: 0 }
     }
 }
 
@@ -384,6 +386,7 @@ impl<'de> MapAccess<'de> for CommaSeparated<'_, 'de> {
             return Err(YsonError::Custom(format!("Expected '=', got {token:?}")));
         }
 
+        self.de.check_child_depth()?;
         seed.deserialize(&mut *self.de)
     }
 }
@@ -410,6 +413,7 @@ impl<'de> SeqAccess<'de> for CommaSeparated<'_, 'de> {
             }
         }
 
+        self.de.check_child_depth()?;
         seed.deserialize(&mut *self.de).map(Some)
     }
 }

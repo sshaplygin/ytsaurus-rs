@@ -82,6 +82,17 @@ pub enum ClientError {
         heavy: bool,
     },
 
+    /// A caller's value was refused before anything was sent: it cannot be
+    /// encoded into the request, such as a `Value::Any` that is not one YSON
+    /// value or a Skiff stream that ends mid-row.
+    #[error("{command}: refused before sending: {reason}")]
+    Encode {
+        /// The API command the value was meant for.
+        command: String,
+        /// What is wrong with the value.
+        reason: String,
+    },
+
     /// A response could not be decoded.
     #[error("{command}: could not decode the response: {reason}")]
     Decode {

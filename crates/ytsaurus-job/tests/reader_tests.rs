@@ -129,6 +129,43 @@ fn applies_every_documented_control_record() {
     );
 }
 
+/// `\v` is whitespace to YSON, so a control record after it is still one.
+#[test]
+fn a_vertical_tab_before_a_control_record_is_whitespace() {
+    let rows = [bin_row_str(b"a", b"1"), bin_row_str(b"a", b"2")];
+    let mut control = b"\x0b".to_vec();
+    control.extend(bin_control_i64(b"row_index", 7));
+    let input = fragment(&[rows[0].clone(), control, rows[1].clone()]);
+
+    let mut reader = JobReader::binary(input.as_slice());
+    let seen = drain(&mut reader).expect("reads");
+
+    assert_eq!(rows_only(&seen), rows.iter().collect::<Vec<_>>());
+    assert!(matches!(
+        seen.last(),
+        Some(Seen::Row {
+            row_index: Some(7),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_vertical_tab_before_a_text_control_record_is_whitespace() {
+    let input = b"{a=1};\x0b<row_index=7>#;{a=2};";
+    let mut reader = JobReader::text(&input[..]);
+    let seen = drain(&mut reader).expect("reads");
+
+    assert_eq!(rows_only(&seen).len(), 2);
+    assert!(matches!(
+        seen.last(),
+        Some(Seen::Row {
+            row_index: Some(7),
+            ..
+        })
+    ));
+}
+
 /// A `row_index` control record numbers the *next* row; every row after it
 /// advances the index by one without any further control record.
 #[test]

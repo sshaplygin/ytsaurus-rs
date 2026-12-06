@@ -23,29 +23,73 @@ impl<'a> YsonIterator<'a> {
     }
 
     pub(crate) fn peek_byte(&mut self) -> Result<u8, YsonError> {
-        if !self.is_binary {
-            self.skip_ignored();
+        // Most cursors sit on a token already; skip nothing then.
+        if let Some(&byte) = self.input.get(self.pos)
+            && !is_space(byte)
+            && byte != b'/'
+        {
+            return Ok(byte);
         }
+        self.skip_ignored();
         if self.pos >= self.input.len() {
             return Err(YsonError::Eof);
         }
         Ok(self.input[self.pos])
     }
 
+    /// Reads the next token.
+    ///
+    /// Binary mode reads text tokens too. YSON is one grammar with two
+    /// spellings per scalar, and YTsaurus's own lexer reads both in one
+    /// stream: `TLexer::ParseToken` in `yt/yt/core/yson/lexer_detail.h`
+    /// dispatches every byte through one table holding the binary markers
+    /// next to the text starts. Servers do emit mixed streams: the HTTP proxy
+    /// copies stored `any` bytes into a binary response unchanged, and those
+    /// bytes may have been written as text. Text mode reads text only.
     pub(crate) fn next_token(&mut self) -> Result<Token<'a>, YsonError> {
-        if !self.is_binary {
-            self.skip_ignored();
+        // Binary input is markers and structural bytes, read here directly;
+        // whitespace and text tokens take the general path.
+        if self.is_binary
+            && let Some(&byte) = self.input.get(self.pos)
+        {
+            let token = match byte {
+                0x01..=0x06 => return self.parse_binary_token(),
+                b'#' => Token::Entity,
+                b'<' => Token::BeginAttributes,
+                b'>' => Token::EndAttributes,
+                b'[' => Token::BeginList,
+                b']' => Token::EndList,
+                b'{' => Token::BeginMap,
+                b'}' => Token::EndMap,
+                b'=' => Token::KeyValueSeparator,
+                b';' => Token::ItemSeparator,
+                _ => return self.next_mixed_token(),
+            };
+            self.pos += 1;
+            return Ok(token);
         }
+        self.skip_ignored();
         if self.pos >= self.input.len() {
             return Err(YsonError::Eof);
         }
-        if self.is_binary {
-            self.parse_binary_token()
-        } else {
-            self.parse_text_token()
+        self.parse_text_token()
+    }
+
+    /// Binary mode, cursor on whitespace or a text token: skips the
+    /// whitespace and reads whichever token follows.
+    #[inline(never)]
+    fn next_mixed_token(&mut self) -> Result<Token<'a>, YsonError> {
+        self.skip_ignored();
+        if self.pos >= self.input.len() {
+            return Err(YsonError::Eof);
+        }
+        match self.input[self.pos] {
+            0x01..=0x06 => self.parse_binary_token(),
+            _ => self.parse_text_token(),
         }
     }
 
+    /// Reads a binary scalar; the byte at the cursor is one of `0x01..=0x06`.
     fn parse_binary_token(&mut self) -> Result<Token<'a>, YsonError> {
         let byte = self.input[self.pos];
         self.pos += 1;
@@ -100,17 +144,7 @@ impl<'a> YsonIterator<'a> {
                 Ok(Token::Uint64(val))
             }
 
-            b'#' => Ok(Token::Entity),            // 0x23
-            b'<' => Ok(Token::BeginAttributes),   // 0x3C
-            b'>' => Ok(Token::EndAttributes),     // 0x3E
-            b'[' => Ok(Token::BeginList),         // 0x5B
-            b']' => Ok(Token::EndList),           // 0x5D
-            b'{' => Ok(Token::BeginMap),          // 0x7B
-            b'}' => Ok(Token::EndMap),            // 0x7D
-            b'=' => Ok(Token::KeyValueSeparator), // 0x3D
-            b';' => Ok(Token::ItemSeparator),     // 0x3B
-
-            _ => Err(YsonError::InvalidMarker(byte, self.pos - 1)),
+            _ => unreachable!("next_token dispatches only 0x01..=0x06 here"),
         }
     }
 
@@ -163,20 +197,36 @@ impl<'a> YsonIterator<'a> {
 
             _ if byte.is_ascii_alphabetic() || byte == b'_' => self.parse_text_unquoted_string(),
 
+            // A `/` that ends the input may open a comment once more bytes
+            // arrive: truncated, not malformed. Binary mode reads no comments.
+            b'/' if !self.is_binary && self.pos + 1 == self.input.len() => {
+                Err(YsonError::UnexpectedEof(self.input.len()))
+            }
+
             _ => Err(YsonError::InvalidMarker(byte, self.pos)),
         }
     }
 
+    /// Skips whitespace in both modes, and comments in text mode only.
+    ///
+    /// Whitespace is upstream's set, `\t`, `\n`, `\v`, `\f`, `\r` and space
+    /// (`IsSpace` in `yt/yt/core/misc/parser_helpers.cpp`). No binary token
+    /// starts with one of those bytes, so skipping them leaves pure binary
+    /// input decoding as before. Comments are not YSON: upstream skips
+    /// whitespace alone (`SkipSpaceAndGetChar` in `yt/yt/core/yson/detail.h`)
+    /// and reads `/` as a token. Text mode keeps the comments this crate
+    /// inherited; binary mode reads what a server sends, which has none, so
+    /// there a `/` is an invalid marker.
     fn skip_ignored(&mut self) {
         while self.pos < self.input.len() {
             let byte = self.input[self.pos];
 
-            if byte.is_ascii_whitespace() {
+            if is_space(byte) {
                 self.pos += 1;
                 continue;
             }
 
-            if byte == b'/' && self.pos + 1 < self.input.len() {
+            if !self.is_binary && byte == b'/' && self.pos + 1 < self.input.len() {
                 match self.input[self.pos + 1] {
                     b'/' => {
                         self.pos += 2;
@@ -255,22 +305,55 @@ impl<'a> YsonIterator<'a> {
                     return Err(YsonError::UnexpectedEof(self.pos));
                 }
 
+                // Upstream's escape set, `UnescapeC` in `util/string/escape.cpp`.
+                // The closing quote is known to exist, and no hex digit is a
+                // quote, so the digit runs below end inside the string.
+                let rest = &self.input[self.pos + 1..];
                 match self.input[self.pos] {
+                    b'a' => buf.push(0x07),
+                    b'b' => buf.push(0x08),
+                    b'f' => buf.push(0x0C),
                     b'n' => buf.push(b'\n'),
                     b'r' => buf.push(b'\r'),
                     b't' => buf.push(b'\t'),
-                    b'\\' => buf.push(b'\\'),
-                    b'"' => buf.push(b'"'),
-                    b'x' => {
-                        if self.pos + 2 >= self.input.len() {
-                            return Err(YsonError::UnexpectedEof(self.pos));
+                    b'v' => buf.push(0x0B),
+                    // One or two hex digits; with none, the `x` itself.
+                    b'x' => match hex_digits(rest, 2) {
+                        0 => buf.push(b'x'),
+                        digits => {
+                            buf.push(hex_value(&rest[..digits]) as u8);
+                            self.pos += digits;
                         }
-                        let hex = std::str::from_utf8(&self.input[self.pos + 1..self.pos + 3])
-                            .map_err(|_| YsonError::Custom("Invalid hex escape".into()))?;
-                        let byte = u8::from_str_radix(hex, 16)
-                            .map_err(|_| YsonError::Custom("Invalid hex escape".into()))?;
-                        buf.push(byte);
-                        self.pos += 2;
+                    },
+                    // Four hex digits, a surrogate pair as two `\u` escapes;
+                    // fewer digits leave the `u` itself.
+                    b'u' if hex_digits(rest, 4) == 4 => {
+                        let lead = hex_value(&rest[..4]);
+                        let trail = rest
+                            .get(4..6)
+                            .filter(|escape| *escape == b"\\u")
+                            .and_then(|_| rest.get(6..))
+                            .filter(|digits| hex_digits(digits, 4) == 4)
+                            .map(|digits| hex_value(&digits[..4]));
+                        match trail {
+                            Some(trail) if (0xD800..=0xDBFF).contains(&lead) => {
+                                let rune = if (0xDC00..=0xDFFF).contains(&trail) {
+                                    0x10000 + ((lead - 0xD800) << 10) + (trail - 0xDC00)
+                                } else {
+                                    0xFFFD
+                                };
+                                push_utf8(&mut buf, rune);
+                                self.pos += 10;
+                            }
+                            _ => {
+                                push_utf8(&mut buf, lead);
+                                self.pos += 4;
+                            }
+                        }
+                    }
+                    b'U' if hex_digits(rest, 8) == 8 => {
+                        push_utf8(&mut buf, hex_value(&rest[..8]));
+                        self.pos += 8;
                     }
                     b'0'..=b'7' => {
                         let mut val = self.input[self.pos] - b'0';
@@ -327,6 +410,20 @@ impl<'a> YsonIterator<'a> {
 
         let slice = &self.input[start..self.pos];
 
+        // A number that does not parse and runs into the end of the input,
+        // with no `u` read, is truncated, not malformed: more bytes can still
+        // make it valid (`-` + `1`, `-.` + `5`, `18446744073709551615` + `u`).
+        // Report it as such so that `scan_value` asks for more bytes instead
+        // of failing; a whole document ending there is an error either way.
+        let truncated = self.pos == self.input.len() && !is_unsigned;
+        let invalid = |kind: &str, s: &str| {
+            if truncated {
+                YsonError::UnexpectedEof(self.pos)
+            } else {
+                YsonError::Custom(format!("Invalid {kind}: {s}"))
+            }
+        };
+
         let s = std::str::from_utf8(slice)
             .map_err(|_| YsonError::Custom("Invalid UTF-8 in number".into()))?;
 
@@ -334,26 +431,24 @@ impl<'a> YsonIterator<'a> {
             let val = s
                 .trim_end_matches('u')
                 .parse::<u64>()
-                .map_err(|_| YsonError::Custom(format!("Invalid uint64: {s}")))?;
+                .map_err(|_| invalid("uint64", s))?;
             Ok(Token::Uint64(val))
         } else if has_dot_or_exp {
-            let val = s
-                .parse::<f64>()
-                .map_err(|_| YsonError::Custom(format!("Invalid double: {s}")))?;
+            let val = s.parse::<f64>().map_err(|_| invalid("double", s))?;
             Ok(Token::Double(val))
         } else {
-            let val = s
-                .parse::<i64>()
-                .map_err(|_| YsonError::Custom(format!("Invalid int64: {s}")))?;
+            let val = s.parse::<i64>().map_err(|_| invalid("int64", s))?;
             Ok(Token::Int64(val))
         }
     }
 
+    /// Reads an unquoted string: a letter or `_`, then letters, digits, `_`,
+    /// `-`, `%` and `.` (`ReadUnquotedString` in `yt/yt/core/yson/detail.h`).
     fn parse_text_unquoted_string(&mut self) -> Result<Token<'a>, YsonError> {
         let start = self.pos;
         while self.pos < self.input.len() {
             let b = self.input[self.pos];
-            if b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.' {
+            if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'%' | b'.') {
                 self.pos += 1;
             } else {
                 break;
@@ -384,14 +479,81 @@ impl<'a> YsonIterator<'a> {
         } else if remaining.starts_with(b"inf") {
             self.pos += 3;
             Ok(Token::Double(f64::INFINITY))
+        } else if remaining.starts_with(b"+inf") {
+            self.pos += 4;
+            Ok(Token::Double(f64::INFINITY))
         } else if remaining.starts_with(b"-inf") {
             self.pos += 4;
             Ok(Token::Double(f64::NEG_INFINITY))
+        } else if [&b"true"[..], b"false", b"nan", b"inf", b"+inf", b"-inf"]
+            .iter()
+            .any(|literal| literal.starts_with(remaining))
+        {
+            // The input ends inside a literal (`%tr`): truncated, not malformed.
+            Err(YsonError::UnexpectedEof(self.input.len()))
         } else {
             Err(YsonError::Custom(
-                "Invalid special value: expected 'true', 'false', 'nan', 'inf' or '-inf' after '%'"
+                "Invalid special value: expected 'true', 'false', 'nan', 'inf', '+inf' or '-inf' \
+                 after '%'"
                     .into(),
             ))
         }
+    }
+}
+
+/// Whether `byte` is YSON whitespace: `\t`, `\n`, `\v`, `\f`, `\r` or space,
+/// upstream's set (`IsSpace` in `yt/yt/core/misc/parser_helpers.cpp`).
+///
+/// Both formats skip these bytes between tokens. Code that finds record
+/// boundaries by hand should skip the same set.
+///
+/// ```
+/// assert!(ytsaurus_yson::is_space(0x0B));
+/// assert!(!ytsaurus_yson::is_space(b';'));
+/// ```
+#[inline]
+#[must_use]
+pub fn is_space(byte: u8) -> bool {
+    matches!(byte, b'\t'..=b'\r' | b' ')
+}
+
+/// How many of the first `max` bytes of `bytes` are hex digits, in a row.
+fn hex_digits(bytes: &[u8], max: usize) -> usize {
+    bytes
+        .iter()
+        .take(max)
+        .take_while(|byte| byte.is_ascii_hexdigit())
+        .count()
+}
+
+/// The value of at most eight hex digits.
+fn hex_value(digits: &[u8]) -> u32 {
+    digits.iter().fold(0, |value, &digit| {
+        // `hex_digits` has checked every byte.
+        value * 16 + char::from(digit).to_digit(16).unwrap_or(0)
+    })
+}
+
+/// Appends `rune` as UTF-8 the way upstream's `WriteUTF8Char`
+/// (`util/charset/utf8.h`) does: surrogates are encoded like any other code
+/// point, and a value above U+FFFF takes four bytes, its top bits masked.
+fn push_utf8(buf: &mut Vec<u8>, rune: u32) {
+    if rune < 0x80 {
+        buf.push(rune as u8);
+    } else if rune < 0x800 {
+        buf.extend_from_slice(&[0xC0 | (rune >> 6) as u8, 0x80 | (rune & 0x3F) as u8]);
+    } else if rune < 0x10000 {
+        buf.extend_from_slice(&[
+            0xE0 | (rune >> 12) as u8,
+            0x80 | ((rune >> 6) & 0x3F) as u8,
+            0x80 | (rune & 0x3F) as u8,
+        ]);
+    } else {
+        buf.extend_from_slice(&[
+            0xF0 | ((rune >> 18) & 0x07) as u8,
+            0x80 | ((rune >> 12) & 0x3F) as u8,
+            0x80 | ((rune >> 6) & 0x3F) as u8,
+            0x80 | (rune & 0x3F) as u8,
+        ]);
     }
 }

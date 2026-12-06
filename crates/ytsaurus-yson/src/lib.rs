@@ -19,19 +19,30 @@ pub mod node;
 pub mod scan;
 /// Serialization logic and types.
 pub mod ser;
+/// Reading a value as a tree, attributes apart from map keys.
+pub mod tree;
 pub(crate) mod varint;
 
 // Public re-exports
 pub use crate::attributes::WithAttributes;
 pub use crate::de::StreamDeserializer;
 pub use crate::error::YsonError;
+pub use crate::lexer::is_space;
 pub use crate::node::{YsonNode, YsonValue};
 pub use crate::scan::{Scan, scan_value};
 pub use crate::ser::YsonFormat;
+pub use crate::tree::{ParsedValue, RepeatedKey, parse_value};
 
 use crate::de::Deserializer;
 use crate::ser::Serializer;
 use serde::{Deserialize, Serialize};
+
+/// How many nodes deep a value may nest, the outermost and the innermost
+/// counted: 256 empty lists, or 255 around a scalar. Upstream's limit
+/// (`yt/yt/core/yson/public.h:72-75`), counted as its parser counts
+/// (`parser_detail.h:171-177`, ytsaurus/ytsaurus@b335ac7). An attribute value
+/// is one level below the node that carries it.
+pub(crate) const MAX_DEPTH: usize = 256;
 
 /// Helper to determine if a format is binary.
 fn is_binary(format: YsonFormat) -> bool {

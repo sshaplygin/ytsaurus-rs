@@ -13,6 +13,14 @@ settled, the version is 0.x, and the API may change in a patch release.
 - Added `Error::Local`, a refusal in the caller's process that will repeat,
   and `Error::local_from`. **`Error` is now `#[non_exhaustive]`: a `match` on
   it needs a `_` arm.**
+- Added `Value::from_yson`, `from_yson_value`, `to_yson` and `to_yson_value`:
+  one YSON mapping for both transports. `ytsaurus-api` now depends on
+  `ytsaurus-yson`.
+- A `Value::Any` with top-level attributes or a repeated map key is refused
+  with `Error::Conversion`. On read, top-level attributes are dropped and a
+  repeated key keeps its last value.
+- Only `<...>` holds attributes: a map key `@x` or `$value` in a `Value::Any` is
+  a key. A value may nest 256 levels deep, as upstream allows.
 
 ## 0.3.1 - 2026-08-16
 

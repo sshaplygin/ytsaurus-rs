@@ -332,6 +332,16 @@ Observed:
 - A query that does not parse gets code 1, `Error while parsing query`. A wrong-typed insert gets code 1; a wrong-typed lookup key gets 307.
 - The 11000 (`Sticky transaction … is not found, …; consider using RPC API instead`) comes from the proxy's sticky transaction pool, the only place `TTabletReadCommandBase::GetClientBase` and `TTabletWriteCommandBase::GetTransaction` (`yt/yt/client/driver/command-inl.h`) look `transaction_id` up. `start_transaction` registers a sticky transaction in the pool of the proxy that answered it and detaches any other; every type but master is sticky, a master one only with `sticky=%true` (`transaction_commands.cpp`). `Client::start_transaction` asks for no `sticky`, so its id always misses. The same 11000 answers `explain_query`, `lock_rows`, `push_queue_producer`, `advance_queue_consumer` and `advance_consumer` under such a transaction (same version, local cluster). A write under a `transaction_id` the pool holds joins that transaction and does not commit it (`ShouldCommitTransaction`, `command-inl.h`).
 
+### `any` columns
+
+A column of type `any` stores only `Any` or `Null` (observed on a local cluster, 25.4.260522002). Sources are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`.
+
+- Over RPC, a typed scalar (`Int64`, `String`, `Boolean`, `Composite`) in an `any` column is refused with 307. The proxy's `ModifyRows` does not look the schema up (`yt/yt/server/lib/rpc_proxy/api_service_impl_dynamic_tables.cpp:1308-1419`); the native transaction checks each row against it (`yt/yt/ytlib/api/native/transaction.cpp:878`), and an `any` column takes only `Any` there (`yt/yt/client/table_client/unversioned_row.cpp:1088-1091`). `Any` bytes are validated and stored as sent, so text YSON stays text.
+- Over HTTP, every value for an `any` column is stored as binary YSON, map key order kept. The driver wraps it, from the write schema `insert_rows` takes from the table mount cache (`yt/yt/client/driver/table_commands.cpp:1168-1188`): `EncodeUnversionedAnyValue` (`yt/yt/client/table_client/value_consumer.cpp:276-284`), nested values through a `TBufferedBinaryYsonWriter` (`table_consumer.cpp:190-208`). A top-level `#` becomes `Any("#")`: `enable_null_to_yson_entity_conversion` defaults to true (`config.cpp:396-397`, same directory).
+- Map keys spelled `@x` or `$value` are plain keys; only `<...>` holds attributes. The official Python client reads `{"@type"=x}` back as that map, and `[<a=1>{"@a"=2}]` as attribute `a` on a map with key `@a`.
+- Nesting is limited to 256 nodes, the innermost counted (`yt/yt/core/yson/parser_detail.h:171-177`, `public.h:72-75`). Over HTTP a row is a node of its own, so `insert_rows` refuses an `any` value 256 deep (`Depth limit exceeded while parsing YSON`), and one stored over RPC does not read back over HTTP through the official Python client either (`Yson load failed`); RPC writes and reads it whole.
+- With binary YSON output, `lookup_rows` and `select_rows` copy a stored `Any` into the answer unchanged (`OnRaw`, `yt/yt/library/formats/unversioned_value_yson_writer.cpp:69-71`; raw writes on for binary only, `format.cpp:80-84`). A value stored as text arrives as text tokens inside binary rows.
+
 ## Cypress: naming and locks
 
 Observed:

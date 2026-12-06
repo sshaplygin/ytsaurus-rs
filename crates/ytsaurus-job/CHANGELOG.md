@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `\v` (0x0B) between records is whitespace, as it is to the YSON lexer: a
+  control record after one was handed to the job as a row.
+
 ## 0.3.1 - 2026-08-16
 
 ### Fixed

@@ -13,16 +13,17 @@
 //! format is named on every request.
 
 use ytsaurus_api::{LookupOptions, MaybeRow, Row, SelectOptions, Value};
-use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue};
+use ytsaurus_yson::{YsonNode, YsonValue};
 
 use crate::retry::Repeatable;
 use crate::{Client, ClientError, Method, Result, yson_build};
 
 /// Encodes rows as the YSON list fragment a tabular input stream expects.
-fn rows_to_fragment(rows: &[Row]) -> Result<Vec<u8>> {
+/// `command` names the request in a refusal.
+fn rows_to_fragment(command: &str, rows: &[Row]) -> Result<Vec<u8>> {
     let mut buffer = Vec::new();
     for row in rows {
-        let value = row_to_yson(row)?;
+        let value = row_to_yson(command, row)?;
         let mut serializer = ytsaurus_yson::ser::Serializer::with_buffer(buffer, true);
         // Cannot fail: a `YsonValue` serialised into a `Vec`.
         serde::Serialize::serialize(&value, &mut serializer)
@@ -33,51 +34,49 @@ fn rows_to_fragment(rows: &[Row]) -> Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn row_to_yson(row: &Row) -> Result<YsonValue> {
+fn row_to_yson(command: &str, row: &Row) -> Result<YsonValue> {
     let entries = row
         .columns()
         .iter()
-        .map(|(name, value)| value_to_yson(value).map(|value| (name.as_str(), value)))
+        .map(|(name, value)| {
+            value_to_yson(command, name, value).map(|value| (name.as_str(), value))
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok(yson_build::map(entries))
 }
 
-fn value_to_yson(value: &Value) -> Result<YsonValue> {
-    Ok(match value {
-        Value::Null => YsonValue {
-            attributes: None,
-            node: YsonNode::Entity,
-        },
-        Value::Int64(number) => yson_build::int(*number),
-        Value::Uint64(number) => yson_build::uint(*number),
-        Value::Double(number) => yson_build::double(*number),
-        Value::Boolean(flag) => yson_build::boolean(*flag),
-        Value::String(bytes) => yson_build::string(bytes),
-        // A YSON value, accepted in binary or text; the fragment is binary.
-        Value::Any(bytes) => ytsaurus_yson::from_slice(bytes, YsonFormat::Binary)
-            .or_else(|binary_error| {
-                ytsaurus_yson::from_slice(bytes, YsonFormat::Text).map_err(|text_error| {
-                    ClientError::Decode {
-                        command: "writing dynamic table row".to_owned(),
-                        reason: format!(
-                            "Value::Any is not one YSON value (binary: {binary_error}; text: {text_error})"
-                        ),
-                    }
-                })
-            })?,
+/// Maps a column value with [`Value::to_yson_value`]; a refusal names
+/// `command` and the column.
+fn value_to_yson(command: &str, column: &str, value: &Value) -> Result<YsonValue> {
+    value.to_yson_value().map_err(|error| ClientError::Encode {
+        command: command.to_owned(),
+        reason: format!("column {column:?}: {}", api_message(error)),
     })
 }
 
+/// The text of an interface error, without the variant's own prefix.
+fn api_message(error: ytsaurus_api::Error) -> String {
+    match error {
+        ytsaurus_api::Error::Conversion(message) => message,
+        other => other.to_string(),
+    }
+}
+
 /// Decodes a YSON list fragment of maps into rows. A `#` entity is a null row,
-/// which is how `lookup_rows` reports a key it did not find.
-fn fragment_to_rows(body: &[u8]) -> Result<Vec<MaybeRow>> {
+/// which is how `lookup_rows` reports a key it did not find. `command` names
+/// the request in an error.
+///
+/// The fragment is binary YSON, but a value stored as text in an `any` column
+/// is copied into it as stored, so text tokens appear inside binary rows; the
+/// binary lexer reads both.
+fn fragment_to_rows(command: &str, body: &[u8]) -> Result<Vec<MaybeRow>> {
     let mut rows = Vec::new();
     let mut rest = body;
 
     loop {
         // Skip the separators and whitespace between values.
         while let Some((first, tail)) = rest.split_first() {
-            if first.is_ascii_whitespace() || *first == b';' {
+            if ytsaurus_yson::is_space(*first) || *first == b';' {
                 rest = tail;
             } else {
                 break;
@@ -89,27 +88,27 @@ fn fragment_to_rows(body: &[u8]) -> Result<Vec<MaybeRow>> {
 
         let scanned = ytsaurus_yson::scan::scan_value(rest, ytsaurus_yson::YsonFormat::Binary)
             .map_err(|error| ClientError::Decode {
-                command: "lookup_rows".to_owned(),
+                command: command.to_owned(),
                 reason: format!("malformed row: {error}"),
             })?;
         let length = match scanned {
             ytsaurus_yson::scan::Scan::Complete { len } => len,
             ytsaurus_yson::scan::Scan::Incomplete => {
                 return Err(ClientError::Decode {
-                    command: "lookup_rows".to_owned(),
+                    command: command.to_owned(),
                     reason: "the row stream ended mid-value".to_owned(),
                 });
             }
         };
 
-        let value: YsonValue =
-            ytsaurus_yson::from_slice(&rest[..length], ytsaurus_yson::YsonFormat::Binary).map_err(
-                |error| ClientError::Decode {
-                    command: "lookup_rows".to_owned(),
-                    reason: format!("malformed row: {error}"),
-                },
-            )?;
-        rows.push(yson_to_row(&value));
+        // Not `from_slice`: through serde, a map key `@x` or `$value` in an
+        // `any` value would be read as an attribute.
+        let parsed = ytsaurus_yson::parse_value(&rest[..length], ytsaurus_yson::YsonFormat::Binary)
+            .map_err(|error| ClientError::Decode {
+                command: command.to_owned(),
+                reason: format!("malformed row: {error}"),
+            })?;
+        rows.push(yson_to_row(&parsed.value));
         rest = &rest[length..];
     }
 
@@ -124,7 +123,7 @@ fn yson_to_row(value: &YsonValue) -> MaybeRow {
             for (name, value) in entries {
                 row.set(
                     String::from_utf8_lossy(name).into_owned(),
-                    yson_to_value(value),
+                    Value::from_yson_value(value),
                 );
             }
             Some(row)
@@ -132,28 +131,6 @@ fn yson_to_row(value: &YsonValue) -> MaybeRow {
         // Anything else is not a row; reported as an empty row rather than
         // dropped, so a caller counting answers still lines them up with keys.
         _ => Some(Row::new()),
-    }
-}
-
-fn yson_to_value(value: &YsonValue) -> Value {
-    match &value.node {
-        YsonNode::Entity => Value::Null,
-        YsonNode::Int64(number) => Value::Int64(*number),
-        YsonNode::Uint64(number) => Value::Uint64(*number),
-        YsonNode::Double(number) => Value::Double(*number),
-        YsonNode::Boolean(flag) => Value::Boolean(*flag),
-        YsonNode::String(bytes) => Value::String(bytes.clone()),
-        // A list or a map is a composite or `any` value: passed on as its YSON.
-        _ => {
-            let mut serializer = ytsaurus_yson::ser::Serializer::with_buffer(Vec::new(), true);
-            let encoded = serde::Serialize::serialize(value, &mut serializer)
-                .map(|()| serializer.into_output());
-            match encoded {
-                Ok(bytes) => Value::Any(bytes),
-                // Unreachable for a value just parsed.
-                Err(_) => Value::Null,
-            }
-        }
     }
 }
 
@@ -166,9 +143,9 @@ impl Client {
     /// - [`ClientError::BoundTransaction`] before anything is sent if the
     ///   client is bound to a transaction, which the proxy would answer with
     ///   11000.
-    /// - [`ClientError::Decode`] before anything is sent if a key holds a
-    ///   [`Value::Any`] that is not one YSON value, and after the answer if it
-    ///   is not a binary YSON list fragment.
+    /// - [`ClientError::Encode`] before anything is sent if a key holds a
+    ///   [`Value::Any`] that is not one YSON value; [`ClientError::Decode`] if
+    ///   the answer is not a binary YSON list fragment.
     /// - [`ClientError::Cluster`] if the cluster refuses: the table is missing
     ///   or static (code 1) or not mounted (1702, `TABLET_NOT_MOUNTED`), or a
     ///   key does not fit the key columns;
@@ -181,8 +158,8 @@ impl Client {
     ///   past 10 redirects; [`ClientError::ResponseTooLarge`] past 512 MiB.
     ///
     /// Through [`TableClient`](ytsaurus_api::TableClient), only what this client
-    /// would retry is retryable; `Decode` is `Error::Conversion`, and a refusal
-    /// that will repeat is `Error::Local`.
+    /// would retry is retryable; `Encode` and `Decode` are `Error::Conversion`,
+    /// and a refusal that will repeat is `Error::Local`.
     pub fn lookup_rows_dynamic(
         &self,
         path: &str,
@@ -205,7 +182,7 @@ impl Client {
             params.push(("timestamp", yson_build::uint(timestamp)));
         }
 
-        let keys = rows_to_fragment(keys)?;
+        let keys = rows_to_fragment("lookup_rows", keys)?;
         let body = self.raw_command_with(
             Method::Put,
             "lookup_rows",
@@ -214,7 +191,7 @@ impl Client {
             Repeatable::Heavy,
             None,
         )?;
-        fragment_to_rows(&body)
+        fragment_to_rows("lookup_rows", &body)
     }
 
     /// Runs a query over HTTP.
@@ -245,7 +222,10 @@ impl Client {
             Repeatable::Heavy,
             None,
         )?;
-        Ok(fragment_to_rows(&body)?.into_iter().flatten().collect())
+        Ok(fragment_to_rows("select_rows", &body)?
+            .into_iter()
+            .flatten()
+            .collect())
     }
 
     /// Writes rows over HTTP, to a heavy proxy and sent once: the master's
@@ -281,7 +261,7 @@ impl Client {
             ("path", yson_build::string(path)),
             ("input_format", yson_build::binary_yson_format()),
         ]);
-        let body = rows_to_fragment(rows)?;
+        let body = rows_to_fragment(command, rows)?;
         self.raw_command_with(
             Method::Put,
             command,
@@ -306,8 +286,8 @@ impl Client {
 ///   `Http` answer with no readable error is `Cluster` without a code, or
 ///   `Transport` for a status this client retries;
 /// - `BoundTransaction` is `Unsupported`;
-/// - `Decode`, a row refused before sending or an answer that does not
-///   decode, is `Conversion`;
+/// - `Encode`, a row refused before sending, and `Decode`, an answer that
+///   does not decode, are `Conversion`;
 /// - a `Transport` that ran out of time is `Timeout`;
 /// - anything else is `Transport` when this client would retry it and `Local`
 ///   when not: `Config`, `Redirected`, `ResponseTooLarge`, a refused
@@ -329,7 +309,9 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
             what: "dynamic-table calls from a client bound to a transaction; \
                    use a client with none bound",
         },
-        ClientError::Decode { .. } => ytsaurus_api::Error::Conversion(error.to_string()),
+        ClientError::Encode { .. } | ClientError::Decode { .. } => {
+            ytsaurus_api::Error::Conversion(error.to_string())
+        }
         ClientError::Transport { source, .. } if matches!(**source, ureq::Error::Timeout(_)) => {
             ytsaurus_api::Error::Timeout {
                 operation: operation.to_owned(),
@@ -391,6 +373,7 @@ impl ytsaurus_api::TableClient for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ytsaurus_yson::YsonFormat;
 
     #[test]
     fn rows_encode_as_a_yson_list_fragment() {
@@ -398,7 +381,7 @@ mod tests {
             Row::new().with("key", 1i64).with("value", "one"),
             Row::new().with("key", 2i64),
         ];
-        let fragment = rows_to_fragment(&rows).unwrap();
+        let fragment = rows_to_fragment("insert_rows", &rows).unwrap();
 
         // A list fragment terminates every value with a separator; without the
         // last one the cluster reads the final row as unterminated. Counting
@@ -406,7 +389,7 @@ mod tests {
         // too — so the check is on the terminator and on what decodes back.
         assert_eq!(fragment.last(), Some(&b';'));
 
-        let decoded = fragment_to_rows(&fragment).unwrap();
+        let decoded = fragment_to_rows("lookup_rows", &fragment).unwrap();
         assert_eq!(decoded.len(), 2);
         assert_eq!(
             decoded[0].as_ref().unwrap().get("key"),
@@ -429,10 +412,88 @@ mod tests {
         // position has to be kept or every later answer lines up with the wrong
         // key.
         let fragment = b"{key=1};#;{key=3};".to_vec();
-        let rows = fragment_to_rows(&fragment);
-        // Text YSON is not what the cluster sends, so this only has to not
-        // panic; the binary path is covered above and against the cluster.
-        let _ = rows;
+        let rows = fragment_to_rows("lookup_rows", &fragment).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].as_ref().unwrap().get("key"), Some(&Value::Int64(1)));
+        assert!(rows[1].is_none());
+        assert_eq!(rows[2].as_ref().unwrap().get("key"), Some(&Value::Int64(3)));
+    }
+
+    #[test]
+    fn a_text_stored_any_inside_a_binary_answer_decodes() {
+        // The proxy copies an `any` value stored as text into its binary
+        // answer unchanged: binary keys, text values.
+        let mut fragment = b"{\x01\x06key=\x02\x02;".to_vec();
+        fragment.extend_from_slice(b"\x01\x0avalue=2;");
+        fragment.extend_from_slice(b"\x01\x06doc={b=1;a=2}};");
+
+        let rows = fragment_to_rows("lookup_rows", &fragment).unwrap();
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.get("key"), Some(&Value::Int64(1)));
+        assert_eq!(row.get("value"), Some(&Value::Int64(2)));
+        assert_eq!(
+            row.get("doc"),
+            Some(&Value::Any(
+                b"{\x01\x02a=\x02\x04;\x01\x02b=\x02\x02}".to_vec()
+            ))
+        );
+    }
+
+    #[test]
+    fn an_any_map_key_that_looks_like_an_attribute_survives_the_fragment() {
+        let rows = fragment_to_rows("lookup_rows", b"{key=1;doc={\"@type\"=x;v=1}};").unwrap();
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(
+            row.get("doc"),
+            Some(&Value::Any(
+                b"{\x01\x0a@type=\x01\x02x;\x01\x02v=\x02\x02}".to_vec()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_vertical_tab_between_rows_is_whitespace() {
+        let rows = fragment_to_rows("lookup_rows", b"{key=1}\x0b;{key=3}\x0b").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].as_ref().unwrap().get("key"), Some(&Value::Int64(3)));
+    }
+
+    #[test]
+    fn a_malformed_select_answer_names_select_rows() {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                head.push(byte[0]);
+            }
+            let body = b"{\x01\x06key=\x02\x02};}";
+            let mut reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\
+                 Content-Type: application/x-yt-yson-binary\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            reply.extend_from_slice(body);
+            stream.write_all(&reply).unwrap();
+        });
+
+        let client = Client::new(&format!("http://{address}"))
+            .with_retries(crate::RetryPolicy::none())
+            .with_timeout(std::time::Duration::from_secs(5));
+        let error = client
+            .select_rows_dynamic("* from [//t]", &SelectOptions::default())
+            .unwrap_err();
+        served.join().unwrap();
+        assert!(
+            matches!(&error, ClientError::Decode { command, .. } if command == "select_rows"),
+            "{error:?}"
+        );
+        assert!(error.to_string().starts_with("select_rows: "), "{error}");
     }
 
     #[test]
@@ -446,8 +507,8 @@ mod tests {
             .with("raw", vec![0xffu8, 0x00])
             .with("n", None::<i64>);
 
-        let fragment = rows_to_fragment(std::slice::from_ref(&row)).unwrap();
-        let decoded = fragment_to_rows(&fragment).unwrap();
+        let fragment = rows_to_fragment("insert_rows", std::slice::from_ref(&row)).unwrap();
+        let decoded = fragment_to_rows("lookup_rows", &fragment).unwrap();
         let back = decoded[0].as_ref().unwrap();
 
         assert_eq!(back.get("i"), Some(&Value::Int64(1)));
@@ -464,8 +525,8 @@ mod tests {
 
     #[test]
     fn an_empty_row_set_encodes_to_nothing() {
-        assert!(rows_to_fragment(&[]).unwrap().is_empty());
-        assert!(fragment_to_rows(&[]).unwrap().is_empty());
+        assert!(rows_to_fragment("insert_rows", &[]).unwrap().is_empty());
+        assert!(fragment_to_rows("lookup_rows", &[]).unwrap().is_empty());
     }
 
     #[test]
@@ -474,8 +535,8 @@ mod tests {
         let bytes = ytsaurus_yson::to_vec(&any, YsonFormat::Binary).unwrap();
         let row = Row::new().with("value", Value::Any(bytes));
 
-        let fragment = rows_to_fragment(&[row]).unwrap();
-        let decoded = fragment_to_rows(&fragment).unwrap();
+        let fragment = rows_to_fragment("insert_rows", &[row]).unwrap();
+        let decoded = fragment_to_rows("lookup_rows", &fragment).unwrap();
         let value = decoded[0].as_ref().unwrap().get("value");
 
         match value {
@@ -492,8 +553,8 @@ mod tests {
     fn any_values_accept_text_yson_too() {
         let row = Row::new().with("value", Value::Any(b"[1;2]".to_vec()));
 
-        let fragment = rows_to_fragment(&[row]).unwrap();
-        let decoded = fragment_to_rows(&fragment).unwrap();
+        let fragment = rows_to_fragment("insert_rows", &[row]).unwrap();
+        let decoded = fragment_to_rows("lookup_rows", &fragment).unwrap();
         assert!(matches!(
             decoded[0].as_ref().unwrap().get("value"),
             Some(Value::Any(_))
@@ -503,7 +564,7 @@ mod tests {
     #[test]
     fn an_invalid_any_value_fails_before_the_request_is_sent() {
         let row = Row::new().with("value", Value::Any(b"not a yson value".to_vec()));
-        let error = rows_to_fragment(&[row]).unwrap_err();
+        let error = rows_to_fragment("insert_rows", &[row]).unwrap_err();
         assert!(error.to_string().contains("Value::Any"), "{error}");
     }
 
@@ -519,25 +580,68 @@ mod tests {
 
         let results = [
             (
-                "lookup",
+                "lookup_rows",
                 client
                     .lookup_rows_dynamic("//t", &rows, &LookupOptions::default())
                     .err(),
             ),
-            ("insert", client.insert_rows_dynamic("//t", &rows).err()),
-            ("delete", client.delete_rows_dynamic("//t", &rows).err()),
+            (
+                "insert_rows",
+                client.insert_rows_dynamic("//t", &rows).err(),
+            ),
+            (
+                "delete_rows",
+                client.delete_rows_dynamic("//t", &rows).err(),
+            ),
         ];
-        for (method, error) in results {
+        for (command, error) in results {
+            let Some(error @ ClientError::Encode { command: named, .. }) = &error else {
+                panic!("{command}: {error:?}");
+            };
+            assert_eq!(named, command);
+            // Says the argument was refused, not that a response was misread.
+            let message = error.to_string();
             assert!(
-                matches!(error, Some(ClientError::Decode { .. })),
-                "{method}: {error:?}"
+                message.starts_with(&format!(
+                    "{command}: refused before sending: column \"key\""
+                )),
+                "{message}"
             );
+            assert!(!message.contains("response"), "{message}");
         }
 
         let accepted = listener.accept().map(|_| ());
         assert!(
             matches!(&accepted, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
             "a request reached the listener: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn an_any_with_top_level_attributes_is_refused_before_sending() {
+        for bytes in [&b"<a=1>{}"[..], b"<>[1]"] {
+            let row = Row::new().with("v", Value::Any(bytes.to_vec()));
+            let error = rows_to_fragment("insert_rows", &[row]).unwrap_err();
+            assert!(
+                matches!(&error, ClientError::Encode { command, reason }
+                if command == "insert_rows"
+                    && reason.starts_with(
+                        "column \"v\": Value::Any has top-level attributes"
+                    )),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_any_with_a_repeated_map_key_is_refused_before_sending() {
+        let row = Row::new().with("v", Value::Any(b"{a=1;a=2}".to_vec()));
+        let error = rows_to_fragment("insert_rows", &[row]).unwrap_err();
+        assert!(
+            matches!(&error, ClientError::Encode { command, reason }
+                if command == "insert_rows"
+                    && reason.starts_with("column \"v\": Value::Any repeats the key \"a\"")),
+            "{error:?}"
         );
     }
 
@@ -647,6 +751,14 @@ mod tests {
         let cases: Vec<(ClientError, &str, bool)> = vec![
             (http(400), "Cluster", false),
             (http(503), "Transport", true),
+            (
+                ClientError::Encode {
+                    command: "lookup_rows".to_owned(),
+                    reason: "not one YSON value".to_owned(),
+                },
+                "Conversion",
+                false,
+            ),
             (
                 ClientError::Decode {
                     command: "lookup_rows".to_owned(),

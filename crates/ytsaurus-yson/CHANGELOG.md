@@ -8,9 +8,32 @@ list below is that record: everything that differs from upstream `ba2044c`.
 
 ## Unreleased
 
-Comments reworded in `src/{de,lib,scan,varint}.rs` and
-`tests/{attribute,coverage,ytsaurus_protocol}_tests.rs`: history restated as what the
-code does, and `scan_value`'s doc shortened. No code changed.
+- Added `parse_value` (`src/tree.rs`): one value as a `YsonValue` with attributes only
+  from `<...>`, so a map key `@x` or `$value` stays a key, and with the first repeated
+  key and whether the top level has attributes, `<>` included. Iterative: no input
+  overflows the stack. `from_slice::<YsonValue>` is unchanged.
+- Nesting is capped at 256 nodes, the innermost counted, in `scan_value`, `from_slice`
+  and `parse_value`, as upstream (`yt/yt/core/yson/parser_detail.h:171-177`, b335ac7);
+  it was 128 containers. An attribute value is one level below its node.
+- Added `is_space`, the lexer's whitespace. A text input that ends in `/` is
+  `UnexpectedEof`, so `scan_value` reports a cut inside a comment as `Incomplete`.
+- `from_slice` checks an attribute block it skips as `scan_value` does, so a malformed
+  one is an error. Tests: `tests/coverage_tests.rs` expects the 256 cap, and checks
+  that decode 256 levels through serde run on a 16 MiB stack.
+- Comments reworded in `src/{de,lib,scan,varint}.rs` and
+  `tests/{attribute,coverage,ytsaurus_protocol}_tests.rs`: history restated as what the
+  code does, and `scan_value`'s doc shortened. No code changed by this entry.
+- Binary mode also reads text tokens and whitespace (not comments) between tokens, as
+  YTsaurus's lexer does (`yt/yt/core/yson/lexer_detail.h`, ytsaurus/ytsaurus@b335ac7):
+  the HTTP proxy returns an `any` value stored as text unchanged in binary output.
+  Pure binary input decodes as before. Tests: `tests/mixed_stream_tests.rs`.
+- A text number that does not parse and reaches the end of input with no `u`
+  (`-`, `1e`, `-.`, `18446744073709551615`), or a `%` literal cut short (`%tr`),
+  is `UnexpectedEof`, not a parse error, so `scan_value` reports `Incomplete`.
+- Text tokens follow upstream (`detail.h`, `escape.cpp`): `\v` is whitespace, `%`
+  continues an unquoted string, `%+inf` reads, and quoted strings unescape `\a \b
+  \f \v \u \U` and one-digit `\x` (`\x` alone is `x`). `tests/coverage_tests.rs`
+  now expects `"\x4"` to be `\x04`, not an error.
 
 ## 0.3.1 - 2026-08-16
 

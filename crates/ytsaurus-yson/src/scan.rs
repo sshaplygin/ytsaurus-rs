@@ -11,13 +11,7 @@
 //! [`Scan::Incomplete`] rather than as an error, which is what makes it safe to
 //! call on a buffer that stops in the middle of a record.
 
-use crate::{error::YsonError, lexer::YsonIterator, node::Token, ser::YsonFormat};
-
-/// Nesting depth beyond which scanning gives up.
-///
-/// Matches the deserializer's limit, so anything this accepts can also be
-/// decoded, and a hostile stream cannot drive the scanner into deep recursion.
-const MAX_DEPTH: usize = 128;
+use crate::{MAX_DEPTH, error::YsonError, lexer::YsonIterator, node::Token, ser::YsonFormat};
 
 /// Outcome of scanning for one complete value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,8 +30,8 @@ pub enum Scan {
 
 /// Returns the length of the first complete YSON value in `input`.
 ///
-/// The returned length includes leading whitespace and comments (text format
-/// only), so `&input[..len]` can go straight to [`crate::from_slice`]. A
+/// The returned length includes leading whitespace, and comments in text
+/// format, so `&input[..len]` can go straight to [`crate::from_slice`]. A
 /// leading item separator is *not* consumed: strip it before calling.
 ///
 /// # Errors
@@ -62,7 +56,7 @@ pub enum Scan {
 pub fn scan_value(input: &[u8], format: YsonFormat) -> Result<Scan, YsonError> {
     let mut lexer = YsonIterator::new(input, matches!(format, YsonFormat::Binary));
 
-    match scan_tree(&mut lexer, 0) {
+    match scan_tree(&mut lexer, 1) {
         Ok(()) => Ok(Scan::Complete { len: lexer.pos() }),
         // Running past the end of the buffer means "not enough bytes yet", not
         // "broken". The caller distinguishes the two by knowing whether the
@@ -72,7 +66,11 @@ pub fn scan_value(input: &[u8], format: YsonFormat) -> Result<Scan, YsonError> {
     }
 }
 
-/// `<tree> = [ <attributes> ], <object>`
+/// `<tree> = [ <attributes> ], <object>` for a node `depth` levels deep.
+///
+/// The depth limit is [`MAX_DEPTH`], the deserializer's and
+/// [`crate::parse_value`]'s too, so anything this accepts can be decoded, and
+/// a hostile stream cannot drive the scanner into deep recursion.
 fn scan_tree(lexer: &mut YsonIterator<'_>, depth: usize) -> Result<(), YsonError> {
     if depth > MAX_DEPTH {
         return Err(YsonError::Custom("Recursion limit exceeded".into()));
@@ -112,12 +110,9 @@ fn scan_object(
     }
 }
 
-/// `<list-fragment> = { <list-item>, ";" }, [ <list-item> ]` up to `]`.
+/// `<list-fragment> = { <list-item>, ";" }, [ <list-item> ]` up to `]`, each
+/// item `depth` levels deep.
 fn scan_list(lexer: &mut YsonIterator<'_>, depth: usize) -> Result<(), YsonError> {
-    if depth > MAX_DEPTH {
-        return Err(YsonError::Custom("Recursion limit exceeded".into()));
-    }
-
     loop {
         match lexer.peek_byte()? {
             b']' => {
@@ -133,16 +128,13 @@ fn scan_list(lexer: &mut YsonIterator<'_>, depth: usize) -> Result<(), YsonError
 }
 
 /// `<map-fragment> = { <key-value-pair>, ";" }, [ <key-value-pair> ]` up to
-/// `end` (`}` for a map, `>` for an attribute block).
-fn scan_fragment(
+/// `end` (`}` for a map, `>` for an attribute block), each value `depth`
+/// levels deep.
+pub(crate) fn scan_fragment(
     lexer: &mut YsonIterator<'_>,
     depth: usize,
     end: Token<'static>,
 ) -> Result<(), YsonError> {
-    if depth > MAX_DEPTH {
-        return Err(YsonError::Custom("Recursion limit exceeded".into()));
-    }
-
     let end_byte = match end {
         Token::EndMap => b'}',
         Token::EndAttributes => b'>',
@@ -288,9 +280,94 @@ mod tests {
     }
 
     #[test]
+    fn scans_text_tokens_in_binary_mode() {
+        assert_eq!(complete(b"2;", YsonFormat::Binary), 1);
+        assert_eq!(complete(b" -1 ;", YsonFormat::Binary), 3);
+        assert_eq!(complete(b"%true;", YsonFormat::Binary), 5);
+        assert_eq!(complete(b"[\x02\x04;2u;1.5]", YsonFormat::Binary), 11);
+        assert_eq!(complete(b"[ \x02\x04 ; x ]", YsonFormat::Binary), 10);
+
+        // {a={b=1;a=2}};{a=#}, the first with a binary key and a text value.
+        let one = b"{\x01\x02a={b=1;a=2}}";
+        let mut two = one.to_vec();
+        two.extend_from_slice(b";{a=#}");
+        assert_eq!(complete(one, YsonFormat::Binary), one.len());
+        assert_eq!(complete(&two, YsonFormat::Binary), one.len());
+    }
+
+    #[test]
+    fn a_cut_inside_a_text_token_is_incomplete() {
+        // Every text token is cut somewhere here: `-`, `1.5e`, `%fal`, `%`,
+        // `"q`, `ide`, `-.`, `%+`, a uint64 above `i64::MAX` before its `u`.
+        // None of those cuts is malformed input.
+        let mixed = b"{\x01\x02a=[-12;1.5e3;%false;\"q\";2u;ident;18446744073709551615u;-.5;\
+                      %+inf;b%c];b=%true}";
+        let text = b"{a=[-12;1.5e3;%false;\"q\";2u;ident;18446744073709551615u;-.5;\
+                     %+inf;b%c];b=%true}";
+        for (full, format) in [(&mixed[..], YsonFormat::Binary), (text, YsonFormat::Text)] {
+            assert_eq!(complete(full, format), full.len());
+            for cut in 0..full.len() {
+                assert_eq!(
+                    scan_value(&full[..cut], format).expect("no error"),
+                    Scan::Incomplete,
+                    "{format:?} cut at {cut}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_inside_a_text_comment_is_incomplete() {
+        for full in [&b"/* c */1"[..], b"// c\n1", b"[1;/* c */2]"] {
+            assert_eq!(complete(full, YsonFormat::Text), full.len());
+            for cut in 0..full.len() {
+                assert_eq!(
+                    scan_value(&full[..cut], YsonFormat::Text).expect("no error"),
+                    Scan::Incomplete,
+                    "{:?} cut at {cut}",
+                    String::from_utf8_lossy(full)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nesting_is_limited_at_the_upstream_256_levels() {
+        // Every node counts, the innermost one included, as upstream's parser
+        // counts them (`yt/yt/core/yson/parser_detail.h:171-177`).
+        let nested = |depth: usize, innermost: &[u8]| {
+            let mut bytes = vec![b'['; depth];
+            bytes.extend_from_slice(innermost);
+            bytes.extend(std::iter::repeat_n(b']', depth));
+            bytes
+        };
+        for format in [YsonFormat::Binary, YsonFormat::Text] {
+            for input in [nested(256, b""), nested(255, b"1")] {
+                assert_eq!(complete(&input, format), input.len(), "{format:?}");
+            }
+            for input in [nested(257, b""), nested(256, b"1")] {
+                assert!(
+                    scan_value(&input, format).is_err(),
+                    "{format:?} {}",
+                    input.len()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rejects_malformed_input() {
         // Undefined marker.
         assert!(scan_value(&[0x07], YsonFormat::Binary).is_err());
+        // Comments are not read in binary mode.
+        assert!(scan_value(b"/* c */\x02\x02", YsonFormat::Binary).is_err());
+        assert!(scan_value(b"[\x02\x02;/]", YsonFormat::Binary).is_err());
+        // A malformed text literal inside a binary list.
+        assert!(scan_value(b"[%x]", YsonFormat::Binary).is_err());
+        // A number that does not parse and does not reach the end of the input.
+        assert!(scan_value(b"[18446744073709551616u]", YsonFormat::Binary).is_err());
+        assert!(scan_value(b"[-.]", YsonFormat::Binary).is_err());
+        assert!(scan_value(b"[18446744073709551615]", YsonFormat::Binary).is_err());
         // Map with no `=`.
         assert!(scan_value(b"{a 1}", YsonFormat::Text).is_err());
         // Closing bracket with nothing open.

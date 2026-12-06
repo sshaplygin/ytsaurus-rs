@@ -133,3 +133,43 @@ fn single_byte_corruption_never_panics() {
         let _: Result<YsonValue, _> = from_slice(&data, YsonFormat::Binary);
     }
 }
+
+/// Binary mode also reads text tokens, so a document mixing the two spellings
+/// gets the same truncation and corruption sweeps, in both parsers.
+#[test]
+fn mixed_binary_and_text_documents_never_panic() {
+    let source: &[u8] =
+        b"{\x01\x06key=\x02\x02;\x01\x06val=[ -12 ; 1.5e3;%false;\"q\\x41\";2u;ident;#];\
+          b=<a=\x05>{b=1;a=%nan}};\x02\x04;";
+    let mut rng = Rng(0x0BAD_5EED_1234_ABCD);
+
+    let mut whole = StreamDeserializer::<YsonValue>::new(source, true);
+    for _ in 0..2 {
+        assert!(
+            matches!(whole.next_item(), Ok(Some(_))),
+            "the source must be valid"
+        );
+    }
+    assert!(matches!(whole.next_item(), Ok(None)));
+
+    let parse = |data: &[u8]| {
+        let _: Result<YsonValue, _> = from_slice(data, YsonFormat::Binary);
+        let mut stream = StreamDeserializer::<YsonValue>::new(data, true);
+        for _ in 0..8 {
+            match stream.next_item() {
+                Ok(Some(_)) => continue,
+                Ok(None) | Err(_) => break,
+            }
+        }
+    };
+
+    for cut in 0..=source.len() {
+        parse(&source[..cut]);
+    }
+    for _ in 0..5_000 {
+        let mut data = source.to_vec();
+        let pos = rng.below(data.len());
+        data[pos] ^= 1 << rng.below(8);
+        parse(&data);
+    }
+}
