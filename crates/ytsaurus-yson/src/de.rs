@@ -1,7 +1,10 @@
 use crate::access::{AttributesWrapperAccess, CommaSeparated, EmptyMapAccess, EnumAccess};
 use crate::lexer::YsonIterator;
 use crate::node::{Token, YsonNode, YsonValue};
-use crate::{MAX_DEPTH, scan::scan_fragment};
+use crate::{
+    MAX_DEPTH,
+    scan::{AttributeLog, scan_fragment},
+};
 use crate::{access::FlatStructAccess, error::YsonError};
 use serde::Deserialize;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -66,6 +69,23 @@ pub struct Deserializer<'de> {
     /// values and map-wrapped enums.
     depth: usize,
     max_depth: usize,
+    /// Attribute blocks found well formed by the last scan `entity_follows`
+    /// made, sorted by `start`. The `Option`s inside that block look their
+    /// own blocks up here instead of scanning them again.
+    scanned: Vec<ScannedBlock>,
+}
+
+/// An attribute block a scan found well formed; see [`AttributeLog::record`].
+struct ScannedBlock {
+    start: usize,
+    end: usize,
+    depth: usize,
+}
+
+impl AttributeLog for Vec<ScannedBlock> {
+    fn record(&mut self, start: usize, end: usize, depth: usize) {
+        self.push(ScannedBlock { start, end, depth });
+    }
 }
 
 impl<'de> Deserializer<'de> {
@@ -97,6 +117,7 @@ impl<'de> Deserializer<'de> {
             container_ended: false,
             depth: 0,
             max_depth: MAX_DEPTH,
+            scanned: Vec::new(),
         }
     }
 
@@ -198,7 +219,12 @@ impl<'de> Deserializer<'de> {
     fn skip_attributes(&mut self) -> Result<(), YsonError> {
         if self.lexer.peek_byte()? == b'<' {
             self.lexer.next_token()?;
-            scan_fragment(&mut self.lexer, self.depth + 2, Token::EndAttributes)?;
+            scan_fragment(
+                &mut self.lexer,
+                self.depth + 2,
+                Token::EndAttributes,
+                &mut (),
+            )?;
         }
         Ok(())
     }
@@ -211,7 +237,7 @@ impl<'de> Deserializer<'de> {
     /// reader, whose error it then is.
     fn entity_follows(&mut self) -> Result<bool, YsonError> {
         let start = self.lexer;
-        if self.lexer.peek_byte()? == b'<' && self.skip_attributes().is_err() {
+        if self.lexer.peek_byte()? == b'<' && !self.pass_attributes() {
             self.lexer = start;
             return Ok(false);
         }
@@ -221,6 +247,36 @@ impl<'de> Deserializer<'de> {
         }
         self.lexer = start;
         Ok(false)
+    }
+
+    /// Moves past the attribute block at the cursor, checked as
+    /// `skip_attributes` checks it, and returns whether it is well formed.
+    ///
+    /// A block nested in the one scanned last, read at the depth it was
+    /// scanned at, is found in `scanned` and not scanned again, so `Option`s
+    /// nested through attribute blocks cost one scan of the outermost block,
+    /// not one per level.
+    fn pass_attributes(&mut self) -> bool {
+        if self.lexer.next_token().is_err() {
+            return false;
+        }
+        let start = self.lexer.pos();
+        let depth = self.depth + 2;
+        if let Ok(i) = self.scanned.binary_search_by_key(&start, |b| b.start)
+            && self.scanned[i].depth == depth
+        {
+            self.lexer.set_pos(self.scanned[i].end);
+            self.scanned.drain(..i);
+            return true;
+        }
+        self.scanned.clear();
+        let log = &mut self.scanned;
+        if scan_fragment(&mut self.lexer, depth, Token::EndAttributes, log).is_err() {
+            return false;
+        }
+        log.record(start, self.lexer.pos(), depth);
+        log.sort_unstable_by_key(|b| b.start);
+        true
     }
 }
 

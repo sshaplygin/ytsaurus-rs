@@ -16,6 +16,9 @@ list below is that record: everything that differs from upstream `ba2044c`.
   `Option<WithAttributes<..>>` or an `Option` of a struct with `@` fields keeps `a=1`,
   and a second `<...>` is `T`'s error. `#` and `<...>#` stay `None` for every `T`,
   `YsonValue` included. Tests: `tests/option_and_newtype_tests.rs`.
+- `Option<T>` finds `#` past an attribute block by scanning it and rewinding (`YsonIterator`,
+  `src/lexer.rs`, is `Copy`); the blocks nested in it are recorded (`src/scan.rs`), so an
+  `Option` inside one does not scan it again. Tests: `tests/option_and_newtype_tests.rs`.
 - Added `parse_entries` and `Entries` (`src/tree.rs`): one value as `parse_value` reads
   it, except that a top-level map keeps its entries in input order; a repeated key is
   kept once, at its first position, with its last value. `parse_value` is unchanged.

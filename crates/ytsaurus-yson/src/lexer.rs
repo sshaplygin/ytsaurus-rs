@@ -23,6 +23,11 @@ impl<'a> YsonIterator<'a> {
         self.pos
     }
 
+    /// Moves the cursor to `pos`, which must be a token boundary of the input.
+    pub(crate) fn set_pos(&mut self, pos: usize) {
+        self.pos = pos;
+    }
+
     pub(crate) fn peek_byte(&mut self) -> Result<u8, YsonError> {
         // Most cursors sit on a token already; skip nothing then.
         if let Some(&byte) = self.input.get(self.pos)

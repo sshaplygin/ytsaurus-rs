@@ -824,6 +824,71 @@ fn option_at_every_level_counts_no_depth() {
     });
 }
 
+/// A value whose `@next` attribute is another, optional `Chain`: each level
+/// is an `Option` inside the attribute block the level above it scanned.
+#[derive(Deserialize, Debug, PartialEq)]
+struct Chain {
+    #[serde(rename = "@next")]
+    next: Option<Box<Chain>>,
+    #[serde(rename = "$value")]
+    value: i64,
+}
+
+fn chain(values: &[i64]) -> Option<Box<Chain>> {
+    values.split_first().map(|(&value, rest)| {
+        Box::new(Chain {
+            next: chain(rest),
+            value,
+        })
+    })
+}
+
+#[test]
+fn options_nested_through_attribute_blocks() {
+    for format in FORMATS {
+        assert_eq!(
+            read::<Chain>("<next=<next=<next=<x=1>#;y=[<z=2>3]>3>2>1", format),
+            Ok(*chain(&[1, 2, 3]).unwrap()),
+            "{format:?}"
+        );
+        assert_eq!(
+            read::<Option<Chain>>("<next=<next=<pad=<q=1>2>3>2>1", format),
+            Ok(chain(&[1, 2, 3]).map(|c| *c)),
+            "{format:?}"
+        );
+        assert_eq!(
+            read::<Option<Chain>>("<next=<next=<x=1>#>2>1", format),
+            Ok(chain(&[1, 2]).map(|c| *c)),
+            "{format:?}"
+        );
+        assert_none::<Chain>("<next=<next=1>2>#");
+    }
+    // Each level is checked as it is read: a malformed block deep inside is
+    // the error of every level, not `None`.
+    assert_option_is_some_of_plain::<Chain>("<next=<next=<a=1 b=2>3>2>1");
+    assert_option_is_some_of_plain::<Chain>("<next=<next=<a=[>3>2>1");
+}
+
+#[test]
+fn options_nested_through_attribute_blocks_accept_the_depth_yson_value_accepts() {
+    on_a_large_stack(|| {
+        for (levels, accepted) in [(254, true), (255, true), (256, false)] {
+            for inner in ["1", "#"] {
+                let text = nested("<next=", inner, ">1", levels);
+                for format in FORMATS {
+                    let plain = read::<YsonValue>(&text, format);
+                    let typed = read::<Chain>(&text, format);
+                    let wrapped = read::<Option<Chain>>(&text, format);
+                    let what = format!("{levels} levels around {inner} ({format:?})");
+                    assert_eq!(plain.is_ok(), accepted, "YsonValue, {what}");
+                    assert_eq!(typed.is_ok(), accepted, "Chain, {what}: {typed:?}");
+                    assert_eq!(wrapped, typed.map(Some), "Option<Chain>, {what}");
+                }
+            }
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Newtype structs read their inner value
 // ---------------------------------------------------------------------------
