@@ -10,7 +10,10 @@
 //!   `0x06` uint64 (unsigned varint), and the literal ASCII bytes
 //!   `# < > [ ] { } = ;` for entity, attributes, list, map and separators.
 
-use ytsaurus_yson::{StreamDeserializer, YsonFormat, YsonNode, YsonValue, from_slice, to_vec};
+use ytsaurus_yson::{
+    Scan, StreamDeserializer, YsonFormat, YsonNode, YsonValue, from_slice, parse_value, scan_value,
+    to_vec,
+};
 
 // --- binary encoding helpers, written out by hand so the tests do not depend
 // --- on the serializer they are meant to check.
@@ -511,6 +514,19 @@ fn text_comments_are_still_skipped() {
     }
 }
 
+/// Runs `check` on a 16 MiB stack. `from_slice` recurses once per level, and
+/// an unoptimised build takes up to 5 MiB of stack for 256 levels (measured
+/// on macOS aarch64), more than a 2 MiB test thread has; a release build
+/// takes under 512 KiB.
+fn on_a_large_stack(check: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(check)
+        .expect("spawns")
+        .join()
+        .expect("the check passes");
+}
+
 /// Deeply nested input must hit the recursion limit instead of blowing the stack.
 #[test]
 fn deeply_nested_input_is_rejected() {
@@ -518,6 +534,66 @@ fn deeply_nested_input_is_rejected() {
     let mut bytes = vec![b'['; depth];
     bytes.extend(std::iter::repeat_n(b']', depth));
 
-    let result: Result<YsonValue, _> = from_slice(&bytes, YsonFormat::Binary);
-    assert!(result.is_err(), "deep nesting should be rejected");
+    on_a_large_stack(move || {
+        let result: Result<YsonValue, _> = from_slice(&bytes, YsonFormat::Binary);
+        assert!(result.is_err(), "deep nesting should be rejected");
+    });
+}
+
+/// `scan_value`, `from_slice` and `parse_value` share upstream's limit of 256
+/// nodes, the innermost counted and an attribute value one level below its
+/// node (`yt/yt/core/yson/parser_detail.h:171-177`, ytsaurus/ytsaurus@b335ac7).
+#[test]
+fn every_reader_limits_nesting_at_the_same_depth() {
+    let nested = |open: &str, inner: &str, close: &str, depth: usize| {
+        format!("{}{inner}{}", open.repeat(depth), close.repeat(depth)).into_bytes()
+    };
+    let cases = [
+        (nested("[", "", "]", 256), true),
+        (nested("[", "", "]", 257), false),
+        (nested("[", "1", "]", 255), true),
+        (nested("[", "1", "]", 256), false),
+        (nested("{a=", "1", "}", 255), true),
+        (nested("{a=", "1", "}", 256), false),
+        // The list carrying the attribute is one node; its items are below it.
+        (nested("<x=1>[", "1", "]", 255), true),
+        (nested("<x=1>[", "1", "]", 256), false),
+        // An attribute value is one level below the node that carries it.
+        (nested("<x=", "1", ">#", 255), true),
+        (nested("<x=", "1", ">#", 256), false),
+        (nested("[", "<x=1>1", "]", 254), true),
+        (nested("[", "<x=1>1", "]", 255), false),
+        (nested("[", "<x=[]>1", "]", 254), true),
+        (nested("[", "<x=[]>1", "]", 255), false),
+    ];
+    for (input, accepted) in cases {
+        let text = String::from_utf8_lossy(&input).into_owned();
+        let scanned = scan_value(&input, YsonFormat::Text);
+        assert_eq!(
+            matches!(scanned, Ok(Scan::Complete { len }) if len == input.len()),
+            accepted,
+            "scan_value {text}: {scanned:?}"
+        );
+        let serde_input = input.clone();
+        on_a_large_stack(move || {
+            let decoded: Result<YsonValue, _> = from_slice(&serde_input, YsonFormat::Text);
+            assert_eq!(decoded.is_ok(), accepted, "from_slice {text}: {decoded:?}");
+        });
+        let text = String::from_utf8_lossy(&input);
+        let parsed = parse_value(&input, YsonFormat::Text);
+        assert_eq!(parsed.is_ok(), accepted, "parse_value {text}: {parsed:?}");
+    }
+}
+
+/// Far past the limit, every reader returns an error rather than overflowing
+/// the stack.
+#[test]
+fn very_deep_input_is_an_error_in_every_reader() {
+    let deep = vec![b'['; 200_000];
+    for format in [YsonFormat::Binary, YsonFormat::Text] {
+        assert!(scan_value(&deep, format).is_err());
+        assert!(parse_value(&deep, format).is_err());
+        let serde_input = deep.clone();
+        on_a_large_stack(move || assert!(from_slice::<YsonValue>(&serde_input, format).is_err()));
+    }
 }

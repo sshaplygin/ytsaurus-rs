@@ -60,16 +60,22 @@ mod coverage_tests {
 
     #[test]
     fn test_recursion_limit() {
-        let mut deeply_nested = String::new();
-        for _ in 0..150 {
-            deeply_nested.push('[');
-        }
-        for _ in 0..150 {
-            deeply_nested.push(']');
-        }
+        let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
 
-        let res: Result<YsonValue, _> = from_slice(deeply_nested.as_bytes(), YsonFormat::Text);
-        assert!(matches!(res, Err(YsonError::Custom(_))));
+        // An unoptimised build needs about 2 MiB of stack for 256 levels.
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let res: Result<YsonValue, _> =
+                    from_slice(nested(256).as_bytes(), YsonFormat::Text);
+                assert!(res.is_ok());
+                let res: Result<YsonValue, _> =
+                    from_slice(nested(257).as_bytes(), YsonFormat::Text);
+                assert!(matches!(res, Err(YsonError::Custom(_))));
+            })
+            .expect("spawns")
+            .join()
+            .expect("the check passes");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::access::{AttributesWrapperAccess, CommaSeparated, EmptyMapAccess, EnumAccess};
 use crate::lexer::YsonIterator;
 use crate::node::{Token, YsonNode, YsonValue};
+use crate::{MAX_DEPTH, scan::scan_fragment};
 use crate::{access::FlatStructAccess, error::YsonError};
 use serde::Deserialize;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -17,6 +18,8 @@ pub struct Deserializer<'de> {
     /// the visit returns — so it always describes the container that has just
     /// closed, never an earlier one.
     pub(crate) container_ended: bool,
+    /// How many nodes enclose the value read next: containers, attributed
+    /// values and map-wrapped enums.
     depth: usize,
     max_depth: usize,
 }
@@ -49,7 +52,7 @@ impl<'de> Deserializer<'de> {
             is_reading_attributes: false,
             container_ended: false,
             depth: 0,
-            max_depth: 128,
+            max_depth: MAX_DEPTH,
         }
     }
 
@@ -124,22 +127,22 @@ impl<'de> Deserializer<'de> {
         self.depth -= 1;
     }
 
+    /// Refuses a child of the innermost open node when that child would be
+    /// one level past the limit; every node counts, scalars included.
+    pub(crate) fn check_child_depth(&self) -> Result<(), YsonError> {
+        if self.depth >= self.max_depth {
+            return Err(YsonError::Custom("Recursion limit exceeded".into()));
+        }
+        Ok(())
+    }
+
+    /// Skips the attribute block of the value read next, if it has one. The
+    /// block is checked as `scan_value` checks it, its values one level below
+    /// the value.
     fn skip_attributes(&mut self) -> Result<(), YsonError> {
         if self.lexer.peek_byte()? == b'<' {
-            self.enter_recursion()?;
             self.lexer.next_token()?;
-            let mut attr_depth = 1;
-            while attr_depth > 0 {
-                match self.lexer.next_token()? {
-                    Token::BeginAttributes => attr_depth += 1,
-                    Token::EndAttributes => attr_depth -= 1,
-                    _ => {}
-                }
-                if attr_depth > self.max_depth {
-                    return Err(YsonError::Custom("Attributes nesting too deep".into()));
-                }
-            }
-            self.leave_recursion();
+            scan_fragment(&mut self.lexer, self.depth + 2, Token::EndAttributes)?;
         }
         Ok(())
     }
@@ -258,7 +261,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         V: Visitor<'de>,
     {
         if name == "$__yson_attributes" {
-            return visitor.visit_seq(AttributesWrapperAccess::new(self)?);
+            return visitor.visit_seq(AttributesWrapperAccess::new(self));
         }
         if fields.iter().any(|f| f.starts_with('@')) {
             return visitor.visit_map(FlatStructAccess::new(self)?);
@@ -286,7 +289,11 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         let peeked = self.lexer.peek_byte()?;
         if peeked == b'{' {
             self.lexer.next_token()?;
-            let val = visitor.visit_enum(EnumAccess::new(self, true))?;
+            // The map is a node; the variant's value is one level below it.
+            self.enter_recursion()?;
+            let val = visitor.visit_enum(EnumAccess::new(self, true));
+            self.leave_recursion();
+            let val = val?;
 
             loop {
                 match self.lexer.peek_byte() {

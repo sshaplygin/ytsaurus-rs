@@ -10,11 +10,10 @@
 //! should not have to know which, so the id is an implementation detail of the
 //! RPC side.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue};
+use ytsaurus_yson::{ParsedValue, YsonFormat, YsonNode, YsonValue};
 
 use crate::{Error, Result};
 
@@ -35,7 +34,9 @@ pub enum Value {
     /// `String`: a column may legitimately hold something that is not UTF-8.
     String(Vec<u8>),
     /// A YSON-encoded value of any shape: exactly one value, in binary or text
-    /// YSON, without top-level attributes and with no map that repeats a key.
+    /// YSON, without top-level attributes, with no map that repeats a key, and
+    /// nested at most 256 levels deep, as upstream allows. Only `<...>` holds
+    /// attributes: a map key `@x` or `$value` is a key like any other.
     /// [`Value::to_yson_value`] refuses anything else with [`Error::Conversion`].
     ///
     /// A read gives `Any` only for a list or a map, as binary YSON; a stored
@@ -134,7 +135,8 @@ impl Value {
     /// # Errors
     ///
     /// [`Error::Conversion`] if `bytes` is not exactly one YSON value in
-    /// either encoding; the message names both parse errors.
+    /// either encoding, or nests deeper than 256 levels; the message names
+    /// both parse errors.
     ///
     /// ```
     /// use ytsaurus_api::Value;
@@ -148,7 +150,9 @@ impl Value {
     /// # Ok::<(), ytsaurus_api::Error>(())
     /// ```
     pub fn from_yson(bytes: &[u8]) -> Result<Self> {
-        Ok(Self::from_yson_value(&parse_one(bytes, "the bytes are")?.0))
+        Ok(Self::from_yson_value(
+            &parse_one(bytes, "the bytes are")?.value,
+        ))
     }
 
     /// The value as a YSON node: the mapping both transports write with. A
@@ -160,7 +164,7 @@ impl Value {
     /// # Errors
     ///
     /// [`Error::Conversion`] if a [`Value::Any`] is not exactly one YSON value
-    /// in either encoding; has top-level attributes, empty ones included
+    /// in either encoding, nesting at most 256 levels; has top-level attributes, empty ones included
     /// (`<a=1>{}`, `<>{}`), which the cluster refuses on both transports with
     /// "Table values cannot have top-level attributes" (observed on a local
     /// cluster); or repeats a key in a map or an attribute map at any depth
@@ -174,29 +178,25 @@ impl Value {
             Self::Boolean(flag) => YsonNode::Boolean(*flag),
             Self::String(bytes) => YsonNode::String(bytes.clone()),
             Self::Any(bytes) => {
-                let (value, format) = parse_one(bytes, "Value::Any is")?;
-                // The parser drops an empty `<>`, so look at the bytes too: `<`
-                // is not a binary marker, and only attributes start with it.
-                // Whitespace is the parser's: `\t`, `\n`, `\v`, `\f`, `\r`, space.
-                let first = bytes
-                    .iter()
-                    .find(|byte| !matches!(byte, b'\t'..=b'\r' | b' '));
-                if value.attributes.is_some() || first == Some(&b'<') {
+                let parsed = parse_one(bytes, "Value::Any is")?;
+                if parsed.top_level_attributes {
                     return Err(Error::Conversion(
                         "Value::Any has top-level attributes, which a table value cannot have"
                             .to_owned(),
                     ));
                 }
                 // A decoded map keeps one value per key, so a repeated key
-                // would be sent as different data than the caller wrote.
-                if let Ok(RepeatedKey(Some(key))) = ytsaurus_yson::from_slice(bytes, format) {
+                // would be sent as different data than the caller wrote. An
+                // attribute name is shown with an `@` in front.
+                if let Some(repeated) = parsed.repeated_key {
+                    let prefix = if repeated.in_attributes { "@" } else { "" };
+                    let key = format!("{prefix}{}", String::from_utf8_lossy(&repeated.key));
                     return Err(Error::Conversion(format!(
-                        "Value::Any repeats the key {:?} in one map, and only one of its \
-                         values would be sent",
-                        String::from_utf8_lossy(&key)
+                        "Value::Any repeats the key {key:?} in one map, and only one of its \
+                         values would be sent"
                     )));
                 }
-                return Ok(value);
+                return Ok(parsed.value);
             }
         };
         Ok(YsonValue {
@@ -226,18 +226,16 @@ impl Value {
     }
 }
 
-/// Parses exactly one YSON value, binary first and then text, and says which
-/// encoding read it.
-fn parse_one(bytes: &[u8], subject: &str) -> Result<(YsonValue, YsonFormat)> {
-    match ytsaurus_yson::from_slice(bytes, YsonFormat::Binary) {
-        Ok(value) => Ok((value, YsonFormat::Binary)),
-        Err(binary) => match ytsaurus_yson::from_slice(bytes, YsonFormat::Text) {
-            Ok(value) => Ok((value, YsonFormat::Text)),
-            Err(text) => Err(Error::Conversion(format!(
+/// Parses exactly one YSON value, binary first and then text, with
+/// attributes apart from map keys.
+fn parse_one(bytes: &[u8], subject: &str) -> Result<ParsedValue> {
+    ytsaurus_yson::parse_value(bytes, YsonFormat::Binary).or_else(|binary| {
+        ytsaurus_yson::parse_value(bytes, YsonFormat::Text).map_err(|text| {
+            Error::Conversion(format!(
                 "{subject} not one YSON value (binary: {binary}; text: {text})"
-            ))),
-        },
-    }
+            ))
+        })
+    })
 }
 
 fn encode_binary(
@@ -246,111 +244,6 @@ fn encode_binary(
     let mut serializer = ytsaurus_yson::ser::Serializer::with_buffer(Vec::new(), true);
     value.serialize(&mut serializer)?;
     Ok(serializer.into_output())
-}
-
-/// The first key a YSON value repeats within one map or one attribute map, at
-/// any depth. The deserializer hands an attribute name to a map visitor with
-/// an `@` in front, so a repeated attribute is reported as `@name`.
-struct RepeatedKey(Option<Vec<u8>>);
-
-impl<'de> Deserialize<'de> for RepeatedKey {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        deserializer.deserialize_any(RepeatedKeyVisitor)
-    }
-}
-
-struct RepeatedKeyVisitor;
-
-impl<'de> Visitor<'de> for RepeatedKeyVisitor {
-    type Value = RepeatedKey;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("any YSON value")
-    }
-
-    fn visit_bool<E>(self, _: bool) -> std::result::Result<RepeatedKey, E> {
-        Ok(RepeatedKey(None))
-    }
-
-    fn visit_i64<E>(self, _: i64) -> std::result::Result<RepeatedKey, E> {
-        Ok(RepeatedKey(None))
-    }
-
-    fn visit_u64<E>(self, _: u64) -> std::result::Result<RepeatedKey, E> {
-        Ok(RepeatedKey(None))
-    }
-
-    fn visit_f64<E>(self, _: f64) -> std::result::Result<RepeatedKey, E> {
-        Ok(RepeatedKey(None))
-    }
-
-    fn visit_str<E>(self, _: &str) -> std::result::Result<RepeatedKey, E> {
-        Ok(RepeatedKey(None))
-    }
-
-    fn visit_bytes<E>(self, _: &[u8]) -> std::result::Result<RepeatedKey, E> {
-        Ok(RepeatedKey(None))
-    }
-
-    fn visit_unit<E>(self) -> std::result::Result<RepeatedKey, E> {
-        Ok(RepeatedKey(None))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(
-        self,
-        mut seq: A,
-    ) -> std::result::Result<RepeatedKey, A::Error> {
-        let mut repeated = None;
-        while let Some(RepeatedKey(found)) = seq.next_element()? {
-            repeated = repeated.or(found);
-        }
-        Ok(RepeatedKey(repeated))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(
-        self,
-        mut map: A,
-    ) -> std::result::Result<RepeatedKey, A::Error> {
-        let mut seen = HashSet::new();
-        let mut repeated = None;
-        while let Some(Key(key)) = map.next_key()? {
-            let RepeatedKey(found) = map.next_value()?;
-            repeated = repeated.or(found);
-            if repeated.is_none() && seen.contains(&key) {
-                repeated = Some(key);
-            } else {
-                seen.insert(key);
-            }
-        }
-        Ok(RepeatedKey(repeated))
-    }
-}
-
-/// A map key or attribute name, as bytes.
-struct Key(Vec<u8>);
-
-impl<'de> Deserialize<'de> for Key {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct KeyVisitor;
-
-        impl Visitor<'_> for KeyVisitor {
-            type Value = Key;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a map key")
-            }
-
-            fn visit_str<E>(self, key: &str) -> std::result::Result<Key, E> {
-                Ok(Key(key.as_bytes().to_vec()))
-            }
-
-            fn visit_bytes<E>(self, key: &[u8]) -> std::result::Result<Key, E> {
-                Ok(Key(key.to_vec()))
-            }
-        }
-
-        deserializer.deserialize_any(KeyVisitor)
-    }
 }
 
 impl From<i64> for Value {

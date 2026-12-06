@@ -76,7 +76,7 @@ fn fragment_to_rows(command: &str, body: &[u8]) -> Result<Vec<MaybeRow>> {
     loop {
         // Skip the separators and whitespace between values.
         while let Some((first, tail)) = rest.split_first() {
-            if first.is_ascii_whitespace() || *first == b';' {
+            if ytsaurus_yson::is_space(*first) || *first == b';' {
                 rest = tail;
             } else {
                 break;
@@ -101,14 +101,14 @@ fn fragment_to_rows(command: &str, body: &[u8]) -> Result<Vec<MaybeRow>> {
             }
         };
 
-        let value: YsonValue =
-            ytsaurus_yson::from_slice(&rest[..length], ytsaurus_yson::YsonFormat::Binary).map_err(
-                |error| ClientError::Decode {
-                    command: command.to_owned(),
-                    reason: format!("malformed row: {error}"),
-                },
-            )?;
-        rows.push(yson_to_row(&value));
+        // Not `from_slice`: through serde, a map key `@x` or `$value` in an
+        // `any` value would be read as an attribute.
+        let parsed = ytsaurus_yson::parse_value(&rest[..length], ytsaurus_yson::YsonFormat::Binary)
+            .map_err(|error| ClientError::Decode {
+                command: command.to_owned(),
+                reason: format!("malformed row: {error}"),
+            })?;
+        rows.push(yson_to_row(&parsed.value));
         rest = &rest[length..];
     }
 

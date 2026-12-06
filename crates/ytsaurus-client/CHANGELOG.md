@@ -38,6 +38,9 @@
   clients store it; it failed with "Invalid binary marker". Values map through
   `Value::from_yson_value` and `to_yson_value`, which also refuse a
   `Value::Any` with top-level attributes or a repeated map key before sending.
+- Lookups and selects read an `any` map key that starts with `@`, or is
+  `$value`, as a key: `{"@type"=x}` was read as `#` with an attribute. `\v`
+  between rows is whitespace, as it is to the YSON lexer.
 - `select_rows_dynamic` names `select_rows` in a `Decode` error, not
   `lookup_rows`.
 

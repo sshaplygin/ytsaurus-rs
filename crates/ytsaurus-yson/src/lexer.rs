@@ -197,6 +197,12 @@ impl<'a> YsonIterator<'a> {
 
             _ if byte.is_ascii_alphabetic() || byte == b'_' => self.parse_text_unquoted_string(),
 
+            // A `/` that ends the input may open a comment once more bytes
+            // arrive: truncated, not malformed. Binary mode reads no comments.
+            b'/' if !self.is_binary && self.pos + 1 == self.input.len() => {
+                Err(YsonError::UnexpectedEof(self.input.len()))
+            }
+
             _ => Err(YsonError::InvalidMarker(byte, self.pos)),
         }
     }
@@ -495,8 +501,19 @@ impl<'a> YsonIterator<'a> {
     }
 }
 
-/// Upstream's whitespace: `\t`, `\n`, `\v`, `\f`, `\r` and space.
-fn is_space(byte: u8) -> bool {
+/// Whether `byte` is YSON whitespace: `\t`, `\n`, `\v`, `\f`, `\r` or space,
+/// upstream's set (`IsSpace` in `yt/yt/core/misc/parser_helpers.cpp`).
+///
+/// Both formats skip these bytes between tokens. Code that finds record
+/// boundaries by hand should skip the same set.
+///
+/// ```
+/// assert!(ytsaurus_yson::is_space(0x0B));
+/// assert!(!ytsaurus_yson::is_space(b';'));
+/// ```
+#[inline]
+#[must_use]
+pub fn is_space(byte: u8) -> bool {
     matches!(byte, b'\t'..=b'\r' | b' ')
 }
 

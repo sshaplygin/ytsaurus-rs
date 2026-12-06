@@ -123,14 +123,19 @@ would matter outside it.
 4. Text-mode doubles lose precision. Serialising to text goes through a
    shortest-representation formatter, which YTsaurus documents as lossy in
    general. Use binary for numbers you care about, as jobs do.
-5. Recursion is capped at depth 128, not configurable. Deeper documents fail
-   with `Recursion limit exceeded` rather than overflowing the stack. Table
-   rows never come close.
+5. Nesting is capped at 256 nodes, the innermost counted, as upstream caps
+   it; not configurable. Deeper documents fail with `Recursion limit
+   exceeded`. `from_slice` recurses once per level: at the cap a release
+   build takes under 512 KiB of stack, an unoptimised one up to 5 MiB, more
+   than a spawned thread's default 2 MiB (measured on macOS aarch64).
+   `parse_value` keeps its levels on the heap.
 6. **`YsonValue`'s `Index` impl panics** on a missing key or a non-map value.
    Prefer `attr()` / `as_str()` / `as_i64()`, which return `Option`.
-7. Attribute keys collide with `@`-prefixed field names. Attributes surface as
-   fields named `@name`, so a map that contains the key `@name` is
-   indistinguishable from an attribute called `name`. YTsaurus does not produce
-   such column names.
+7. **Through serde, a map key that starts with `@`, or the key `$value`, is
+   read as an attribute or as the body.** Attributes surface as fields named
+   `@name`, so `from_slice::<YsonValue>` reads `{"@type"=x}` as `#` with the
+   attribute `type`. [`parse_value`](src/tree.rs) reads attributes only from
+   `<...>` and gives a faithful `YsonValue`; it also reports a repeated key and
+   top-level attributes.
 8. No `i128`/`u128` support. YSON has no such type; values outside
    `int64`/`uint64` are rejected at serialisation time.

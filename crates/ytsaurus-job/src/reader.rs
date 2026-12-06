@@ -457,12 +457,13 @@ impl<R: Read> JobReader<R> {
         }
     }
 
-    /// Skips record separators and whitespace between records.
+    /// Skips record separators and whitespace between records, the lexer's
+    /// whitespace (`\v` included).
     fn skip_separators(&mut self) {
         while self.pos < self.filled {
             match self.buf[self.pos] {
                 b';' => self.pos += 1,
-                b if b.is_ascii_whitespace() => self.pos += 1,
+                b if ytsaurus_yson::is_space(b) => self.pos += 1,
                 _ => break,
             }
         }
@@ -525,7 +526,10 @@ enum Classified {
 fn first_significant_byte(record: &[u8], format: YsonFormat) -> Option<u8> {
     match format {
         YsonFormat::Binary => record.first().copied(),
-        YsonFormat::Text => record.iter().find(|b| !b.is_ascii_whitespace()).copied(),
+        YsonFormat::Text => record
+            .iter()
+            .find(|&&b| !ytsaurus_yson::is_space(b))
+            .copied(),
     }
 }
 

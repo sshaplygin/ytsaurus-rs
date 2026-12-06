@@ -3584,7 +3584,10 @@ fn check_complete_yson_fragment(
 
     let total = data.len();
     loop {
-        while data.first() == Some(&b';') || data.first().is_some_and(u8::is_ascii_whitespace) {
+        while data
+            .first()
+            .is_some_and(|&byte| byte == b';' || ytsaurus_yson::is_space(byte))
+        {
             data = &data[1..];
         }
         if data.is_empty() {
