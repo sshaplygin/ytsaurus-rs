@@ -115,6 +115,7 @@ would matter outside it.
    and re-encoding sorts the keys: values round-trip exactly, bytes do not.
    YTsaurus attaches no meaning to column order, so this is safe for rows, but
    for byte-exact pass-through use the raw-bytes path in `ytsaurus-job`.
+   [`parse_entries`](src/tree.rs) keeps the order of a top-level map's keys.
 3. **Decoding into `String` fails on non-UTF-8 columns.** A YSON string that
    is valid UTF-8 is offered to serde as a `str`; only invalid UTF-8 is offered
    as bytes. For byte columns declare the field as

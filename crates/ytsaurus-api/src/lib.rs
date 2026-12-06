@@ -273,9 +273,9 @@ pub trait TableClient: Send + Sync {
     /// has **one entry per key, in the order asked**, and a key with no row
     /// comes back as `None`.
     ///
-    /// Read columns by name with [`Row::get`]: their order differs by
-    /// transport. RPC keeps the proxy's order; HTTP returns them sorted by
-    /// name. A `struct` column's bytes differ too; see the
+    /// Columns come in the order the server sends them, on both transports;
+    /// without [`LookupOptions::columns`] that is the schema's. A `struct`
+    /// column's bytes differ by transport; see the
     /// [divergences](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/rpc-compatibility.md#deliberate-divergences).
     fn lookup_rows(
         &self,
@@ -286,7 +286,8 @@ pub trait TableClient: Send + Sync {
 
     /// Runs a query and returns its rows.
     ///
-    /// Column order and `struct` bytes differ by transport, as for
+    /// Columns come in the order of the select list, or the schema's for
+    /// `*`, on both transports. `struct` bytes differ by transport, as for
     /// [`lookup_rows`](Self::lookup_rows).
     fn select_rows(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>>;
 

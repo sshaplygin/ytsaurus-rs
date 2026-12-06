@@ -9,6 +9,10 @@
   `OperationEvent`, `JobInfo`, `JobFailure`, `Lock` and `CachedFile` are
   `#[non_exhaustive]`.** Fields stay readable; a `match` on `ColumnType` needs a
   `_` arm, and destructuring one of the structs needs `..`.
+- Rows from `lookup_rows_dynamic` and `select_rows_dynamic`, and so from
+  `TableClient` over HTTP, keep the server's column order (the schema's or the
+  select list's), as over RPC; they were sorted by name. A repeated column
+  keeps its first position and its last value.
 - `select_rows_dynamic` sends `SelectOptions::fail_on_incomplete_result` as the
   `fail_on_incomplete_result` parameter when it is set.
 - `insert_rows_dynamic` and `delete_rows_dynamic` go to a heavy proxy, as the

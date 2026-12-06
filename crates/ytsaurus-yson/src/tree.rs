@@ -58,11 +58,75 @@ pub struct RepeatedKey {
 /// # Ok::<(), ytsaurus_yson::YsonError>(())
 /// ```
 pub fn parse_value(input: &[u8], format: YsonFormat) -> Result<ParsedValue, YsonError> {
+    let (top_level_attributes, read, repeated_key) = parse(input, format, false)?;
+    Ok(ParsedValue {
+        value: read.into_value(),
+        top_level_attributes,
+        repeated_key,
+    })
+}
+
+/// One YSON value read by [`parse_entries`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Entries {
+    /// The value is a map: its entries in input order. A repeated key is kept
+    /// once, where it first appears, with its last value. Maps inside the
+    /// values are [`YsonNode::Map`], sorted.
+    Map {
+        /// The map's own attributes; an empty block (`<>`) is `None`.
+        attributes: Option<BTreeMap<Vec<u8>, YsonValue>>,
+        /// The entries, in input order.
+        entries: Vec<(Vec<u8>, YsonValue)>,
+    },
+    /// The value is not a map, read as [`parse_value`] reads it.
+    Other(YsonValue),
+}
+
+/// Reads exactly one YSON value as [`parse_value`] does, except that a map
+/// at the top level keeps its entries in input order.
+///
+/// # Errors
+///
+/// As [`parse_value`].
+///
+/// ```
+/// use ytsaurus_yson::{Entries, YsonFormat, parse_entries};
+///
+/// let Entries::Map { entries, .. } = parse_entries(b"{z=1;a=2;z=3}", YsonFormat::Text)? else {
+///     panic!()
+/// };
+/// let keys: Vec<&[u8]> = entries.iter().map(|(key, _)| key.as_slice()).collect();
+/// assert_eq!(keys, [&b"z"[..], b"a"]);
+/// assert_eq!(entries[0].1.as_i64(), Some(3));
+/// # Ok::<(), ytsaurus_yson::YsonError>(())
+/// ```
+pub fn parse_entries(input: &[u8], format: YsonFormat) -> Result<Entries, YsonError> {
+    Ok(match parse(input, format, true)?.1 {
+        Read::Value(value) => Entries::Other(value),
+        Read::Entries {
+            attributes,
+            entries,
+        } => Entries::Map {
+            attributes,
+            entries,
+        },
+    })
+}
+
+/// Reads one value and checks nothing follows it; `ordered` reads a top-level
+/// map as [`Read::Entries`].
+fn parse(
+    input: &[u8],
+    format: YsonFormat,
+    ordered: bool,
+) -> Result<(bool, Read, Option<RepeatedKey>), YsonError> {
     let mut parser = Parser {
         lexer: YsonIterator::new(input, matches!(format, YsonFormat::Binary)),
         repeated_key: None,
+        ordered,
     };
-    let (top_level_attributes, value) = parser.value()?;
+    let (top_level_attributes, read) = parser.value()?;
     match parser.lexer.peek_byte() {
         Err(YsonError::Eof) => {}
         Ok(byte) => {
@@ -73,14 +137,64 @@ pub fn parse_value(input: &[u8], format: YsonFormat) -> Result<ParsedValue, Yson
         }
         Err(other) => return Err(other),
     }
-    Ok(ParsedValue {
-        value,
-        top_level_attributes,
-        repeated_key: parser.repeated_key,
-    })
+    Ok((top_level_attributes, read, parser.repeated_key))
 }
 
 type Map = BTreeMap<Vec<u8>, YsonValue>;
+
+/// What [`Parser::value`] read.
+enum Read {
+    Value(YsonValue),
+    /// A top-level map read in order.
+    Entries {
+        attributes: Option<Map>,
+        entries: Vec<(Vec<u8>, YsonValue)>,
+    },
+}
+
+impl Read {
+    fn into_value(self) -> YsonValue {
+        match self {
+            Read::Value(value) => value,
+            Read::Entries {
+                attributes,
+                entries,
+            } => YsonValue {
+                attributes,
+                node: YsonNode::Map(entries.into_iter().collect()),
+            },
+        }
+    }
+}
+
+/// Keeps each repeated key once, at its first position, with its last value.
+/// The keys are compared once, sorted, so a wide map costs `n log n`.
+fn merge_repeated_keys(entries: &mut Vec<(Vec<u8>, YsonValue)>) {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_unstable_by(|&a, &b| entries[a].0.cmp(&entries[b].0).then(a.cmp(&b)));
+    if order
+        .windows(2)
+        .all(|pair| entries[pair[0]].0 != entries[pair[1]].0)
+    {
+        return;
+    }
+    let mut keep = vec![true; entries.len()];
+    let mut moves = Vec::new();
+    for run in order.chunk_by(|&a, &b| entries[a].0 == entries[b].0) {
+        if let [first, .., last] = *run {
+            moves.push((first, last));
+            for &at in &run[1..] {
+                keep[at] = false;
+            }
+        }
+    }
+    // The keys of a run are equal, so a swap moves only the last value.
+    for (first, last) in moves {
+        entries.swap(first, last);
+    }
+    let mut keep = keep.into_iter();
+    entries.retain(|_| keep.next().unwrap_or(true));
+}
 
 /// A list, a map or an attribute block whose closing bracket is still ahead.
 struct Frame {
@@ -97,6 +211,9 @@ enum Kind {
         key: Vec<u8>,
         in_attributes: bool,
     },
+    /// A top-level map read in order; the last entry's value is read next.
+    /// A repeated key is merged when the map closes.
+    Entries(Vec<(Vec<u8>, YsonValue)>),
 }
 
 impl Kind {
@@ -107,7 +224,7 @@ impl Kind {
                 in_attributes: true,
                 ..
             } => b'>',
-            Kind::Map { .. } => b'}',
+            Kind::Map { .. } | Kind::Entries(_) => b'}',
         }
     }
 }
@@ -127,6 +244,8 @@ enum Step {
 struct Parser<'a> {
     lexer: YsonIterator<'a>,
     repeated_key: Option<RepeatedKey>,
+    /// Whether a top-level map is read as [`Kind::Entries`].
+    ordered: bool,
 }
 
 impl Parser<'_> {
@@ -134,7 +253,7 @@ impl Parser<'_> {
     /// containers are kept in `stack`, not in recursion, so no input can
     /// overflow the call stack; `stack.len()` is the depth of the node read
     /// next, less one.
-    fn value(&mut self) -> Result<(bool, YsonValue), YsonError> {
+    fn value(&mut self) -> Result<(bool, Read), YsonError> {
         let mut stack: Vec<Frame> = Vec::new();
         let mut top_level_attributes = false;
         // The attributes of the node whose body is read next.
@@ -172,13 +291,18 @@ impl Parser<'_> {
                             }
                         }
                         Token::BeginMap => {
-                            stack.push(Frame {
-                                attributes: attributes.take(),
-                                kind: Kind::Map {
+                            let kind = if self.ordered && stack.is_empty() {
+                                Kind::Entries(Vec::new())
+                            } else {
+                                Kind::Map {
                                     map: Map::new(),
                                     key: Vec::new(),
                                     in_attributes: false,
-                                },
+                                }
+                            };
+                            stack.push(Frame {
+                                attributes: attributes.take(),
+                                kind,
                             });
                             self.after_open(b'}')?
                         }
@@ -197,23 +321,30 @@ impl Parser<'_> {
                         Token::KeyValueSeparator => {}
                         other => return Err(self.unexpected("'='", &other)),
                     }
-                    if let Some(Frame {
-                        kind:
-                            Kind::Map {
-                                map,
-                                key: slot,
-                                in_attributes,
-                            },
-                        ..
-                    }) = stack.last_mut()
-                    {
-                        if self.repeated_key.is_none() && map.contains_key(&key) {
-                            self.repeated_key = Some(RepeatedKey {
-                                key: key.clone(),
-                                in_attributes: *in_attributes,
-                            });
+                    match stack.last_mut().map(|frame| &mut frame.kind) {
+                        Some(Kind::Map {
+                            map,
+                            key: slot,
+                            in_attributes,
+                        }) => {
+                            if self.repeated_key.is_none() && map.contains_key(&key) {
+                                self.repeated_key = Some(RepeatedKey {
+                                    key: key.clone(),
+                                    in_attributes: *in_attributes,
+                                });
+                            }
+                            *slot = key;
                         }
-                        *slot = key;
+                        Some(Kind::Entries(entries)) => {
+                            entries.push((
+                                key,
+                                YsonValue {
+                                    attributes: None,
+                                    node: YsonNode::Entity,
+                                },
+                            ));
+                        }
+                        _ => {}
                     }
                     Step::Node
                 }
@@ -236,17 +367,34 @@ impl Parser<'_> {
                             attributes: non_empty(frame.attributes),
                             node: YsonNode::List(items),
                         }),
+                        // Only ever the outermost frame, so nothing is left
+                        // to read into.
+                        Kind::Entries(mut entries) => {
+                            merge_repeated_keys(&mut entries);
+                            return Ok((
+                                top_level_attributes,
+                                Read::Entries {
+                                    attributes: non_empty(frame.attributes),
+                                    entries,
+                                },
+                            ));
+                        }
                     }
                 }
                 Step::Done(value) => {
                     let Some(frame) = stack.last_mut() else {
-                        return Ok((top_level_attributes, value));
+                        return Ok((top_level_attributes, Read::Value(value)));
                     };
                     let end = frame.kind.end();
                     match &mut frame.kind {
                         Kind::List(items) => items.push(value),
                         Kind::Map { map, key, .. } => {
                             map.insert(std::mem::take(key), value);
+                        }
+                        Kind::Entries(entries) => {
+                            if let Some(entry) = entries.last_mut() {
+                                entry.1 = value;
+                            }
                         }
                     }
                     match self.lexer.next_token()? {
@@ -448,5 +596,93 @@ mod tests {
         let deep = vec![b'['; 200_000];
         assert!(parse_value(&deep, YsonFormat::Text).is_err());
         assert!(parse_value(&deep, YsonFormat::Binary).is_err());
+    }
+
+    fn entries(input: &[u8]) -> (Option<Map>, Vec<(Vec<u8>, YsonValue)>) {
+        match parse_entries(input, YsonFormat::Text) {
+            Ok(Entries::Map {
+                attributes,
+                entries,
+            }) => (attributes, entries),
+            other => panic!("{}: {other:?}", String::from_utf8_lossy(input)),
+        }
+    }
+
+    fn keys(entries: &[(Vec<u8>, YsonValue)]) -> Vec<&[u8]> {
+        entries.iter().map(|(key, _)| key.as_slice()).collect()
+    }
+
+    #[test]
+    fn entries_keep_the_input_order_and_inner_maps_sort() {
+        let (attributes, read) = entries(b"<b=1;a=2>{z=1;a={y=1;x=2};\"@k\"=3}");
+        assert_eq!(keys(&read), [&b"z"[..], b"a", b"@k"]);
+        assert_eq!(
+            read[1].1.node,
+            YsonNode::Map(Map::from([
+                (b"x".to_vec(), int(2)),
+                (b"y".to_vec(), int(1))
+            ]))
+        );
+        assert_eq!(attributes.unwrap().len(), 2);
+        assert_eq!(entries(b"<>{}"), (None, Vec::new()));
+    }
+
+    #[test]
+    fn a_repeated_entry_stays_where_it_first_was_with_its_last_value() {
+        let (_, read) = entries(b"{b=1;a=2;b=3;}");
+        assert_eq!(keys(&read), [&b"b"[..], b"a"]);
+        assert_eq!((&read[0].1, &read[1].1), (&int(3), &int(2)));
+        let (_, read) = entries(b"{b=1;a=2;b=3;c=4;b=5;a=6}");
+        assert_eq!(keys(&read), [&b"b"[..], b"a", b"c"]);
+        assert_eq!(
+            read.iter()
+                .map(|(_, value)| value.as_i64())
+                .collect::<Vec<_>>(),
+            [Some(5), Some(6), Some(4)]
+        );
+
+        // Wide enough that a quadratic search would show.
+        let mut wide = b"{".to_vec();
+        for n in (0..100).rev() {
+            wide.extend_from_slice(format!("k{n}={n};").as_bytes());
+        }
+        wide.extend_from_slice(b"k99=-1;k0=-2;k70=-3}");
+        let (_, read) = entries(&wide);
+        assert_eq!(read.len(), 100);
+        assert_eq!(read[0], (b"k99".to_vec(), int(-1)));
+        assert_eq!(read[29], (b"k70".to_vec(), int(-3)));
+        assert_eq!(read[99], (b"k0".to_vec(), int(-2)));
+        assert_eq!(read[50], (b"k49".to_vec(), int(49)));
+    }
+
+    #[test]
+    fn anything_but_a_map_reads_as_parse_value_reads_it() {
+        for input in [&b"<a=1>#"[..], b"[{b=1;a=2}]", b"5"] {
+            assert_eq!(
+                parse_entries(input, YsonFormat::Text).unwrap(),
+                Entries::Other(text(input).value)
+            );
+        }
+    }
+
+    #[test]
+    fn entries_are_read_as_strictly_as_a_value() {
+        let at_limit = [&b"{a="[..], &[b'['; 255], &[b']'; 255], b"}"].concat();
+        assert!(parse_entries(&at_limit, YsonFormat::Text).is_ok());
+        let past = [&b"{a="[..], &[b'['; 256], &[b']'; 256], b"}"].concat();
+        for input in [&past[..], b"{a=1} 2", b"{a=1 b=2}", b"{a}", b"{a=1"] {
+            assert_eq!(
+                parse_entries(input, YsonFormat::Text).is_err(),
+                parse_value(input, YsonFormat::Text).is_err(),
+                "{}",
+                String::from_utf8_lossy(input)
+            );
+            assert!(parse_entries(input, YsonFormat::Text).is_err());
+        }
+        let binary = parse_entries(b"{\x01\x02z=\x02\x02;\x01\x02a=#}", YsonFormat::Binary);
+        let Ok(Entries::Map { entries, .. }) = binary else {
+            panic!("{binary:?}")
+        };
+        assert_eq!(keys(&entries), [&b"z"[..], b"a"]);
     }
 }

@@ -15,7 +15,7 @@
 use ytsaurus_api::{
     Atomicity, DeleteOptions, InsertOptions, LookupOptions, MaybeRow, Row, SelectOptions, Value,
 };
-use ytsaurus_yson::{YsonNode, YsonValue};
+use ytsaurus_yson::{Entries, YsonNode, YsonValue};
 
 use crate::retry::Repeatable;
 use crate::{Client, ClientError, Method, Result, yson_build};
@@ -65,8 +65,8 @@ fn api_message(error: ytsaurus_api::Error) -> String {
 }
 
 /// Decodes a YSON list fragment of maps into rows. A `#` entity is a null row,
-/// which is how `lookup_rows` reports a key it did not find. `command` names
-/// the request in an error.
+/// which is how `lookup_rows` reports a key it did not find. Columns keep the
+/// order the proxy sends them in. `command` names the request in an error.
 ///
 /// The fragment is binary YSON, but a value stored as text in an `any` column
 /// is copied into it as stored, so text tokens appear inside binary rows; the
@@ -105,31 +105,36 @@ fn fragment_to_rows(command: &str, body: &[u8]) -> Result<Vec<MaybeRow>> {
 
         // Not `from_slice`: through serde, a map key `@x` or `$value` in an
         // `any` value would be read as an attribute.
-        let parsed = ytsaurus_yson::parse_value(&rest[..length], ytsaurus_yson::YsonFormat::Binary)
-            .map_err(|error| ClientError::Decode {
-                command: command.to_owned(),
-                reason: format!("malformed row: {error}"),
-            })?;
-        rows.push(yson_to_row(&parsed.value));
+        let parsed =
+            ytsaurus_yson::parse_entries(&rest[..length], ytsaurus_yson::YsonFormat::Binary)
+                .map_err(|error| ClientError::Decode {
+                    command: command.to_owned(),
+                    reason: format!("malformed row: {error}"),
+                })?;
+        rows.push(entries_to_row(parsed));
         rest = &rest[length..];
     }
 
     Ok(rows)
 }
 
-fn yson_to_row(value: &YsonValue) -> MaybeRow {
-    match &value.node {
-        YsonNode::Entity => None,
-        YsonNode::Map(entries) => {
+/// A repeated column is kept once, where it first appears, with its last
+/// value; the row's own attributes are dropped.
+fn entries_to_row(parsed: Entries) -> MaybeRow {
+    match parsed {
+        Entries::Map { entries, .. } => {
             let mut row = Row::new();
             for (name, value) in entries {
-                row.set(
-                    String::from_utf8_lossy(name).into_owned(),
-                    Value::from_yson_value(value),
-                );
+                let name = String::from_utf8(name)
+                    .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+                row.set(name, Value::from_yson_value(&value));
             }
             Some(row)
         }
+        Entries::Other(YsonValue {
+            node: YsonNode::Entity,
+            ..
+        }) => None,
         // Anything else is not a row; reported as an empty row rather than
         // dropped, so a caller counting answers still lines them up with keys.
         _ => Some(Row::new()),
@@ -519,6 +524,82 @@ mod tests {
             Some(&Value::Any(
                 b"{\x01\x0a@type=\x01\x02x;\x01\x02v=\x02\x02}".to_vec()
             ))
+        );
+    }
+
+    fn names(row: &MaybeRow) -> Vec<&str> {
+        row.as_ref().unwrap().names().collect()
+    }
+
+    #[test]
+    fn columns_keep_the_order_the_server_sends() {
+        // As the proxy answered on a table with schema key, z, a: a lookup and
+        // `select *` in schema order, `select z, a, key` in select-list order.
+        let schema_order = b"{\x01\x06key=\x02\x02;\x01\x02z=\x01\x02Z;\x01\x02a=\x01\x02A};";
+        let select_order = b"{\x01\x02z=\x01\x02Z;\x01\x02a=\x01\x02A;\x01\x06key=\x02\x02};";
+        for (command, fragment, expected) in [
+            ("lookup_rows", &schema_order[..], ["key", "z", "a"]),
+            ("select_rows", &schema_order[..], ["key", "z", "a"]),
+            ("select_rows", &select_order[..], ["z", "a", "key"]),
+        ] {
+            let rows = fragment_to_rows(command, fragment).unwrap();
+            assert_eq!(names(&rows[0]), expected, "{command}");
+            assert_eq!(
+                rows[0].as_ref().unwrap().get("z").and_then(Value::as_str),
+                Some("Z")
+            );
+        }
+
+        let text = fragment_to_rows("select_rows", b"{z=1;a=2;key=3};#;{b=1;a=2}").unwrap();
+        assert_eq!(names(&text[0]), ["z", "a", "key"]);
+        assert!(text[1].is_none());
+        assert_eq!(names(&text[2]), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_repeated_column_is_read_once_with_its_last_value() {
+        let rows = fragment_to_rows("lookup_rows", b"{key=1;a=2;key=3};").unwrap();
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(row.len(), 2);
+        assert_eq!(row.get("key"), Some(&Value::Int64(3)));
+        assert_eq!(names(&rows[0]), ["key", "a"]);
+    }
+
+    #[test]
+    fn a_rows_own_attributes_are_dropped_and_a_scalar_is_an_empty_row() {
+        let rows = fragment_to_rows("lookup_rows", b"<x=1>{key=1;a=<y=2>3};<x=1>#;5;").unwrap();
+        assert_eq!(rows.len(), 3);
+        // A column's value goes through `Value::from_yson_value`, which reads
+        // an attributed scalar as the scalar.
+        assert_eq!(rows[0].as_ref().unwrap().get("a"), Some(&Value::Int64(3)));
+        assert!(rows[1].is_none());
+        assert!(rows[2].as_ref().unwrap().is_empty());
+        assert_eq!(names(&rows[0]), ["key", "a"]);
+    }
+
+    #[test]
+    fn a_column_name_that_is_not_utf8_is_replaced_not_refused() {
+        let rows = fragment_to_rows("lookup_rows", b"{\x01\x02\xff=1}").unwrap();
+        assert_eq!(names(&rows[0]), ["\u{fffd}"]);
+    }
+
+    #[test]
+    fn a_row_nested_past_the_limit_is_refused_and_names_the_command() {
+        let mut deep = b"{a=".to_vec();
+        deep.extend(std::iter::repeat_n(b'[', 255));
+        deep.extend(std::iter::repeat_n(b']', 255));
+        deep.push(b'}');
+        assert!(
+            fragment_to_rows("select_rows", &deep).is_ok(),
+            "256 nodes, the row's map counted"
+        );
+
+        deep.insert(3, b'[');
+        deep.insert(deep.len() - 1, b']');
+        let error = fragment_to_rows("select_rows", &deep).unwrap_err();
+        assert!(
+            matches!(&error, ClientError::Decode { command, .. } if command == "select_rows"),
+            "{error:?}"
         );
     }
 
