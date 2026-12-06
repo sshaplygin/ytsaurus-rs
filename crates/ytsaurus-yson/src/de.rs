@@ -44,6 +44,12 @@ impl<'de> de::Deserializer<'de> for ReadValueHandoff {
 }
 
 /// A structure for deserializing YSON data into Rust types.
+///
+/// `Option<T>` is `None` on `#`, with or without attributes (`<a=1>#`), for
+/// every `T`, [`YsonValue`] included: an `Option` means "absent or entity",
+/// and an entity's attributes are read through `YsonValue`, not
+/// `Option<YsonValue>`. On any other value `Option<T>` is `Some` of exactly
+/// what `T` reads from the same bytes, attributes and errors included.
 pub struct Deserializer<'de> {
     pub(crate) lexer: YsonIterator<'de>,
     pub(crate) is_reading_attributes: bool,
@@ -193,6 +199,26 @@ impl<'de> Deserializer<'de> {
         }
         Ok(())
     }
+
+    /// Consumes the value read next and returns `true` if it is `#`, with or
+    /// without an attribute block; otherwise consumes nothing and returns
+    /// `false`, so the value is read whole, its attributes included.
+    ///
+    /// An attribute block that does not scan is left for the value's own
+    /// reader, whose error it then is.
+    fn entity_follows(&mut self) -> Result<bool, YsonError> {
+        let start = self.lexer;
+        if self.lexer.peek_byte()? == b'<' && self.skip_attributes().is_err() {
+            self.lexer = start;
+            return Ok(false);
+        }
+        if self.lexer.peek_byte().ok() == Some(b'#') {
+            self.lexer.next_token()?;
+            return Ok(true);
+        }
+        self.lexer = start;
+        Ok(false)
+    }
 }
 
 macro_rules! delegate_skip_attributes {
@@ -287,14 +313,10 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
             } else {
                 visitor.visit_none()
             }
+        } else if self.entity_follows()? {
+            visitor.visit_none()
         } else {
-            self.skip_attributes()?;
-            if self.lexer.peek_byte()? == b'#' {
-                self.lexer.next_token()?;
-                visitor.visit_none()
-            } else {
-                visitor.visit_some(self)
-            }
+            visitor.visit_some(self)
         }
     }
 

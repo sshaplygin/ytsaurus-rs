@@ -8,6 +8,10 @@ list below is that record: everything that differs from upstream `ba2044c`.
 
 ## Unreleased
 
+- `Option<T>` hands the value's attributes to `T`: `<a=1>5` into `Option<YsonValue>`,
+  `Option<WithAttributes<..>>` or an `Option` of a struct with `@` fields keeps `a=1`,
+  and a second `<...>` is `T`'s error. `#` and `<...>#` stay `None` for every `T`,
+  `YsonValue` included. Tests: `tests/option_and_newtype_tests.rs`.
 - Added `parse_entries` and `Entries` (`src/tree.rs`): one value as `parse_value` reads
   it, except that a top-level map keeps its entries in input order; a repeated key is
   kept once, at its first position, with its last value. `parse_value` is unchanged.

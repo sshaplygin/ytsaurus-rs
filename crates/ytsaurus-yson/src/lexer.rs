@@ -2,6 +2,7 @@ use std::borrow::Cow;
 
 use crate::{error::YsonError, node::Token};
 
+#[derive(Clone, Copy)]
 pub(crate) struct YsonIterator<'a> {
     input: &'a [u8],
     pos: usize,
