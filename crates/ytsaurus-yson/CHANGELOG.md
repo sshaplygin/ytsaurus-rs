@@ -13,9 +13,9 @@ list below is that record: everything that differs from upstream `ba2044c`.
   `Id`; into `W(YsonValue)` it is now the list `[5]`, not `5`.
   Tests: `tests/option_and_newtype_tests.rs`.
 - `Option<T>` hands the value's attributes to `T`: `<a=1>5` into `Option<YsonValue>`,
-  `Option<WithAttributes<..>>` or an `Option` of a struct with `@` fields keeps `a=1`,
-  and a second `<...>` is `T`'s error. `#` and `<...>#` stay `None` for every `T`,
-  `YsonValue` included. Tests: `tests/option_and_newtype_tests.rs`.
+  `Option<WithAttributes<..>>` or an `Option` of a struct with `@` fields keeps `a=1`; an
+  untagged enum or other `T` read with `deserialize_any` on `<a=1>5` or `<>5`, or a second
+  `<...>`, is `T`'s error. `#` and `<...>#` stay `None` for every `T`, `YsonValue` included.
 - `Option<T>` finds `#` past an attribute block by scanning it and rewinding (`YsonIterator`,
   `src/lexer.rs`, is `Copy`); the blocks nested in it are recorded (`src/scan.rs`), so an
   `Option` inside one does not scan it again. Tests: `tests/option_and_newtype_tests.rs`.

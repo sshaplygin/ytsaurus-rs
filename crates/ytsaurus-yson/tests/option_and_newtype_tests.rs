@@ -464,8 +464,8 @@ fn nested_option_keeps_attributes() {
     }
 }
 
-/// Inputs on which `Option<T>` and `T` agree before and after: attributes a
-/// `T` skips, type errors, malformed attribute blocks, truncation.
+/// Inputs on which `Option<T>` and `T` agree: attributes a `T` skips, type
+/// errors, malformed attribute blocks, truncation.
 #[test]
 fn option_gives_what_plain_gives_where_plain_ignores_attributes() {
     for text in [
@@ -510,6 +510,37 @@ fn option_refuses_a_second_attribute_block_as_plain_does() {
             );
         }
     }
+}
+
+/// Read through `deserialize_any`, which presents an attributed value as a
+/// map of `@` fields and `$value`.
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(untagged)]
+enum Untagged {
+    Int(i64),
+    Text(String),
+}
+
+/// A `T` read through `deserialize_any` sees the attributes inside `Option`
+/// too, an empty block included, and fails on them as it does alone.
+#[test]
+fn option_of_an_untagged_enum_sees_the_attributes() {
+    for format in FORMATS {
+        assert_eq!(
+            read::<Option<Untagged>>("5", format),
+            Ok(Some(Untagged::Int(5)))
+        );
+        for text in ["<a=1>5", "<>5"] {
+            assert!(
+                read::<Untagged>(text, format).is_err(),
+                "{text:?} ({format:?})"
+            );
+        }
+    }
+    for text in ["5", "<a=1>5", "<>5", "<a=1>\"x\""] {
+        assert_option_is_some_of_plain::<Untagged>(text);
+    }
+    assert_none::<Untagged>("<a=1>#");
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,7 +1120,7 @@ fn newtype_round_trips() {
 }
 
 // ---------------------------------------------------------------------------
-// Neighbours of the newtype path that must not change
+// Neighbours of the newtype path
 // ---------------------------------------------------------------------------
 
 #[test]
