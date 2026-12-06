@@ -295,7 +295,10 @@ impl Client {
 
     /// One write outside a transaction: a tablet transaction with
     /// `atomicity`, `send` inside it, then the commit. Every failure names
-    /// `operation`, as HTTP's standalone command does.
+    /// `operation`, as HTTP's standalone command does. If `send` fails the
+    /// transaction is aborted, so it does not stay open on the proxy until
+    /// its timeout; the abort's own result is dropped and `send`'s error is
+    /// returned.
     fn write_alone(
         &self,
         operation: &str,
@@ -305,7 +308,10 @@ impl Client {
         let options =
             StartTransactionOptions::default().with_atomicity(atomicity.unwrap_or_default());
         let transaction = self.begin(operation, options)?;
-        send(&transaction)?;
+        if let Err(error) = send(&transaction) {
+            let _ = Box::new(transaction).abort();
+            return Err(error);
+        }
         transaction.finish(operation)
     }
 }

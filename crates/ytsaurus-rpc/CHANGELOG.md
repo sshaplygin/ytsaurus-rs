@@ -36,6 +36,10 @@ in a patch release. The scope is deliberately narrow: transactions,
 - Through `TableClient`, an error names the method called, as over HTTP: a
   failed commit of a write outside a transaction named `commit_transaction`.
   A row that cannot be sent no longer starts a transaction first.
+- Through `TableClient`, a write outside a transaction whose `ModifyRows` fails
+  aborts the tablet transaction it started, which stayed open on the proxy
+  until its timeout. The caller gets the write's error, whatever the abort
+  answers.
 - Through `TableClient`, a rowset that does not encode or decode is
   `Error::Conversion`, and a malformed packet, protobuf or protocol answer
   `Error::Local`; both were a retryable `Error::Transport`.

@@ -73,6 +73,13 @@ async fn stub_proxy(reply: impl Fn(&str) -> (Vec<u8>, Vec<Bytes>) + Send + 'stat
 async fn stub_proxy_or_error(
     reply: impl Fn(&str) -> Result<(Vec<u8>, Vec<Bytes>), proto::misc::TError> + Send + 'static,
 ) -> StubProxy {
+    stub_proxy_answering(move |request| reply(&request.header.method)).await
+}
+
+/// Answers each request from the request itself.
+async fn stub_proxy_answering(
+    reply: impl Fn(&SeenRequest) -> Result<(Vec<u8>, Vec<Bytes>), proto::misc::TError> + Send + 'static,
+) -> StubProxy {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let seen: Arc<Mutex<Vec<SeenRequest>>> = Arc::default();
@@ -119,17 +126,18 @@ async fn stub_proxy_or_error(
                     let Ok(header) = proto::rpc::TRequestHeader::decode(&header_part[4..]) else {
                         continue;
                     };
-                    let method = header.method.clone();
                     let request_id = Guid::from_proto(header.request_id.as_ref().unwrap());
 
-                    recorded.lock().unwrap().push(SeenRequest {
+                    let seen = SeenRequest {
                         header,
                         raw_header: header_part.clone(),
                         body: request.parts.get(1).cloned().flatten().unwrap_or_default(),
                         attachments: request.parts[2..].iter().flatten().cloned().collect(),
-                    });
+                    };
+                    let answer = reply(&seen);
+                    recorded.lock().unwrap().push(seen);
 
-                    let (error, body) = match reply(&method) {
+                    let (error, body) = match answer {
                         Ok(body) => (None, Some(body)),
                         Err(error) => (Some(error), None),
                     };
@@ -597,6 +605,26 @@ mod through_the_interface {
         (runtime, stub)
     }
 
+    /// A stub answering a transaction, empty writes, and each lookup with
+    /// the keys it was asked for.
+    async fn stub_proxy_echoing_lookups() -> StubProxy {
+        stub_proxy_answering(|request| {
+            Ok(match request.header.method.as_str() {
+                "StartTransaction" => (transaction_reply(), Vec::new()),
+                "LookupRows" => {
+                    lookup_reply(&wire::decode_rowset(&request.attachments[0]).unwrap())
+                }
+                _ => (Vec::new(), Vec::new()),
+            })
+        })
+        .await
+    }
+
+    /// The id every stub hands out for a started transaction.
+    fn started_id() -> Guid {
+        Guid::from_parts([7, 0, 0, 0])
+    }
+
     fn methods(stub: &StubProxy) -> Vec<String> {
         stub.requests()
             .into_iter()
@@ -882,5 +910,145 @@ mod through_the_interface {
             );
             assert_eq!(error.code(), Some(1));
         }
+    }
+
+    #[test]
+    fn a_refused_write_outside_a_transaction_aborts_the_one_it_started() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let stub = runtime.block_on(stub_proxy_or_error(|method| match method {
+            "StartTransaction" => Ok((transaction_reply(), Vec::new())),
+            "ModifyRows" => Err(proto::misc::TError {
+                code: 1700,
+                message: Some("Table //tmp/t is not mounted".to_owned()),
+                attributes: None,
+                inner_errors: vec![],
+            }),
+            // The abort fails too: the caller must still get the write's error.
+            "AbortTransaction" => Err(proto::misc::TError {
+                code: 11000,
+                message: Some("No such transaction".to_owned()),
+                attributes: None,
+                inner_errors: vec![],
+            }),
+            _ => Ok((Vec::new(), Vec::new())),
+        }));
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        let insert = client
+            .insert_rows("//tmp/t", &[row()], &InsertOptions::default())
+            .unwrap_err();
+        let delete = client
+            .delete_rows(
+                "//tmp/t",
+                &[Row::new().with("key", 1i64)],
+                &DeleteOptions::default(),
+            )
+            .unwrap_err();
+        for (operation, error) in [("insert_rows", insert), ("delete_rows", delete)] {
+            assert!(
+                matches!(&error, ApiError::Cluster { operation: named, .. } if named == operation),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.code(),
+                Some(1700),
+                "the write's error, not the abort's"
+            );
+        }
+
+        assert_eq!(
+            methods(&stub),
+            [
+                "StartTransaction",
+                "ModifyRows",
+                "AbortTransaction",
+                "StartTransaction",
+                "ModifyRows",
+                "AbortTransaction",
+            ],
+            "each refused write aborts its transaction and commits nothing"
+        );
+        for request in stub.requests() {
+            if request.header.method == "AbortTransaction" {
+                let body = proto::api::TReqAbortTransaction::decode(request.body).unwrap();
+                assert_eq!(
+                    Guid::from_proto(&body.transaction_id),
+                    started_id(),
+                    "the abort names the transaction the write started"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn calls_from_several_threads_on_one_client_each_get_their_own_answer() {
+        const THREADS: i64 = 8;
+        const ROUNDS: i64 = 100;
+        const WRITE_EVERY: i64 = 10;
+
+        // The stub answers a lookup with the key it was asked for, so an
+        // answer delivered to the wrong caller is a wrong row, not a pass.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let stub = runtime.block_on(stub_proxy_echoing_lookups());
+        let client: Arc<dyn TableClient> =
+            Arc::new(blocking::Client::connect(&stub.address).unwrap());
+
+        let threads: Vec<_> = (0..THREADS)
+            .map(|thread| {
+                let client = Arc::clone(&client);
+                std::thread::spawn(move || {
+                    for round in 0..ROUNDS {
+                        let asked = thread * ROUNDS + round;
+                        let rows = client
+                            .lookup_rows(
+                                "//tmp/t",
+                                &[Row::new().with("key", asked)],
+                                &ytsaurus_api::LookupOptions::default(),
+                            )
+                            .unwrap();
+                        assert_eq!(rows, [Some(Row::new().with("key", asked))]);
+
+                        if round % WRITE_EVERY == 0 {
+                            client
+                                .insert_rows("//tmp/t", &[row()], &InsertOptions::default())
+                                .unwrap();
+                            let transaction = client
+                                .start_transaction(&StartTransactionOptions::default())
+                                .unwrap();
+                            assert_eq!(transaction.id(), started_id().to_string());
+                            transaction.ping().unwrap();
+                            transaction.commit().unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+
+        // Every request arrived exactly once: nothing was dropped or resent.
+        let count = |method: &str| {
+            stub.requests()
+                .iter()
+                .filter(|request| request.header.method == method)
+                .count() as i64
+        };
+        let writes = THREADS * ROUNDS / WRITE_EVERY;
+        assert_eq!(count("LookupRows"), THREADS * ROUNDS);
+        assert_eq!(count("ModifyRows"), writes);
+        assert_eq!(count("StartTransaction"), 2 * writes);
+        assert_eq!(count("PingTransaction"), writes);
+        assert_eq!(count("CommitTransaction"), 2 * writes);
+        assert_eq!(count("AbortTransaction"), 0);
+        assert_eq!(stub.requests().len() as i64, THREADS * ROUNDS + 6 * writes);
     }
 }
