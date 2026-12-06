@@ -14,6 +14,7 @@ use crate::{
 
 /// One YSON value read by [`parse_value`], and what the input said beyond it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ParsedValue {
     /// The value. A repeated key keeps its last value; an empty attribute
     /// block (`<>`) is `attributes: None`.
@@ -27,6 +28,7 @@ pub struct ParsedValue {
 
 /// A key that one map or one attribute map repeats.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RepeatedKey {
     /// The key, as bytes.
     pub key: Vec<u8>,

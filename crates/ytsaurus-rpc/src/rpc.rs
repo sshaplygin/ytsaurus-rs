@@ -66,6 +66,7 @@ pub const CODEC_NONE: i32 = 0;
 /// "rpcc" and "rpco" when written little-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
+#[non_exhaustive]
 pub enum MessageType {
     Request = 0x6963_7072,
     RequestCancelation = 0x6363_7072,
@@ -93,6 +94,7 @@ const CREDENTIALS_EXT_FIELD: u32 = 110;
 
 /// Builds the `TRequestHeader` for one call.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RequestHeaderBuilder {
     pub request_id: Guid,
     pub service: String,

@@ -56,6 +56,7 @@ pub const MAX_ROWSET_SIZE: usize = crate::bus::packet::MAX_PART_SIZE as usize;
 /// string-like ones start again at 0x10.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum ValueType {
     Null = 0x02,
     Int64 = 0x03,
@@ -97,6 +98,7 @@ impl ValueType {
 
 /// One value of a row.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
     Null,
     Int64(i64),
@@ -157,6 +159,7 @@ impl Value {
 
 /// A value together with the column it belongs to.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct UnversionedValue {
     /// An index into the rowset descriptor's name table, not a column name.
     pub id: u16,

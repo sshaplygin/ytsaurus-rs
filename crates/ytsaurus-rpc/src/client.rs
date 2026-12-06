@@ -38,6 +38,7 @@ pub use ytsaurus_api::Atomicity;
 /// The numbering has a gap: there is no 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum RowModificationType {
     Write = 0,
     Delete = 1,

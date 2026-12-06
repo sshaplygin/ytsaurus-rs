@@ -78,6 +78,7 @@ pub const NULL_CHECKSUM: u64 = 0;
 /// `EPacketType` — `yt/yt/core/bus/tcp/packet.h`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum PacketType {
     Message = 0,
     Ack = 1,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `Event`, `WorkerReader`, `WorkerEvent`, `WorkerRow` and `WorkerWriter` are
+  `#[non_exhaustive]`: a `match` on any of them outside this crate needs a `_`
+  arm.
 - **`SkiffRow::row_index` and `range_index` are `Option<i64>`, and `JobError`
   is `#[non_exhaustive]`.** An index is `None` when the schema has no such
   column, and `row_index` stays `None` until the stream sends one for the row's

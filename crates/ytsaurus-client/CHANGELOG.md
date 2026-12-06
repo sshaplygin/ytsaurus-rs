@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `OperationType` is `#[non_exhaustive]`: a `match` on it needs a `_` arm.
 - **`insert_rows_dynamic` and `delete_rows_dynamic` take `&InsertOptions` and
   `&DeleteOptions`**, sending `update` and `atomicity` when set.
   `Error::Cluster` from `TableClient` carries every code of the nested error.

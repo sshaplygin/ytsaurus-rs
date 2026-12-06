@@ -5,6 +5,7 @@ use thiserror::Error;
 
 /// Errors that can occur during YSON serialization or deserialization.
 #[derive(Error, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum YsonError {
     /// Reached the end of the input stream gracefully.
     #[error("End of input")]

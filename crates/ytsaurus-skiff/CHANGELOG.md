@@ -12,6 +12,8 @@ all green, and the API may change in a patch release.
 
 ## Unreleased
 
+- `SchemaError` and `CodecError` are `#[non_exhaustive]`: a `match` on either
+  needs a `_` arm.
 - **`WireType` and `Value` are `#[non_exhaustive]`: a `match` on either needs a
   `_` arm.**
 

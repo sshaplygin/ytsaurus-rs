@@ -273,6 +273,7 @@ impl<R: Read> Decoder<R> {
 
 /// A wire or I/O failure while encoding or decoding Skiff.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CodecError {
     /// A schema was invalid before a stream was touched.
     #[error("invalid Skiff schema: {0}")]

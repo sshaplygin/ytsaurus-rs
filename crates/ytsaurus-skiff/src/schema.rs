@@ -501,6 +501,7 @@ impl SchemaRef {
 
 /// A schema or format declaration the codec refuses before reading a stream.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SchemaError {
     /// A `wire_type` value is not part of the Skiff protocol.
     #[error("unknown Skiff wire type {0:?}")]

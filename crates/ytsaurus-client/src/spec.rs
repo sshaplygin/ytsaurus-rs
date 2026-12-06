@@ -44,6 +44,7 @@ fn plural(count: usize, noun: &str) -> String {
 /// The kind of operation to start: all nine the cluster registers. Each has a
 /// spec builder except [`OperationType::JoinReduce`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OperationType {
     /// A map operation.
     Map,

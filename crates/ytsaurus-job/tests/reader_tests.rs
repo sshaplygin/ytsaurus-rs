@@ -30,6 +30,7 @@ fn drain<R: std::io::Read>(reader: &mut JobReader<R>) -> Result<Vec<Seen>, JobEr
                 raw: row.raw().to_vec(),
             },
             Event::KeySwitch => Seen::KeySwitch,
+            other => panic!("an event this test does not know: {other:?}"),
         });
     }
     Ok(seen)

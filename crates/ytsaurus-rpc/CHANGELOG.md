@@ -13,6 +13,10 @@ in a patch release. The scope is deliberately narrow: transactions,
 
 ## Unreleased
 
+- `RowModificationType`, `Value`, `ValueType`, `rpc::MessageType` and
+  `bus::packet::PacketType` are `#[non_exhaustive]`: a `match` on one needs a
+  `_` arm. So are `UnversionedValue`, `RequestHeaderBuilder` and `bus::Bus`:
+  build the first two with `new`; destructuring any of the three needs `..`.
 - **`Transaction` has no lifetime: it owns a clone of the `Client` that started
   it**, so it can move into a spawned task. `Client` is `Clone`; clones share
   the connection.

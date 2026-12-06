@@ -18,6 +18,7 @@ use crate::{
 
 /// A reader selected by the operation's input [`DataFormat`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum WorkerReader<R> {
     /// A YSON job stream.
     Yson(JobReader<R>),
@@ -27,6 +28,7 @@ pub enum WorkerReader<R> {
 
 /// An input event returned by [`WorkerReader::next_event`].
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum WorkerEvent<'input> {
     /// A YSON data row or control event.
     Yson(Event<'input>),
@@ -84,6 +86,7 @@ impl<R: Read> WorkerReader<R> {
 }
 
 /// A row accepted by [`WorkerWriter::write`].
+#[non_exhaustive]
 pub enum WorkerRow<'row> {
     /// One complete, already-encoded YSON value. The writer adds its `;`
     /// record separator, just as [`JobWriter::write_raw`] does.
@@ -96,6 +99,7 @@ pub enum WorkerRow<'row> {
 ///
 /// Existing [`JobWriter`] and [`SkiffJobWriter`] APIs remain available for
 /// callers that want serde-based YSON output or direct format-specific access.
+#[non_exhaustive]
 pub enum WorkerWriter {
     /// A YSON output stream.
     Yson(JobWriter),

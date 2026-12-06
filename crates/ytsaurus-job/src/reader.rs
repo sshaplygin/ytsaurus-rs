@@ -20,6 +20,7 @@ const DEFAULT_MAX_RECORD_BYTES: usize = 256 * 1024 * 1024;
 
 /// One item from the input stream.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Event<'a> {
     /// A data row.
     Row(Row<'a>),
@@ -117,6 +118,7 @@ enum Pending {
 ///             let _bytes = row.raw();
 ///         }
 ///         Event::KeySwitch => {}
+///         other => panic!("an event this job does not handle: {other:?}"),
 ///     }
 /// }
 /// # Ok::<(), ytsaurus_job::JobError>(())
