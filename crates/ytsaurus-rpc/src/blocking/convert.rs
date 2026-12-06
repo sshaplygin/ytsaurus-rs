@@ -86,6 +86,14 @@ fn to_wire_value(column: &str, value: &Value) -> ApiResult<wire::Value> {
                 ),
             )
         })?)),
+        other => {
+            return Err(ApiError::conversion(
+                "row_to_wire",
+                format!(
+                    "refused before sending: column {column:?}: this client cannot send {other:?}"
+                ),
+            ));
+        }
     })
 }
 

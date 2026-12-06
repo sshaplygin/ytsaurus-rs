@@ -23,7 +23,11 @@ use crate::{Error, Result};
 /// unchanged. `Composite` is deliberately absent: HTTP renders it as YSON and
 /// RPC as a distinct wire type, and unifying them would mean claiming a
 /// round-trip this crate cannot guarantee. Use [`Value::Any`] and read the YSON.
+///
+/// `#[non_exhaustive]`, so a later variant is not a breaking change: a `match`
+/// outside this crate needs a `_` arm.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
     Null,
     Int64(i64),

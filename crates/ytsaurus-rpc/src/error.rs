@@ -30,7 +30,12 @@ pub mod codes {
 }
 
 /// An error reported by the server, with its nesting preserved.
+///
+/// Built by [`YtError::from_proto`]. `#[non_exhaustive]`: the fields can be
+/// read, but a struct literal or an exhaustive pattern outside this crate
+/// does not compile, so a later field is not a breaking change.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct YtError {
     pub code: i32,
     pub message: String,

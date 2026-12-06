@@ -18,6 +18,9 @@ in a patch release. The scope is deliberately narrow: transactions,
   the connection.
 - **`Error`, `WireError`, `PacketError` and `Error`'s struct variants are
   `#[non_exhaustive]`.** Added `YtError::codes`.
+- `YtError` is `#[non_exhaustive]`: its fields can be read, but outside this
+  crate it is built only by `YtError::from_proto`. `blocking::Client` refuses a
+  `Value` variant it does not know with `Error::Conversion` before sending.
 - **`StartTransactionOptions`, `LookupOptions` and `SelectOptions` are
   `#[non_exhaustive]`, with `with_*` setters. `LookupOptions::column_filter` is
   now `columns: Vec<String>`, and the type has no lifetime.** `Atomicity` is

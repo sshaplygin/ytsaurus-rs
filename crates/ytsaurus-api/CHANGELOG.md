@@ -25,6 +25,8 @@ settled, the version is 0.x, and the API may change in a patch release.
   error, and a constructor for every variant. **Each variant is
   `#[non_exhaustive]`; `Conversion` is a struct variant with `operation`,
   `message` and `source`.**
+- `Value` is `#[non_exhaustive]`, so a later variant is not a breaking change:
+  a `match` on it outside this crate needs a `_` arm.
 - Added `Error::Local`, a refusal in the caller's process that will repeat,
   and `Error::local_from`. **`Error` is now `#[non_exhaustive]`: a `match` on
   it needs a `_` arm.**

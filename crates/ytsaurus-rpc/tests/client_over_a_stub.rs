@@ -494,6 +494,46 @@ async fn no_token_means_no_credentials_on_the_wire() {
     );
 }
 
+#[tokio::test]
+async fn a_server_error_keeps_its_tree_and_its_fields_can_be_read() {
+    let stub = stub_proxy_or_error(|_| {
+        Err(proto::misc::TError {
+            code: 1,
+            message: Some("Error getting mount info".to_owned()),
+            attributes: None,
+            inner_errors: vec![proto::misc::TError {
+                code: 500,
+                message: Some("Node //tmp/t has no child".to_owned()),
+                attributes: None,
+                inner_errors: vec![],
+            }],
+        })
+    })
+    .await;
+
+    let client = Client::connect(&stub.address).await.unwrap();
+    let error = client
+        .lookup_rows("//tmp/t", &["key"], &[key(1)], LookupOptions::default())
+        .await
+        .unwrap_err();
+
+    // `YtError` is `#[non_exhaustive]`: its fields are read, never matched
+    // exhaustively or built, outside the crate.
+    let ytsaurus_rpc::Error::Response { error, .. } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        (error.code, error.message.as_str(), error.attributes.len()),
+        (1, "Error getting mount info", 0)
+    );
+    let inner = &error.inner_errors[0];
+    assert_eq!(
+        (inner.code, inner.message.as_str()),
+        (500, "Node //tmp/t has no child")
+    );
+    assert_eq!(error.codes(), [1, 500]);
+}
+
 // The blocking facade, through `ytsaurus_api::TableClient`. It owns a runtime
 // and cannot be called from inside one, so these are plain tests and the stub
 // runs on a runtime of its own.

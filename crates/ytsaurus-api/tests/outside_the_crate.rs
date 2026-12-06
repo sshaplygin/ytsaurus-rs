@@ -10,7 +10,7 @@ use std::time::Duration;
 use ytsaurus_api::error::codes;
 use ytsaurus_api::{
     Atomicity, DeleteOptions, Error, InsertOptions, LookupOptions, MaybeRow, Result, Row,
-    SelectOptions, StartTransactionOptions, TableClient, TableTransaction, Transport,
+    SelectOptions, StartTransactionOptions, TableClient, TableTransaction, Transport, Value,
 };
 
 fn send_sync<T: Send + Sync + ?Sized>() {}
@@ -289,4 +289,24 @@ fn every_error_is_built_through_its_constructor() {
         ),
         other => panic!("{other:?}"),
     }
+}
+
+/// A `match` on `Value` here needs the `_` arm: without it this file does not
+/// compile, which is what `#[non_exhaustive]` on the enum promises.
+#[test]
+fn a_match_on_a_value_needs_a_wildcard_arm() {
+    fn kind(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Int64(_) | Value::Uint64(_) | Value::Double(_) => "number",
+            Value::Boolean(_) => "boolean",
+            Value::String(_) => "string",
+            Value::Any(_) => "any",
+            _ => "unknown",
+        }
+    }
+    assert_eq!(
+        [Value::Null, Value::Int64(1), Value::Any(b"[]".to_vec())].map(|value| kind(&value)),
+        ["null", "number", "any"]
+    );
 }
