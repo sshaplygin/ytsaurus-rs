@@ -6,7 +6,42 @@ use crate::{access::FlatStructAccess, error::YsonError};
 use serde::Deserialize;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
+
+/// The newtype-struct name [`YsonValue`]'s `Deserialize` asks for. This
+/// crate's [`Deserializer`] answers it by reading the value with
+/// [`crate::tree`], attributes only from `<...>`; any other deserializer
+/// treats it as an ordinary newtype struct.
+const YSON_VALUE_TOKEN: &str = "$__ytsaurus_yson_private_YsonValue";
+
+thread_local! {
+    /// Carries a [`YsonValue`] read by [`Deserializer`] to the visitor of
+    /// `YsonValue`'s `Deserialize`, which serde's generic `Visitor` cannot be
+    /// handed directly. Filled immediately before that visitor runs and
+    /// emptied by it, or by the deserializer if another visitor ran instead.
+    static READ_VALUE: Cell<Option<YsonValue>> = const { Cell::new(None) };
+}
+
+/// What [`Deserializer`] hands the `YsonValue` visitor beside [`READ_VALUE`].
+/// A visitor that reads it finds no value there.
+struct ReadValueHandoff;
+
+impl<'de> de::Deserializer<'de> for ReadValueHandoff {
+    type Error = YsonError;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
+        Err(YsonError::Custom(format!(
+            "{YSON_VALUE_TOKEN} is reserved for ytsaurus_yson::YsonValue"
+        )))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
 
 /// A structure for deserializing YSON data into Rust types.
 pub struct Deserializer<'de> {
@@ -134,6 +169,18 @@ impl<'de> Deserializer<'de> {
             return Err(YsonError::Custom("Recursion limit exceeded".into()));
         }
         Ok(())
+    }
+
+    /// Reads the value read next as a [`YsonValue`], its attributes only from
+    /// `<...>`. While attributes are being read, that is the attribute block
+    /// alone, as a map, and the value it belongs to is left unread.
+    fn read_yson_value(&mut self) -> Result<YsonValue, YsonError> {
+        let max_depth = self.max_depth.saturating_sub(self.depth);
+        if std::mem::take(&mut self.is_reading_attributes) {
+            crate::tree::read_attributes(&mut self.lexer, max_depth)
+        } else {
+            crate::tree::read_value(&mut self.lexer, max_depth)
+        }
     }
 
     /// Skips the attribute block of the value read next, if it has one. The
@@ -346,12 +393,19 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
 
     fn deserialize_newtype_struct<V>(
         self,
-        _name: &'static str,
+        name: &'static str,
         visitor: V,
     ) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
+        if name == YSON_VALUE_TOKEN {
+            let value = self.read_yson_value()?;
+            READ_VALUE.with(|slot| slot.set(Some(value)));
+            let result = visitor.visit_newtype_struct(ReadValueHandoff);
+            READ_VALUE.with(Cell::take);
+            return result;
+        }
         if !self.is_reading_attributes {
             self.skip_attributes()?;
         }
@@ -585,6 +639,22 @@ impl<'de> Deserialize<'de> for YsonValue {
                 })
             }
 
+            /// This crate's [`Deserializer`] has read the value already;
+            /// any other deserializer is asked for it here.
+            fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: de::Deserializer<'de>,
+            {
+                match READ_VALUE.with(Cell::take) {
+                    Some(value) => Ok(value),
+                    None => deserializer.deserialize_any(self),
+                }
+            }
+
+            /// A map from a deserializer other than this crate's. Its `@` keys
+            /// and `$value` are read as the attributes and the body, which is
+            /// how serde's buffered copy of this crate's output (an untagged
+            /// enum, a `#[serde(flatten)]` field) presents an attributed value.
             fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
             where
                 M: MapAccess<'de>,
@@ -645,6 +715,6 @@ impl<'de> Deserialize<'de> for YsonValue {
             }
         }
 
-        deserializer.deserialize_any(YsonValueVisitor)
+        deserializer.deserialize_newtype_struct(YSON_VALUE_TOKEN, YsonValueVisitor)
     }
 }

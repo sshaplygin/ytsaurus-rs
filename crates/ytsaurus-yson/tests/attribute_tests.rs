@@ -121,10 +121,9 @@ mod unit_tests {
         assert_eq!(val, 42);
     }
 
-    /// An attributed *map* reaches `YsonValue`'s visitor flattened: `@`-keys
-    /// carry the attributes and the body's entries arrive as plain keys at the
-    /// same level. Discarding those plain keys would decode `<a=b>{x=10}` to
-    /// an attributed entity, silently losing the whole body.
+    /// An attributed *map* keeps its body: decoding `<a=b>{x=10}` to an
+    /// attributed entity would silently lose it. Map keys spelled like the
+    /// flat form (`@x`, `$value`) are map keys, not attributes.
     #[test]
     fn an_attributed_map_keeps_its_body() {
         use ytsaurus_yson::{YsonNode, YsonValue};
@@ -138,21 +137,19 @@ mod unit_tests {
             "the body must survive the attributes: {val:?}"
         );
 
-        // The literal spelling of the flat form means the same thing.
-        let val: YsonValue =
-            from_slice(b"{\"@x\"=1; other=2}", YsonFormat::Text).expect("flat form");
-        assert_eq!(val.attr("x").and_then(|a| a.as_i64()), Some(1));
-        assert_eq!(val["other"].as_i64(), Some(2));
-
-        // A non-map body still travels as "$value".
-        let scalar: YsonValue =
-            from_slice(b"{\"@x\"=1; \"$value\"=2}", YsonFormat::Text).expect("scalar body");
-        assert_eq!(scalar.as_i64(), Some(2));
-
-        // "$value" beside a plain key would be two bodies for one value.
-        let err = from_slice::<YsonValue>(b"{\"$value\"=1; other=2}", YsonFormat::Text)
-            .expect_err("two bodies must not decode");
-        assert!(err.to_string().contains("other"), "{err}");
+        // The flat form spelled out in a map is an ordinary map.
+        for input in [
+            &b"{\"@x\"=1; other=2}"[..],
+            b"{\"@x\"=1; \"$value\"=2}",
+            b"{\"$value\"=1; other=2}",
+        ] {
+            let val: YsonValue = from_slice(input, YsonFormat::Text).expect("plain map");
+            assert_eq!(val.attributes, None, "{val:?}");
+            let YsonNode::Map(map) = &val.node else {
+                panic!("expected a map: {val:?}")
+            };
+            assert_eq!(map.len(), 2, "{val:?}");
+        }
 
         // And a round trip through the serializer loses nothing.
         let source: YsonValue =
@@ -161,6 +158,72 @@ mod unit_tests {
         let back: YsonValue = from_slice(&encoded, YsonFormat::Text).expect("decodes back");
         assert!(back.attr("a").is_some());
         assert!(matches!(back.node, YsonNode::Map(_)), "{back:?}");
+    }
+
+    /// The flat form: a deserializer that presents an attributed value as a
+    /// map of `@` keys and a `$value` body, as serde does when it buffers a
+    /// value for an untagged or adjacently tagged enum. The attributes and the
+    /// body survive, and `$value` beside a plain key is an error.
+    #[test]
+    fn a_yson_value_reads_the_flat_form_from_other_deserializers() {
+        use serde::de::value::{Error, MapDeserializer};
+        use ytsaurus_yson::{YsonNode, YsonValue};
+
+        let flat = |entries: Vec<(&'static str, i64)>| {
+            YsonValue::deserialize(MapDeserializer::<_, Error>::new(entries.into_iter()))
+        };
+
+        let val = flat(vec![("@x", 1), ("$value", 2)]).expect("attributed scalar");
+        assert_eq!(
+            val.attr("x").and_then(YsonValue::as_i64),
+            Some(1),
+            "{val:?}"
+        );
+        assert_eq!(val.node, YsonNode::Int64(2), "{val:?}");
+
+        let val = flat(vec![("@x", 1), ("y", 2)]).expect("attributed map");
+        assert_eq!(
+            val.attr("x").and_then(YsonValue::as_i64),
+            Some(1),
+            "{val:?}"
+        );
+        assert_eq!(val["y"].as_i64(), Some(2), "{val:?}");
+
+        let err = flat(vec![("$value", 1), ("y", 2)]).expect_err("two bodies");
+        assert!(err.to_string().contains("beside a plain key"), "{err}");
+
+        #[derive(Deserialize, Debug)]
+        #[serde(untagged)]
+        enum Untagged {
+            V(YsonValue),
+        }
+        #[derive(Deserialize, Debug)]
+        #[serde(tag = "t", content = "c")]
+        enum Adjacent {
+            V(YsonValue),
+        }
+        let read = |input: &[u8]| -> [YsonValue; 2] {
+            let Untagged::V(untagged) = from_slice(input, YsonFormat::Text).expect("untagged");
+            let wrapped = [&b"{c="[..], input, b";t=V}"].concat();
+            let Adjacent::V(adjacent) = from_slice(&wrapped, YsonFormat::Text).expect("adjacent");
+            [untagged, adjacent]
+        };
+        for val in read(b"<a=b> {x=10}") {
+            assert_eq!(
+                val.attr("a").and_then(YsonValue::as_str),
+                Some("b"),
+                "{val:?}"
+            );
+            assert_eq!(val["x"].as_i64(), Some(10), "{val:?}");
+        }
+        for val in read(b"<a=b> 5") {
+            assert_eq!(
+                val.attr("a").and_then(YsonValue::as_str),
+                Some("b"),
+                "{val:?}"
+            );
+            assert_eq!(val.node, YsonNode::Int64(5), "{val:?}");
+        }
     }
 
     /// Four struct shapes serialize to valid YSON or an error, not structural

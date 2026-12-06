@@ -2,6 +2,13 @@ use serde::ser::{Serialize, SerializeMap, SerializeSeq, SerializeStruct, Seriali
 use std::{borrow::Cow, collections::BTreeMap};
 
 /// Represents a complete YSON value, including its optional attributes and data node.
+///
+/// Decoded by this crate, attributes come only from `<...>`: `{"@x"=1}` is a
+/// map with the key `@x`, as [`crate::parse_value`] reads it. The exception is
+/// a value serde buffers before decoding it (in an untagged or internally
+/// tagged enum, an adjacently tagged one with the content before the tag, or a
+/// `#[serde(flatten)]` field): there a key `@x` is an attribute and `$value`
+/// the body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct YsonValue {
     /// Optional attributes associated with this value.

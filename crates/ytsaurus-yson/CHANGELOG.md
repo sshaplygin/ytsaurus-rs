@@ -8,10 +8,14 @@ list below is that record: everything that differs from upstream `ba2044c`.
 
 ## Unreleased
 
+- `YsonValue`'s `Deserialize` takes attributes only from `<...>` under this crate's
+  `Deserializer`, with `parse_value`'s parser: a map key `@x` or `$value` stays a key,
+  `<>#` is `#`; a second `<...>`, a missing `;` or a lone `;` (`[;]`) is `UnexpectedToken`.
+  Tests: `tests/map_key_tests.rs`, `tests/attribute_tests.rs`, `tests/coverage_tests.rs`.
 - Added `parse_value` (`src/tree.rs`): one value as a `YsonValue` with attributes only
   from `<...>`, so a map key `@x` or `$value` stays a key, and with the first repeated
   key and whether the top level has attributes, `<>` included. Iterative: no input
-  overflows the stack. `from_slice::<YsonValue>` is unchanged.
+  overflows the stack.
 - Nesting is capped at 256 nodes, the innermost counted, in `scan_value`, `from_slice`
   and `parse_value`, as upstream (`yt/yt/core/yson/parser_detail.h:171-177`, b335ac7);
   it was 128 containers. An attribute value is one level below its node.
