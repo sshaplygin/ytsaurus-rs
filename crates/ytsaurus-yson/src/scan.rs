@@ -325,6 +325,45 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_inside_a_text_comment_is_incomplete() {
+        for full in [&b"/* c */1"[..], b"// c\n1", b"[1;/* c */2]"] {
+            assert_eq!(complete(full, YsonFormat::Text), full.len());
+            for cut in 0..full.len() {
+                assert_eq!(
+                    scan_value(&full[..cut], YsonFormat::Text).expect("no error"),
+                    Scan::Incomplete,
+                    "{:?} cut at {cut}",
+                    String::from_utf8_lossy(full)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nesting_is_limited_at_the_upstream_256_levels() {
+        // Every node counts, the innermost one included, as upstream's parser
+        // counts them (`yt/yt/core/yson/parser_detail.h:171-177`).
+        let nested = |depth: usize, innermost: &[u8]| {
+            let mut bytes = vec![b'['; depth];
+            bytes.extend_from_slice(innermost);
+            bytes.extend(std::iter::repeat_n(b']', depth));
+            bytes
+        };
+        for format in [YsonFormat::Binary, YsonFormat::Text] {
+            for input in [nested(256, b""), nested(255, b"1")] {
+                assert_eq!(complete(&input, format), input.len(), "{format:?}");
+            }
+            for input in [nested(257, b""), nested(256, b"1")] {
+                assert!(
+                    scan_value(&input, format).is_err(),
+                    "{format:?} {}",
+                    input.len()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rejects_malformed_input() {
         // Undefined marker.
         assert!(scan_value(&[0x07], YsonFormat::Binary).is_err());

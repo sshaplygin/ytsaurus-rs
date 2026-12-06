@@ -440,6 +440,25 @@ mod tests {
     }
 
     #[test]
+    fn an_any_map_key_that_looks_like_an_attribute_survives_the_fragment() {
+        let rows = fragment_to_rows("lookup_rows", b"{key=1;doc={\"@type\"=x;v=1}};").unwrap();
+        let row = rows[0].as_ref().unwrap();
+        assert_eq!(
+            row.get("doc"),
+            Some(&Value::Any(
+                b"{\x01\x0a@type=\x01\x02x;\x01\x02v=\x02\x02}".to_vec()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_vertical_tab_between_rows_is_whitespace() {
+        let rows = fragment_to_rows("lookup_rows", b"{key=1}\x0b;{key=3}\x0b").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].as_ref().unwrap().get("key"), Some(&Value::Int64(3)));
+    }
+
+    #[test]
     fn a_malformed_select_answer_names_select_rows() {
         use std::io::{Read, Write};
 

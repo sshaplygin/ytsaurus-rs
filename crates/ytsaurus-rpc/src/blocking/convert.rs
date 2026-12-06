@@ -238,6 +238,31 @@ mod tests {
     }
 
     #[test]
+    fn a_wire_any_with_a_key_that_looks_like_an_attribute_round_trips() {
+        let stored = wire::Value::Any(Bytes::from_static(
+            b"{\x01\x0a@type=\x01\x02x;\x01\x02v=\x02\x02}",
+        ));
+        let read =
+            row_from_wire(&vec![UnversionedValue::new(1, stored.clone())], &columns()).unwrap();
+        assert_eq!(
+            read.get("value"),
+            Some(&Value::Any(
+                b"{\x01\x0a@type=\x01\x02x;\x01\x02v=\x02\x02}".to_vec()
+            ))
+        );
+        let sent = row_to_wire(&read, &columns()).unwrap();
+        assert_eq!(sent[0].value, stored);
+    }
+
+    #[test]
+    fn a_wire_any_nested_as_deep_as_upstream_allows_reads() {
+        let mut deep = vec![b'['; 256];
+        deep.extend(std::iter::repeat_n(b']', 256));
+        let stored = wire::Value::Any(Bytes::from(deep));
+        assert!(row_from_wire(&vec![UnversionedValue::new(1, stored)], &columns()).is_ok());
+    }
+
+    #[test]
     fn a_wire_any_that_is_not_yson_is_an_error_naming_the_column() {
         let wire_row = vec![UnversionedValue::new(
             1,

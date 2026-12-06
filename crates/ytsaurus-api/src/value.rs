@@ -698,6 +698,127 @@ mod tests {
         }
     }
 
+    fn plain(node: YsonNode) -> YsonValue {
+        YsonValue {
+            attributes: None,
+            node,
+        }
+    }
+
+    fn map(entries: &[(&[u8], YsonValue)]) -> YsonValue {
+        plain(YsonNode::Map(
+            entries
+                .iter()
+                .map(|(key, value)| (key.to_vec(), value.clone()))
+                .collect(),
+        ))
+    }
+
+    /// Canonical bytes of a value built without parsing anything.
+    fn canonical(value: &YsonValue) -> Vec<u8> {
+        match Value::from_yson_value(value) {
+            Value::Any(bytes) => bytes,
+            other => panic!("expected a list or a map, got {other:?}"),
+        }
+    }
+
+    fn nested_lists(depth: usize, innermost: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![b'['; depth];
+        bytes.extend_from_slice(innermost);
+        bytes.extend(std::iter::repeat_n(b']', depth));
+        bytes
+    }
+
+    #[test]
+    fn map_keys_that_look_like_attributes_are_plain_keys() {
+        // Only `<...>` holds attributes; `@x` and `$value` are ordinary keys.
+        let x = || plain(YsonNode::String(b"x".to_vec()));
+        let int = |value| plain(YsonNode::Int64(value));
+        let cases = [
+            (
+                &b"{\"@timestamp\"=1;msg=x}"[..],
+                map(&[(b"@timestamp", int(1)), (b"msg", x())]),
+            ),
+            (b"{\"@type\"=x}", map(&[(b"@type", x())])),
+            (b"{\x01\x0a@type=\x01\x02x}", map(&[(b"@type", x())])),
+            (b"{\"$value\"=1}", map(&[(b"$value", int(1))])),
+            (
+                b"{\"$value\"=1;a=2}",
+                map(&[(b"$value", int(1)), (b"a", int(2))]),
+            ),
+            (
+                b"[{\"@type\"=x;v=1}]",
+                plain(YsonNode::List(vec![map(&[
+                    (b"@type", x()),
+                    (b"v", int(1)),
+                ])])),
+            ),
+        ];
+        for (input, expected) in cases {
+            let expected = canonical(&expected);
+            assert_eq!(
+                Value::from_yson(input).unwrap(),
+                Value::Any(expected.clone()),
+                "read {input:?}"
+            );
+            assert_eq!(
+                Value::Any(input.to_vec()).to_yson().unwrap(),
+                expected,
+                "write {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_attribute_and_a_map_key_of_the_same_name_are_not_a_repeat() {
+        // Attribute `a` on a map whose own key is `@a`.
+        let input = b"[<a=1>{\"@a\"=2}]";
+        let attributed = YsonValue {
+            attributes: Some(BTreeMap::from([(b"a".to_vec(), plain(YsonNode::Int64(1)))])),
+            node: YsonNode::Map(BTreeMap::from([(
+                b"@a".to_vec(),
+                plain(YsonNode::Int64(2)),
+            )])),
+        };
+        let expected = canonical(&plain(YsonNode::List(vec![attributed])));
+        assert_eq!(Value::Any(input.to_vec()).to_yson().unwrap(), expected);
+        assert_eq!(Value::from_yson(input).unwrap(), Value::Any(expected));
+    }
+
+    #[test]
+    fn top_level_attributes_after_a_comment_are_refused() {
+        for input in [&b"/* c */<>1"[..], b"/**/ <a=1>[1]", b"// c\n<>{}"] {
+            assert_refused(
+                Value::Any(input.to_vec()).to_yson_value(),
+                "top-level attributes",
+            );
+            assert_refused(Value::Any(input.to_vec()).to_yson(), "top-level attributes");
+        }
+    }
+
+    #[test]
+    fn nesting_is_limited_at_the_upstream_256_levels() {
+        // Upstream counts every node, the innermost one included
+        // (`yt/yt/core/yson/parser_detail.h:171-177`, limit 256 from
+        // `public.h:72-75`, at b335ac71193e69d9e943a4d8d7dc971121331e8c).
+        for input in [nested_lists(256, b""), nested_lists(255, b"1")] {
+            assert!(Value::from_yson(&input).is_ok(), "read {}", input.len());
+            assert!(
+                Value::Any(input.clone()).to_yson().is_ok(),
+                "write {}",
+                input.len()
+            );
+        }
+        for input in [nested_lists(257, b""), nested_lists(256, b"1")] {
+            assert!(Value::from_yson(&input).is_err(), "read {}", input.len());
+            assert!(
+                Value::Any(input.clone()).to_yson().is_err(),
+                "write {}",
+                input.len()
+            );
+        }
+    }
+
     #[test]
     fn accessors_report_the_wrong_type_as_absent() {
         let value = Value::Int64(1);
