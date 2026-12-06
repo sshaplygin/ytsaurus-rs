@@ -8,6 +8,7 @@ use ytsaurus_yson::{YsonNode, YsonValue};
 /// One job of an operation, as `list_jobs` reports it: enough to name it and
 /// say why it failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JobInfo {
     /// Job ID, in the form [`Client::get_job_stderr`](crate::Client::get_job_stderr) expects.
     pub id: String,
@@ -25,6 +26,7 @@ pub struct JobInfo {
 /// A failed job and what it printed, as carried by
 /// [`ClientError::OperationFailed`](crate::ClientError::OperationFailed).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct JobFailure {
     /// Job ID, for `get_job_stderr` or the web UI.
     pub id: String,

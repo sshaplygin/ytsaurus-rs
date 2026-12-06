@@ -238,6 +238,7 @@ struct Envelope<T> {
 
 /// A worker binary on the cluster, as [`Client::upload_worker_cached`] left it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CachedFile {
     /// Cypress path to reference from a spec.
     pub path: String,

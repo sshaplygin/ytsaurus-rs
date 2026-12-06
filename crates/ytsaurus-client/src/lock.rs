@@ -56,6 +56,7 @@ impl LockMode {
 /// still queued and therefore says less than it appears to. It is left out
 /// rather than exposed as a number that means two different things.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Lock {
     /// The lock's own ID. `#<id>/@state` is how the cluster reports its state.
     pub id: String,
