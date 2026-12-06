@@ -14,6 +14,7 @@ use bytes::Bytes;
 use ytsaurus_rpc::bus::Bus;
 use ytsaurus_rpc::bus::packet::PacketType;
 use ytsaurus_rpc::client::RowModificationType;
+use ytsaurus_rpc::guid::ParseGuidError;
 use ytsaurus_rpc::rpc::{MessageType, RequestHeaderBuilder};
 use ytsaurus_rpc::{UnversionedValue, Value, ValueType};
 
@@ -133,4 +134,11 @@ fn a_pattern_on_a_bus_needs_a_rest() {
         connection_id
     }
     let _: fn(Bus) -> ytsaurus_rpc::Guid = parts;
+}
+
+/// `ParseGuidError` can gain fields that say what was wrong with the text;
+/// outside the crate only parsing produces it, and a pattern on it needs `..`.
+#[test]
+fn a_pattern_on_a_guid_parse_error_needs_a_rest() {
+    let ParseGuidError { .. } = "not-a-guid".parse::<ytsaurus_rpc::Guid>().unwrap_err();
 }
