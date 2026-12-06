@@ -2,10 +2,12 @@
 //!
 //! `#[non_exhaustive]` only bites outside the defining crate, so these are an
 //! integration test. Each `match` names every variant, so without the
-//! attribute its `_` arm is unreachable, which `-D warnings` rejects; each
-//! struct pattern names every field and still needs `..`, which
-//! `clippy::rest_pat_in_fully_bound_structs` rejects on a struct without it.
+//! attribute its `_` arm is unreachable, which `deny(unreachable_patterns)`
+//! makes a compile error; each struct pattern names every field and still
+//! needs `..`, which `clippy::rest_pat_in_fully_bound_structs` rejects on a
+//! struct without it.
 
+#![deny(unreachable_patterns)]
 #![deny(clippy::rest_pat_in_fully_bound_structs)]
 
 use bytes::Bytes;

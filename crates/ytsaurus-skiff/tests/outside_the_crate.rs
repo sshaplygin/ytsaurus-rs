@@ -2,7 +2,10 @@
 //!
 //! `#[non_exhaustive]` only bites outside the defining crate, so these are an
 //! integration test. Each `match` names every variant, so without the
-//! attribute its `_` arm is unreachable, which `-D warnings` rejects.
+//! attribute its `_` arm is unreachable, which `deny(unreachable_patterns)`
+//! makes a compile error.
+
+#![deny(unreachable_patterns)]
 
 use ytsaurus_skiff::{CodecError, Format, SchemaError};
 

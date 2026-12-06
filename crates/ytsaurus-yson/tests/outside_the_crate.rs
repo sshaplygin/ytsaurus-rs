@@ -2,10 +2,11 @@
 //!
 //! `#[non_exhaustive]` only bites outside the defining crate, so these are an
 //! integration test. The `match` names every variant, so without the attribute
-//! its `_` arm is unreachable, which `-D warnings` rejects; the struct
-//! patterns need `..`, which `clippy::rest_pat_in_fully_bound_structs` rejects
-//! on a struct without it.
+//! its `_` arm is unreachable, which `deny(unreachable_patterns)` makes a
+//! compile error; the struct patterns need `..`, which
+//! `clippy::rest_pat_in_fully_bound_structs` rejects on a struct without it.
 
+#![deny(unreachable_patterns)]
 #![deny(clippy::rest_pat_in_fully_bound_structs)]
 
 use ytsaurus_yson::{ParsedValue, RepeatedKey, YsonError, YsonFormat, YsonNode, parse_value};

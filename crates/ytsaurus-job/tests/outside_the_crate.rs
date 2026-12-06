@@ -3,7 +3,9 @@
 //! `#[non_exhaustive]` only bites outside the defining crate, so these are an
 //! integration test: inside the crate a `match` without a `_` arm compiles
 //! whatever the attribute says. Without the attribute each `_` arm below is
-//! unreachable, which `-D warnings` rejects.
+//! unreachable, which `deny(unreachable_patterns)` makes a compile error.
+
+#![deny(unreachable_patterns)]
 
 use std::io::Cursor;
 
