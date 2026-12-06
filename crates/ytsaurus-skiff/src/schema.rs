@@ -9,6 +9,7 @@ use ytsaurus_yson::{YsonNode, YsonValue};
 
 /// A Skiff encoding used by one schema node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum WireType {
     /// Empty payload; valid only as a variant child.
     Nothing,
