@@ -27,7 +27,9 @@ pub mod codes {
     pub const RESOLVE_ERROR: i32 = 500;
     pub const AUTHENTICATION_ERROR: i32 = 900;
     /// `QueryInputRowCountLimitExceeded` in
-    /// `yt/yt/client/tablet_client/public.h`.
+    /// `yt/yt/client/tablet_client/public.h`: a query read more rows than the
+    /// server's input row limit, which
+    /// [`SelectOptions`](crate::client::SelectOptions) cannot set.
     pub const QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1709;
     /// `QueryOutputRowCountLimitExceeded`, a result past
     /// [`SelectOptions::output_row_limit`](crate::client::SelectOptions::output_row_limit).

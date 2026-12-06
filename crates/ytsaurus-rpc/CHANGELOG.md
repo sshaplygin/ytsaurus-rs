@@ -19,9 +19,9 @@ in a patch release. The scope is deliberately narrow: transactions,
 - **`Error`, `WireError`, `PacketError` and `Error`'s struct variants are
   `#[non_exhaustive]`.** Added `YtError::codes`.
 - Added `client::SelectOptions::fail_on_incomplete_result`, sent in
-  `TReqSelectRows` only when set; `blocking::Client` passes the interface's
-  through. Added `codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED` (1709) and
-  `QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED` (1710).
+  `TReqSelectRows` only when set: `Some(false)` silently cuts the output and
+  the input at their limits instead of failing with 1710 or 1709. Added the
+  `codes` for both; `blocking::Client` passes the interface's option through.
 - `YtError` is `#[non_exhaustive]`: its fields can be read, but outside this
   crate it is built only by `YtError::from_proto`. `blocking::Client` refuses a
   `Value` variant it does not know with `Error::Conversion` before sending.

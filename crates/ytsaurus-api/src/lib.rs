@@ -130,13 +130,21 @@ pub struct SelectOptions {
     /// on both transports and returns no rows, unless
     /// [`fail_on_incomplete_result`](Self::fail_on_incomplete_result) is
     /// `Some(false)`. To read the first N rows, write `LIMIT N` in the query.
+    /// `None` leaves the server's default limit, 1 000 000 rows in upstream's
+    /// configuration.
     pub output_row_limit: Option<u64>,
     /// Sent as the request's `fail_on_incomplete_result` when set; `None` is
-    /// the server's default, `true`. With `Some(false)` a result past
-    /// [`output_row_limit`](Self::output_row_limit) is cut at the limit
-    /// instead of failing, and the caller is not told: the server reports the
-    /// cut only in the query statistics (`incomplete_output`), which neither
-    /// transport returns here.
+    /// the server's default, `true`. `Some(false)` turns off both row-limit
+    /// failures, including at the server's default limits:
+    /// - a result past [`output_row_limit`](Self::output_row_limit) is cut at
+    ///   the limit instead of failing with 1710;
+    /// - a query that reads past the server's input row limit, which these
+    ///   options cannot set, runs on the rows read so far instead of failing
+    ///   with 1709, so an aggregate or a filter covers part of the table.
+    ///
+    /// The caller is not told of either cut: the server reports it only in
+    /// the query statistics (`incomplete_input`, `incomplete_output`), which
+    /// neither transport returns here.
     pub fail_on_incomplete_result: Option<bool>,
 }
 

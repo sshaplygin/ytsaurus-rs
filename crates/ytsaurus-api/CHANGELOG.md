@@ -26,9 +26,9 @@ settled, the version is 0.x, and the API may change in a patch release.
   `#[non_exhaustive]`; `Conversion` is a struct variant with `operation`,
   `message` and `source`.**
 - Added `SelectOptions::fail_on_incomplete_result`, sent only when set:
-  `Some(false)` cuts a result at `output_row_limit` instead of failing with
-  1710. Added `codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED` (1709) and
-  `QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED` (1710).
+  `Some(false)` silently cuts output and input at their limits instead of
+  failing with 1710 or 1709. Added `codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED`
+  (1709) and `QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED` (1710).
 - `Value` is `#[non_exhaustive]`, so a later variant is not a breaking change:
   a `match` on it outside this crate needs a `_` arm.
 - Added `Error::Local`, a refusal in the caller's process that will repeat,
