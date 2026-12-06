@@ -26,6 +26,9 @@ in a patch release. The scope is deliberately narrow: transactions,
   Some(false)` with `Unsupported`; its `Error::Cluster` carries every code of
   the nested error. Calls from several threads are correct and overlap on the
   one connection.
+- Through `TableClient`, an error names the method called, as over HTTP: a
+  failed commit of a write outside a transaction named `commit_transaction`.
+  A row that cannot be sent no longer starts a transaction first.
 - Through `TableClient`, a rowset that does not encode or decode is
   `Error::Conversion`, and a malformed packet, protobuf or protocol answer
   `Error::Local`; both were a retryable `Error::Transport`.

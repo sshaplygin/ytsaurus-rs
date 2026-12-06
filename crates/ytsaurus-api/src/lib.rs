@@ -274,7 +274,8 @@ pub trait TableClient: Send + Sync {
     /// [`lookup_rows`](Self::lookup_rows).
     fn select_rows(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>>;
 
-    /// Writes rows outside a transaction, as one atomic write.
+    /// Writes rows outside a transaction, in one tablet transaction: atomic
+    /// across tablets unless `options.atomicity` is [`Atomicity::None`].
     ///
     /// The transports differ underneath (HTTP has a standalone `insert_rows`
     /// command, RPC has none and opens a tablet transaction), and this hides
@@ -290,7 +291,8 @@ pub trait TableClient: Send + Sync {
     /// `with_atomicity(Atomicity::None)` fails at commit with code 1.
     fn insert_rows(&self, path: &str, rows: &[Row], options: &InsertOptions) -> Result<()>;
 
-    /// Deletes rows by key, outside a transaction, as one atomic write.
+    /// Deletes rows by key outside a transaction, in one tablet transaction:
+    /// atomic across tablets unless `options.atomicity` is [`Atomicity::None`].
     fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> Result<()>;
 
     /// Starts a tablet transaction.

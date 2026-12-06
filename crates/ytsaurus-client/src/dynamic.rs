@@ -421,8 +421,8 @@ impl ytsaurus_api::TableClient for Client {
     /// that you use tablet transactions within HTTP API`. This refuses up
     /// front; use the RPC transport.
     /// [`insert_rows`](ytsaurus_api::TableClient::insert_rows) and
-    /// [`delete_rows`](ytsaurus_api::TableClient::delete_rows) work, each its
-    /// own atomic write.
+    /// [`delete_rows`](ytsaurus_api::TableClient::delete_rows) work, each in
+    /// a tablet transaction of its own.
     fn start_transaction(
         &self,
         _options: &ytsaurus_api::StartTransactionOptions,

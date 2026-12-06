@@ -65,6 +65,14 @@ impl StubProxy {
 
 /// Answers each request by method name.
 async fn stub_proxy(reply: impl Fn(&str) -> (Vec<u8>, Vec<Bytes>) + Send + 'static) -> StubProxy {
+    stub_proxy_or_error(move |method| Ok(reply(method))).await
+}
+
+/// Answers each request by method name, with a body or with an error in the
+/// response header.
+async fn stub_proxy_or_error(
+    reply: impl Fn(&str) -> Result<(Vec<u8>, Vec<Bytes>), proto::misc::TError> + Send + 'static,
+) -> StubProxy {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     let seen: Arc<Mutex<Vec<SeenRequest>>> = Arc::default();
@@ -121,17 +129,24 @@ async fn stub_proxy(reply: impl Fn(&str) -> (Vec<u8>, Vec<Bytes>) + Send + 'stat
                         attachments: request.parts[2..].iter().flatten().cloned().collect(),
                     });
 
-                    let (body, attachments) = reply(&method);
+                    let (error, body) = match reply(&method) {
+                        Ok(body) => (None, Some(body)),
+                        Err(error) => (Some(error), None),
+                    };
                     let response_header = proto::rpc::TResponseHeader {
                         request_id: Some(request_id.to_proto()),
+                        error,
                         ..Default::default()
                     };
                     let mut header_bytes = Vec::new();
                     header_bytes.extend_from_slice(&0x6f63_7072u32.to_le_bytes());
                     response_header.encode(&mut header_bytes).unwrap();
 
-                    let mut parts = vec![Some(Bytes::from(header_bytes)), Some(Bytes::from(body))];
-                    parts.extend(attachments.into_iter().map(Some));
+                    let mut parts = vec![Some(Bytes::from(header_bytes))];
+                    if let Some((body, attachments)) = body {
+                        parts.push(Some(Bytes::from(body)));
+                        parts.extend(attachments.into_iter().map(Some));
+                    }
 
                     let mut out = BytesMut::new();
                     packet::encode(
@@ -668,5 +683,127 @@ mod through_the_interface {
             methods(&stub),
             ["StartTransaction", "ModifyRows", "CommitTransaction"]
         );
+    }
+
+    /// A `Value::Any` that repeats a map key: refused before sending.
+    fn unsendable_row() -> Row {
+        Row::new()
+            .with("key", 1i64)
+            .with("value", ytsaurus_api::Value::Any(b"{a=1;a=2}".to_vec()))
+    }
+
+    fn conversion_operation(error: &ApiError) -> &str {
+        match error {
+            ApiError::Conversion { operation, .. } => operation,
+            other => panic!("not a conversion failure: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_row_that_cannot_be_sent_names_the_call_and_starts_nothing() {
+        let (_runtime, stub) = writable_stub();
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        let insert = client
+            .insert_rows("//tmp/t", &[unsendable_row()], &InsertOptions::default())
+            .unwrap_err();
+        let delete = client
+            .delete_rows("//tmp/t", &[unsendable_row()], &DeleteOptions::default())
+            .unwrap_err();
+        let lookup = client
+            .lookup_rows("//tmp/t", &[unsendable_row()], &Default::default())
+            .unwrap_err();
+        assert_eq!(conversion_operation(&insert), "insert_rows");
+        assert_eq!(conversion_operation(&delete), "delete_rows");
+        assert_eq!(conversion_operation(&lookup), "lookup_rows");
+        assert!(
+            insert
+                .to_string()
+                .starts_with("insert_rows: refused before sending"),
+            "{insert}"
+        );
+        assert!(methods(&stub).is_empty(), "{:?}", methods(&stub));
+
+        let transaction = client
+            .start_transaction(&StartTransactionOptions::default())
+            .unwrap();
+        let inside = transaction
+            .insert_rows("//tmp/t", &[unsendable_row()], &InsertOptions::default())
+            .unwrap_err();
+        assert_eq!(conversion_operation(&inside), "insert_rows");
+        transaction.abort().unwrap();
+        assert_eq!(methods(&stub), ["StartTransaction", "AbortTransaction"]);
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_read_names_the_call() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let stub = runtime.block_on(stub_proxy(|_| {
+            lookup_reply(&[Some(vec![
+                UnversionedValue::new(0, Value::Int64(1)),
+                UnversionedValue::new(1, Value::Any(Bytes::from_static(b"{a="))),
+            ])])
+        }));
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        let error = client
+            .lookup_rows(
+                "//tmp/t",
+                &[Row::new().with("key", 1i64)],
+                &Default::default(),
+            )
+            .unwrap_err();
+        assert_eq!(conversion_operation(&error), "lookup_rows");
+    }
+
+    #[test]
+    fn a_failed_commit_of_a_write_outside_a_transaction_names_the_write() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let stub = runtime.block_on(stub_proxy_or_error(|method| match method {
+            "StartTransaction" => Ok((transaction_reply(), Vec::new())),
+            "CommitTransaction" => Err(proto::misc::TError {
+                code: 1,
+                message: Some("Invalid atomicity mode".to_owned()),
+                attributes: None,
+                inner_errors: vec![],
+            }),
+            _ => Ok((Vec::new(), Vec::new())),
+        }));
+        let client = blocking::Client::connect(&stub.address).unwrap();
+
+        let insert = client
+            .insert_rows("//tmp/t", &[row()], &InsertOptions::default())
+            .unwrap_err();
+        let delete = client
+            .delete_rows(
+                "//tmp/t",
+                &[Row::new().with("key", 1i64)],
+                &DeleteOptions::default(),
+            )
+            .unwrap_err();
+        let commit = client
+            .start_transaction(&StartTransactionOptions::default())
+            .unwrap()
+            .commit()
+            .unwrap_err();
+        for (operation, error) in [
+            ("insert_rows", insert),
+            ("delete_rows", delete),
+            ("commit_transaction", commit),
+        ] {
+            assert!(
+                matches!(&error, ApiError::Cluster { operation: named, .. } if named == operation),
+                "{error:?}"
+            );
+            assert_eq!(error.code(), Some(1));
+        }
     }
 }

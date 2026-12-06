@@ -152,16 +152,64 @@ fn column_names(rows: &[Row]) -> Vec<String> {
     names
 }
 
-fn to_wire_rows(rows: &[Row], columns: &[String]) -> ApiResult<Vec<wire::Row>> {
-    rows.iter().map(|row| row_to_wire(row, columns)).collect()
+/// Puts the interface's `operation` into a conversion failure from
+/// [`row_to_wire`] or [`row_from_wire`], which name themselves.
+fn in_call(operation: &str) -> impl Fn(ApiError) -> ApiError + '_ {
+    move |error| match error {
+        ApiError::Conversion {
+            message,
+            source: None,
+            ..
+        } => ApiError::conversion(operation, message),
+        other => other,
+    }
 }
 
-fn from_wire_rows(rows: Vec<MaybeRowWire>, columns: &[String]) -> ApiResult<Vec<MaybeRow>> {
+/// Rows converted for the wire, with the name table that numbers them.
+struct WireRows {
+    columns: Vec<String>,
+    rows: Vec<wire::Row>,
+}
+
+impl WireRows {
+    fn new(operation: &str, rows: &[Row]) -> ApiResult<Self> {
+        let columns = column_names(rows);
+        let rows = rows
+            .iter()
+            .map(|row| row_to_wire(row, &columns).map_err(in_call(operation)))
+            .collect::<ApiResult<_>>()?;
+        Ok(Self { columns, rows })
+    }
+
+    fn names(&self) -> Vec<&str> {
+        self.columns.iter().map(String::as_str).collect()
+    }
+}
+
+fn from_wire_rows(
+    operation: &str,
+    rows: Vec<MaybeRowWire>,
+    columns: &[String],
+) -> ApiResult<Vec<MaybeRow>> {
     rows.into_iter()
         .map(|row| match row {
-            Some(row) => row_from_wire(&row, columns).map(Some),
+            Some(row) => row_from_wire(&row, columns)
+                .map(Some)
+                .map_err(in_call(operation)),
             None => Ok(None),
         })
+        .collect()
+}
+
+/// A rowset that has no null rows, as `select_rows` answers.
+fn present_rows_from_wire(
+    operation: &str,
+    rows: Vec<MaybeRowWire>,
+    columns: &[String],
+) -> ApiResult<Vec<Row>> {
+    rows.into_iter()
+        .flatten()
+        .map(|row| row_from_wire(&row, columns).map_err(in_call(operation)))
         .collect()
 }
 
@@ -223,28 +271,40 @@ fn refuse_atomicity_in_a_transaction(
 }
 
 impl Client {
-    /// Starts a tablet transaction, driven synchronously.
-    fn begin(&self, options: StartTransactionOptions) -> ApiResult<BlockingTransaction> {
+    /// Starts a tablet transaction, driven synchronously. A failure names
+    /// `operation`.
+    fn begin(
+        &self,
+        operation: &str,
+        options: StartTransactionOptions,
+    ) -> ApiResult<BlockingTransaction> {
         let transaction = self
             .runtime
             .block_on(
                 self.inner
                     .start_transaction(TransactionType::Tablet, options),
             )
-            .map_err(|error| map_error("start_transaction", error))?;
+            .map_err(|error| map_error(operation, error))?;
         Ok(BlockingTransaction {
             runtime: Arc::clone(&self.runtime),
             transaction,
         })
     }
 
-    /// A tablet transaction with `atomicity`, for one write outside a
-    /// transaction.
-    fn begin_implicit(
+    /// One write outside a transaction: a tablet transaction with
+    /// `atomicity`, `send` inside it, then the commit. Every failure names
+    /// `operation`, as HTTP's standalone command does.
+    fn write_alone(
         &self,
+        operation: &str,
         atomicity: Option<ytsaurus_api::Atomicity>,
-    ) -> ApiResult<BlockingTransaction> {
-        self.begin(StartTransactionOptions::default().with_atomicity(atomicity.unwrap_or_default()))
+        send: impl FnOnce(&BlockingTransaction) -> ApiResult<()>,
+    ) -> ApiResult<()> {
+        let options =
+            StartTransactionOptions::default().with_atomicity(atomicity.unwrap_or_default());
+        let transaction = self.begin(operation, options)?;
+        send(&transaction)?;
+        transaction.finish(operation)
     }
 }
 
@@ -259,20 +319,17 @@ impl TableClient for Client {
         keys: &[Row],
         options: &LookupOptions,
     ) -> ApiResult<Vec<MaybeRow>> {
-        let key_columns = column_names(keys);
-        let wire_keys = to_wire_rows(keys, &key_columns)?;
-        let borrowed: Vec<&str> = key_columns.iter().map(String::as_str).collect();
-
+        let keys = WireRows::new("lookup_rows", keys)?;
         let (rows, columns) = self
             .runtime
             .block_on(self.inner.lookup_rows_with_columns(
                 path,
-                &borrowed,
-                &wire_keys,
+                &keys.names(),
+                &keys.rows,
                 rpc_lookup_options(options),
             ))
             .map_err(|error| map_error("lookup_rows", error))?;
-        from_wire_rows(rows, &columns)
+        from_wire_rows("lookup_rows", rows, &columns)
     }
 
     fn select_rows(&self, query: &str, options: &SelectOptions) -> ApiResult<Vec<Row>> {
@@ -283,34 +340,35 @@ impl TableClient for Client {
                     .select_rows_with_columns(query, rpc_select_options(options)),
             )
             .map_err(|error| map_error("select_rows", error))?;
-
-        rows.into_iter()
-            .flatten()
-            .map(|row| row_from_wire(&row, &columns))
-            .collect()
+        present_rows_from_wire("select_rows", rows, &columns)
     }
 
     fn insert_rows(&self, path: &str, rows: &[Row], options: &InsertOptions) -> ApiResult<()> {
         // The RPC proxy has no standalone insert: writes belong to a tablet
         // transaction. HTTP's `insert_rows` opens one implicitly, with the
-        // request's atomicity, so this does the same.
+        // request's atomicity, so this does the same. The rows are converted
+        // first, so a row that cannot be sent starts no transaction.
         refuse_null_filling(options)?;
-        let transaction = self.begin_implicit(options.atomicity)?;
-        transaction.write_rows(path, rows)?;
-        transaction.finish()
+        let rows = WireRows::new("insert_rows", rows)?;
+        self.write_alone("insert_rows", options.atomicity, |transaction| {
+            transaction.write_rows(path, &rows)
+        })
     }
 
     fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> ApiResult<()> {
-        let transaction = self.begin_implicit(options.atomicity)?;
-        transaction.remove_rows(path, keys)?;
-        transaction.finish()
+        let keys = WireRows::new("delete_rows", keys)?;
+        self.write_alone("delete_rows", options.atomicity, |transaction| {
+            transaction.remove_rows(path, &keys)
+        })
     }
 
     fn start_transaction(
         &self,
         options: &ApiStartTransactionOptions,
     ) -> ApiResult<Box<dyn TableTransaction + '_>> {
-        Ok(Box::new(self.begin(rpc_start_options(options))?))
+        Ok(Box::new(
+            self.begin("start_transaction", rpc_start_options(options))?,
+        ))
     }
 }
 
@@ -321,28 +379,29 @@ struct BlockingTransaction {
 }
 
 impl BlockingTransaction {
-    fn write_rows(&self, path: &str, rows: &[Row]) -> ApiResult<()> {
-        let columns = column_names(rows);
-        let wire_rows = to_wire_rows(rows, &columns)?;
-        let borrowed: Vec<&str> = columns.iter().map(String::as_str).collect();
+    fn write_rows(&self, path: &str, rows: &WireRows) -> ApiResult<()> {
         self.runtime
-            .block_on(self.transaction.insert_rows(path, &borrowed, &wire_rows))
+            .block_on(
+                self.transaction
+                    .insert_rows(path, &rows.names(), &rows.rows),
+            )
             .map_err(|error| map_error("insert_rows", error))
     }
 
-    fn remove_rows(&self, path: &str, keys: &[Row]) -> ApiResult<()> {
-        let key_columns = column_names(keys);
-        let wire_keys = to_wire_rows(keys, &key_columns)?;
-        let borrowed: Vec<&str> = key_columns.iter().map(String::as_str).collect();
+    fn remove_rows(&self, path: &str, keys: &WireRows) -> ApiResult<()> {
         self.runtime
-            .block_on(self.transaction.delete_rows(path, &borrowed, &wire_keys))
+            .block_on(
+                self.transaction
+                    .delete_rows(path, &keys.names(), &keys.rows),
+            )
             .map_err(|error| map_error("delete_rows", error))
     }
 
-    fn finish(self) -> ApiResult<()> {
+    /// Commits; a failure names `operation`.
+    fn finish(self, operation: &str) -> ApiResult<()> {
         self.runtime
             .block_on(self.transaction.commit())
-            .map_err(|error| map_error("commit_transaction", error))
+            .map_err(|error| map_error(operation, error))
     }
 }
 
@@ -357,20 +416,17 @@ impl TableTransaction for BlockingTransaction {
         keys: &[Row],
         options: &LookupOptions,
     ) -> ApiResult<Vec<MaybeRow>> {
-        let key_columns = column_names(keys);
-        let wire_keys = to_wire_rows(keys, &key_columns)?;
-        let borrowed: Vec<&str> = key_columns.iter().map(String::as_str).collect();
-
+        let keys = WireRows::new("lookup_rows", keys)?;
         let (rows, columns) = self
             .runtime
             .block_on(self.transaction.lookup_rows_with_columns(
                 path,
-                &borrowed,
-                &wire_keys,
+                &keys.names(),
+                &keys.rows,
                 rpc_lookup_options(options),
             ))
             .map_err(|error| map_error("lookup_rows", error))?;
-        from_wire_rows(rows, &columns)
+        from_wire_rows("lookup_rows", rows, &columns)
     }
 
     fn select_rows(&self, query: &str, options: &SelectOptions) -> ApiResult<Vec<Row>> {
@@ -381,22 +437,18 @@ impl TableTransaction for BlockingTransaction {
                     .select_rows_with_columns(query, rpc_select_options(options)),
             )
             .map_err(|error| map_error("select_rows", error))?;
-
-        rows.into_iter()
-            .flatten()
-            .map(|row| row_from_wire(&row, &columns))
-            .collect()
+        present_rows_from_wire("select_rows", rows, &columns)
     }
 
     fn insert_rows(&self, path: &str, rows: &[Row], options: &InsertOptions) -> ApiResult<()> {
         refuse_atomicity_in_a_transaction("insert_rows", options.atomicity)?;
         refuse_null_filling(options)?;
-        self.write_rows(path, rows)
+        self.write_rows(path, &WireRows::new("insert_rows", rows)?)
     }
 
     fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> ApiResult<()> {
         refuse_atomicity_in_a_transaction("delete_rows", options.atomicity)?;
-        self.remove_rows(path, keys)
+        self.remove_rows(path, &WireRows::new("delete_rows", keys)?)
     }
 
     fn ping(&self) -> ApiResult<()> {
@@ -406,7 +458,7 @@ impl TableTransaction for BlockingTransaction {
     }
 
     fn commit(self: Box<Self>) -> ApiResult<()> {
-        self.finish()
+        self.finish("commit_transaction")
     }
 
     fn abort(self: Box<Self>) -> ApiResult<()> {
