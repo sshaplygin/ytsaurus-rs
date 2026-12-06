@@ -5,6 +5,7 @@
 //! is reachable over HTTP through `ytsaurus-client`, and is not reimplemented
 //! here.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -30,13 +31,7 @@ pub enum TransactionType {
     Tablet = 1,
 }
 
-/// `EAtomicity` — `api_service.proto`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-pub enum Atomicity {
-    Full = 0,
-    None = 1,
-}
+pub use ytsaurus_api::Atomicity;
 
 /// `ERowModificationType` — `api_service.proto`.
 ///
@@ -62,10 +57,17 @@ pub const LATEST_TIMESTAMP: Timestamp = 0x3fff_ffff_ffff_ff01;
 
 /// A client bound to one RPC proxy.
 ///
-/// One connection multiplexes every call, so a `Client` is cheap to share:
-/// wrap it in an `Arc` and call it concurrently rather than opening more.
-#[derive(Debug)]
+/// One connection multiplexes every call. Cloning is cheap: clones share the
+/// connection, so clone a `Client` and call it concurrently rather than
+/// opening more.
+#[derive(Debug, Clone)]
 pub struct Client {
+    inner: Arc<Inner>,
+}
+
+/// What clones of one [`Client`] share.
+#[derive(Debug)]
+struct Inner {
     connection: Connection,
     timeout: Duration,
 }
@@ -90,40 +92,45 @@ impl Client {
     /// The underlying connection, for callers that need to invoke a method this
     /// crate does not wrap.
     pub fn connection(&self) -> &Connection {
-        &self.connection
+        &self.inner.connection
+    }
+
+    /// The per-request deadline.
+    fn timeout(&self) -> Option<Duration> {
+        Some(self.inner.timeout)
     }
 
     /// The addresses of the cluster's RPC proxies, asked of this one.
     pub async fn discover_proxies(&self, role: Option<&str>) -> Result<Vec<String>> {
-        crate::connection::discover_proxies(&self.connection, role, Some(self.timeout)).await
+        crate::connection::discover_proxies(self.connection(), role, self.timeout()).await
     }
 
     /// Starts a transaction.
     ///
     /// A tablet transaction is **sticky**: it belongs to the proxy that created
-    /// it, and every later call in it must go to that same proxy. This client
-    /// holds one connection, so that happens naturally — but a transaction
-    /// started here must not be used through another `Client`.
+    /// it, and every later call in it must go to that same proxy. The returned
+    /// [`Transaction`] owns a clone of this client, so its calls go over this
+    /// connection.
     pub async fn start_transaction(
         &self,
         transaction_type: TransactionType,
         options: StartTransactionOptions,
-    ) -> Result<Transaction<'_>> {
+    ) -> Result<Transaction> {
         let request = start_transaction_request(transaction_type, &options);
 
         let (response, _) = self
-            .connection
+            .connection()
             .invoke::<proto::api::TRspStartTransaction>(
                 "StartTransaction",
                 &request,
                 Vec::new(),
-                Some(self.timeout),
+                self.timeout(),
                 "TRspStartTransaction",
             )
             .await?;
 
         Ok(Transaction {
-            client: self,
+            client: self.clone(),
             id: Guid::from_proto(&response.id),
             start_timestamp: response.start_timestamp,
             finished: false,
@@ -132,6 +139,7 @@ impl Client {
 
     /// Looks rows up by key.
     ///
+    /// `key_columns[i]` names the column of every value with id `i` in `keys`.
     /// `keys` holds one row per key, carrying only the key columns. The result
     /// has one entry per key **in the order asked**, and a key with no row
     /// comes back as `None` — which is why the rows are `Option`s rather than a
@@ -139,20 +147,20 @@ impl Client {
     pub async fn lookup_rows(
         &self,
         path: &str,
-        columns: &[&str],
+        key_columns: &[&str],
         keys: &[Row],
-        options: LookupOptions<'_>,
+        options: LookupOptions,
     ) -> Result<Vec<MaybeRow>> {
         let keys: Vec<MaybeRow> = keys.iter().cloned().map(Some).collect();
-        let request = lookup_request(path, columns, &options);
+        let request = lookup_request(path, key_columns, &options);
 
         let (response, attachments) = self
-            .connection
+            .connection()
             .invoke::<proto::api::TRspLookupRows>(
                 "LookupRows",
                 &request,
                 vec![wire::encode_rowset(&keys)?],
-                Some(self.timeout),
+                self.timeout(),
                 "TRspLookupRows",
             )
             .await?;
@@ -168,20 +176,20 @@ impl Client {
     pub async fn lookup_rows_with_columns(
         &self,
         path: &str,
-        columns: &[&str],
+        key_columns: &[&str],
         keys: &[Row],
-        options: LookupOptions<'_>,
+        options: LookupOptions,
     ) -> Result<(Vec<MaybeRow>, Vec<String>)> {
         let keys: Vec<MaybeRow> = keys.iter().cloned().map(Some).collect();
-        let request = lookup_request(path, columns, &options);
+        let request = lookup_request(path, key_columns, &options);
 
         let (response, attachments) = self
-            .connection
+            .connection()
             .invoke::<proto::api::TRspLookupRows>(
                 "LookupRows",
                 &request,
                 vec![wire::encode_rowset(&keys)?],
-                Some(self.timeout),
+                self.timeout(),
                 "TRspLookupRows",
             )
             .await?;
@@ -209,12 +217,12 @@ impl Client {
         let request = select_request(query, &options);
 
         let (response, attachments) = self
-            .connection
+            .connection()
             .invoke::<proto::api::TRspSelectRows>(
                 "SelectRows",
                 &request,
                 Vec::new(),
-                Some(self.timeout),
+                self.timeout(),
                 "TRspSelectRows",
             )
             .await?;
@@ -251,18 +259,34 @@ impl ClientBuilder {
     pub async fn connect(self) -> Result<Client> {
         let connection = Connection::connect(&self.address, self.token).await?;
         Ok(Client {
-            connection,
-            timeout: self.timeout,
+            inner: Arc::new(Inner {
+                connection,
+                timeout: self.timeout,
+            }),
         })
     }
 }
 
 /// Options for [`Client::start_transaction`].
+///
+/// Build it from [`Default`] and the `with_*` setters.
+///
+/// ```
+/// use ytsaurus_rpc::client::{Atomicity, StartTransactionOptions};
+///
+/// let options = StartTransactionOptions::default().with_atomicity(Atomicity::None);
+/// assert_eq!(options.atomicity as i32, 1);
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct StartTransactionOptions {
     /// How long the server waits between pings before aborting.
+    /// [`DEFAULT_TRANSACTION_TIMEOUT`] by default.
     pub timeout: Duration,
+    /// [`Atomicity::Full`] by default; an `atomicity=none` table accepts only
+    /// [`Atomicity::None`].
     pub atomicity: Atomicity,
+    /// The transaction to nest this one in, if any.
     pub parent_id: Option<Guid>,
 }
 
@@ -276,45 +300,120 @@ impl Default for StartTransactionOptions {
     }
 }
 
+impl StartTransactionOptions {
+    /// Sets [`timeout`](Self::timeout).
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Sets [`atomicity`](Self::atomicity).
+    #[must_use]
+    pub fn with_atomicity(mut self, atomicity: Atomicity) -> Self {
+        self.atomicity = atomicity;
+        self
+    }
+
+    /// Sets [`parent_id`](Self::parent_id).
+    #[must_use]
+    pub fn with_parent_id(mut self, parent_id: Guid) -> Self {
+        self.parent_id = Some(parent_id);
+        self
+    }
+}
+
 /// Options for [`Client::lookup_rows`].
-#[derive(Debug, Clone, Default)]
-pub struct LookupOptions<'a> {
+///
+/// Build it from [`Default`] and the `with_*` setters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LookupOptions {
     /// The read timestamp. `None` reads the latest committed data; inside a
     /// tablet transaction it must be the transaction's start timestamp, which
     /// [`Transaction::lookup_rows`] fills in.
     pub timestamp: Option<Timestamp>,
     /// The columns to return. Empty means all of them.
-    pub column_filter: Vec<&'a str>,
+    pub columns: Vec<String>,
+}
+
+impl LookupOptions {
+    /// Sets [`timestamp`](Self::timestamp).
+    #[must_use]
+    pub fn with_timestamp(mut self, timestamp: Timestamp) -> Self {
+        self.timestamp = Some(timestamp);
+        self
+    }
+
+    /// Sets [`columns`](Self::columns).
+    ///
+    /// ```
+    /// use ytsaurus_rpc::client::LookupOptions;
+    ///
+    /// let options = LookupOptions::default().with_columns(["key", "value"]);
+    /// assert_eq!(options.columns, ["key", "value"]);
+    /// ```
+    #[must_use]
+    pub fn with_columns<I>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        self.columns = columns
+            .into_iter()
+            .map(|column| column.as_ref().to_owned())
+            .collect();
+        self
+    }
 }
 
 /// Options for [`Client::select_rows`].
-#[derive(Debug, Clone, Default)]
+///
+/// Build it from [`Default`] and the `with_*` setters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SelectOptions {
     /// The read timestamp; see [`LookupOptions::timestamp`].
     pub timestamp: Option<Timestamp>,
-    /// Stop after this many rows, if set.
-    ///
-    /// This is a request option, rather than text appended to `query`: a query
-    /// may already have a `LIMIT`, end in a semicolon, or require its clauses
-    /// in a different order.
+    /// Sent as the request's `output_row_limit`. If the result has more rows,
+    /// the query fails with code 1710 and returns no rows; it does not cut the
+    /// result. To read the first N rows, write `LIMIT N` in the query.
     pub output_row_limit: Option<u64>,
 }
 
-/// An open transaction.
+impl SelectOptions {
+    /// Sets [`timestamp`](Self::timestamp).
+    #[must_use]
+    pub fn with_timestamp(mut self, timestamp: Timestamp) -> Self {
+        self.timestamp = Some(timestamp);
+        self
+    }
+
+    /// Sets [`output_row_limit`](Self::output_row_limit).
+    #[must_use]
+    pub fn with_output_row_limit(mut self, limit: u64) -> Self {
+        self.output_row_limit = Some(limit);
+        self
+    }
+}
+
+/// An open transaction, pinned to the proxy that started it: it owns a clone
+/// of that [`Client`], so it is `'static`, `Send` and `Sync`, and can move into
+/// a spawned task.
 ///
 /// Dropping one does **not** abort it: `Drop` cannot await, and a silent
 /// best-effort abort would be a lie. An unfinished transaction is left to
 /// expire on the server after its timeout, and [`Transaction::abort`] is there
 /// to end it now.
 #[derive(Debug)]
-pub struct Transaction<'a> {
-    client: &'a Client,
+pub struct Transaction {
+    client: Client,
     id: Guid,
     start_timestamp: Timestamp,
     finished: bool,
 }
 
-impl Transaction<'_> {
+impl Transaction {
     pub fn id(&self) -> Guid {
         self.id
     }
@@ -338,12 +437,12 @@ impl Transaction<'_> {
             ..Default::default()
         };
         self.client
-            .connection
+            .connection()
             .invoke::<proto::api::TRspPingTransaction>(
                 "PingTransaction",
                 &request,
                 Vec::new(),
-                Some(self.client.timeout),
+                self.client.timeout(),
                 "TRspPingTransaction",
             )
             .await?;
@@ -357,12 +456,12 @@ impl Transaction<'_> {
             ..Default::default()
         };
         self.client
-            .connection
+            .connection()
             .invoke::<proto::api::TRspCommitTransaction>(
                 "CommitTransaction",
                 &request,
                 Vec::new(),
-                Some(self.client.timeout),
+                self.client.timeout(),
                 "TRspCommitTransaction",
             )
             .await?;
@@ -377,12 +476,12 @@ impl Transaction<'_> {
             ..Default::default()
         };
         self.client
-            .connection
+            .connection()
             .invoke::<proto::api::TRspAbortTransaction>(
                 "AbortTransaction",
                 &request,
                 Vec::new(),
-                Some(self.client.timeout),
+                self.client.timeout(),
                 "TRspAbortTransaction",
             )
             .await?;
@@ -399,25 +498,27 @@ impl Transaction<'_> {
     pub async fn lookup_rows(
         &self,
         path: &str,
-        columns: &[&str],
+        key_columns: &[&str],
         keys: &[Row],
-        mut options: LookupOptions<'_>,
+        mut options: LookupOptions,
     ) -> Result<Vec<MaybeRow>> {
         options.timestamp = Some(self.start_timestamp);
-        self.client.lookup_rows(path, columns, keys, options).await
+        self.client
+            .lookup_rows(path, key_columns, keys, options)
+            .await
     }
 
     /// Looks rows up as of this transaction, with the reply's column names.
     pub async fn lookup_rows_with_columns(
         &self,
         path: &str,
-        columns: &[&str],
+        key_columns: &[&str],
         keys: &[Row],
-        mut options: LookupOptions<'_>,
+        mut options: LookupOptions,
     ) -> Result<(Vec<MaybeRow>, Vec<String>)> {
         options.timestamp = Some(self.start_timestamp);
         self.client
-            .lookup_rows_with_columns(path, columns, keys, options)
+            .lookup_rows_with_columns(path, key_columns, keys, options)
             .await
     }
 
@@ -448,8 +549,8 @@ impl Transaction<'_> {
     }
 
     /// Deletes rows by key. Each row carries only the key columns.
-    pub async fn delete_rows(&self, path: &str, columns: &[&str], keys: &[Row]) -> Result<()> {
-        self.modify_rows(path, columns, keys, RowModificationType::Delete)
+    pub async fn delete_rows(&self, path: &str, key_columns: &[&str], keys: &[Row]) -> Result<()> {
+        self.modify_rows(path, key_columns, keys, RowModificationType::Delete)
             .await
     }
 
@@ -469,12 +570,12 @@ impl Transaction<'_> {
         let request = modify_request(self.id, path, columns, rows.len(), modification);
 
         self.client
-            .connection
+            .connection()
             .invoke::<proto::api::TRspModifyRows>(
                 "ModifyRows",
                 &request,
                 vec![wire::encode_rowset(&owned)?],
-                Some(self.client.timeout),
+                self.client.timeout(),
                 "TRspModifyRows",
             )
             .await?;
@@ -506,23 +607,19 @@ fn start_transaction_request(
 /// Builds the `LookupRows` request. The keys travel separately, in attachments.
 fn lookup_request(
     path: &str,
-    columns: &[&str],
-    options: &LookupOptions<'_>,
+    key_columns: &[&str],
+    options: &LookupOptions,
 ) -> proto::api::TReqLookupRows {
     proto::api::TReqLookupRows {
         // `bytes`, not `string`: a YPath is a byte string.
         path: path.as_bytes().to_vec(),
-        rowset_descriptor: name_table_descriptor(columns),
+        rowset_descriptor: name_table_descriptor(key_columns),
         timestamp: options.timestamp,
         // One answer per key asked for, so a key with no row comes back as a
         // null row rather than shortening the list and silently misaligning
         // every answer after it.
         keep_missing_rows: Some(true),
-        columns: options
-            .column_filter
-            .iter()
-            .map(|column| (*column).to_owned())
-            .collect(),
+        columns: options.columns.clone(),
         ..Default::default()
     }
 }
@@ -708,7 +805,7 @@ mod tests {
             &["key"],
             &LookupOptions {
                 timestamp: None,
-                column_filter: vec!["key", "value"],
+                columns: vec!["key".to_owned(), "value".to_owned()],
             },
         );
 
@@ -745,7 +842,7 @@ mod tests {
             &["key"],
             &LookupOptions {
                 timestamp: Some(1234),
-                column_filter: Vec::new(),
+                columns: Vec::new(),
             },
         );
         assert_eq!(request.timestamp, Some(1234));
@@ -814,6 +911,88 @@ mod tests {
         let master = start_transaction_request(TransactionType::Master, &options);
         assert_eq!(master.r#type, 0);
         assert_eq!(master.sticky, Some(false));
+    }
+
+    #[test]
+    fn the_setters_fill_the_fields_they_name() {
+        let parent = Guid::random();
+        let start = StartTransactionOptions::default()
+            .with_timeout(Duration::from_secs(5))
+            .with_atomicity(Atomicity::None)
+            .with_parent_id(parent);
+        assert_eq!(start.timeout, Duration::from_secs(5));
+        assert_eq!(start.atomicity, Atomicity::None);
+        assert_eq!(start.parent_id, Some(parent));
+        let request = start_transaction_request(TransactionType::Tablet, &start);
+        assert_eq!(
+            request.atomicity,
+            Some(proto::api::EAtomicity::ANone as i32)
+        );
+        assert_eq!(request.parent_id, Some(parent.to_proto()));
+
+        let defaults = StartTransactionOptions::default();
+        assert_eq!(defaults.timeout, DEFAULT_TRANSACTION_TIMEOUT);
+        assert_eq!(defaults.atomicity, Atomicity::Full);
+        assert_eq!(defaults.parent_id, None);
+
+        let lookup = LookupOptions::default()
+            .with_timestamp(7)
+            .with_columns(["key", "value"]);
+        assert_eq!(lookup.timestamp, Some(7));
+        assert_eq!(lookup.columns, ["key", "value"]);
+        let owned = vec!["a".to_owned()];
+        assert_eq!(LookupOptions::default().with_columns(&["a"]).columns, ["a"]);
+        assert_eq!(LookupOptions::default().with_columns(&owned).columns, ["a"]);
+        assert_eq!(LookupOptions::default().with_columns(owned).columns, ["a"]);
+        assert_eq!(
+            lookup_request("//tmp/t", &["key"], &lookup).columns,
+            ["key", "value"]
+        );
+
+        let select = SelectOptions::default()
+            .with_timestamp(9)
+            .with_output_row_limit(10);
+        assert_eq!(select.timestamp, Some(9));
+        assert_eq!(select.output_row_limit, Some(10));
+    }
+
+    /// A `Transaction` owns its `Client`, so both can be held in a struct and
+    /// moved into a spawned task.
+    #[test]
+    fn client_and_transaction_are_send_sync_and_static() {
+        fn send_sync_static<T: Send + Sync + 'static>() {}
+        send_sync_static::<Client>();
+        send_sync_static::<Transaction>();
+        send_sync_static::<StartTransactionOptions>();
+        send_sync_static::<LookupOptions>();
+        send_sync_static::<SelectOptions>();
+
+        // Compiled, never called: `tokio::spawn` takes these futures only if
+        // they are `Send + 'static`.
+        let _ = a_transaction_moves_into_a_spawned_task;
+        let _ = a_client_clone_moves_into_a_spawned_task;
+    }
+
+    fn a_transaction_moves_into_a_spawned_task(
+        transaction: Transaction,
+    ) -> tokio::task::JoinHandle<Result<()>> {
+        tokio::spawn(async move { transaction.commit().await })
+    }
+
+    fn a_client_clone_moves_into_a_spawned_task(
+        client: &Client,
+    ) -> tokio::task::JoinHandle<Result<Vec<MaybeRow>>> {
+        let client = client.clone();
+        tokio::spawn(async move {
+            let transaction = client
+                .start_transaction(TransactionType::Tablet, StartTransactionOptions::default())
+                .await?;
+            let rows = transaction
+                .lookup_rows("//tmp/t", &["key"], &[], LookupOptions::default())
+                .await?;
+            transaction.abort().await?;
+            Ok(rows)
+        })
     }
 
     #[test]

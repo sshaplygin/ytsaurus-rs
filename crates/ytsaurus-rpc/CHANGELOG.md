@@ -13,6 +13,15 @@ in a patch release. The scope is deliberately narrow: transactions,
 
 ## Unreleased
 
+- **`Transaction` has no lifetime: it owns a clone of the `Client` that started
+  it**, so it can move into a spawned task. `Client` is `Clone`; clones share
+  the connection.
+- **`Error`, `WireError`, `PacketError` and `Error`'s struct variants are
+  `#[non_exhaustive]`.** Added `YtError::codes`.
+- **`StartTransactionOptions`, `LookupOptions` and `SelectOptions` are
+  `#[non_exhaustive]`, with `with_*` setters. `LookupOptions::column_filter` is
+  now `columns: Vec<String>`, and the type has no lifetime.** `Atomicity` is
+  `ytsaurus_api::Atomicity`.
 - Through `TableClient`, a rowset that does not encode or decode is
   `Error::Conversion`, and a malformed packet, protobuf or protocol answer
   `Error::Local`; both were a retryable `Error::Transport`.

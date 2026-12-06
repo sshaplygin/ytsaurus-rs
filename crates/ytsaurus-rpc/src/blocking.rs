@@ -37,7 +37,7 @@ pub use convert::{row_from_wire, row_to_wire};
 /// looks like a deadlock rather than like contention.
 pub struct Client {
     runtime: Arc<Runtime>,
-    inner: Arc<AsyncClient>,
+    inner: AsyncClient,
 }
 
 impl Client {
@@ -100,7 +100,7 @@ impl ClientBuilder {
 
         Ok(Client {
             runtime: Arc::new(runtime),
-            inner: Arc::new(inner),
+            inner,
         })
     }
 }
@@ -178,6 +178,16 @@ fn rpc_select_options(options: &SelectOptions) -> crate::client::SelectOptions {
     }
 }
 
+/// Maps the common lookup options onto the RPC ones. Inside a transaction the
+/// timestamp is the transaction's, which
+/// [`Transaction::lookup_rows_with_columns`] sets.
+fn rpc_lookup_options(options: &LookupOptions) -> crate::client::LookupOptions {
+    crate::client::LookupOptions {
+        timestamp: options.timestamp,
+        columns: options.columns.clone(),
+    }
+}
+
 impl TableClient for Client {
     fn transport(&self) -> Transport {
         Transport::Rpc
@@ -192,7 +202,6 @@ impl TableClient for Client {
         let key_columns = column_names(keys);
         let wire_keys = to_wire_rows(keys, &key_columns)?;
         let borrowed: Vec<&str> = key_columns.iter().map(String::as_str).collect();
-        let filter: Vec<&str> = options.columns.iter().map(String::as_str).collect();
 
         let (rows, columns) = self
             .runtime
@@ -200,10 +209,7 @@ impl TableClient for Client {
                 path,
                 &borrowed,
                 &wire_keys,
-                crate::client::LookupOptions {
-                    timestamp: options.timestamp,
-                    column_filter: filter,
-                },
+                rpc_lookup_options(options),
             ))
             .map_err(|error| map_error("lookup_rows", error))?;
         from_wire_rows(rows, &columns)
@@ -256,12 +262,12 @@ impl TableClient for Client {
 }
 
 /// A tablet transaction, driven synchronously.
-struct BlockingTransaction<'a> {
+struct BlockingTransaction {
     runtime: Arc<Runtime>,
-    transaction: Transaction<'a>,
+    transaction: Transaction,
 }
 
-impl TableTransaction for BlockingTransaction<'_> {
+impl TableTransaction for BlockingTransaction {
     fn id(&self) -> String {
         self.transaction.id().to_string()
     }
@@ -275,7 +281,6 @@ impl TableTransaction for BlockingTransaction<'_> {
         let key_columns = column_names(keys);
         let wire_keys = to_wire_rows(keys, &key_columns)?;
         let borrowed: Vec<&str> = key_columns.iter().map(String::as_str).collect();
-        let filter: Vec<&str> = options.columns.iter().map(String::as_str).collect();
 
         let (rows, columns) = self
             .runtime
@@ -283,10 +288,7 @@ impl TableTransaction for BlockingTransaction<'_> {
                 path,
                 &borrowed,
                 &wire_keys,
-                crate::client::LookupOptions {
-                    timestamp: None,
-                    column_filter: filter,
-                },
+                rpc_lookup_options(options),
             ))
             .map_err(|error| map_error("lookup_rows", error))?;
         from_wire_rows(rows, &columns)
@@ -380,6 +382,27 @@ mod tests {
         let mapped = map_error("lookup_rows", protocol);
         assert!(matches!(mapped, ApiError::Local { .. }), "{mapped:?}");
         assert!(!mapped.is_retryable());
+    }
+
+    /// The facade owns its runtime and its transaction owns its `Client`, so
+    /// neither borrows anything that would pin it to a thread or a scope.
+    #[test]
+    fn the_facade_and_its_transaction_cross_threads() {
+        fn send_sync_static<T: Send + Sync + 'static>() {}
+        fn send_static<T: Send + 'static>() {}
+        send_sync_static::<Client>();
+        send_static::<BlockingTransaction>();
+    }
+
+    #[test]
+    fn lookup_columns_are_passed_through() {
+        let options = LookupOptions {
+            columns: vec!["key".to_owned(), "value".to_owned()],
+            timestamp: Some(5),
+        };
+        let rpc = rpc_lookup_options(&options);
+        assert_eq!(rpc.columns, ["key", "value"]);
+        assert_eq!(rpc.timestamp, Some(5));
     }
 
     #[test]

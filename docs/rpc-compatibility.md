@@ -68,6 +68,7 @@ to a `TCredentialsExt`.
 | --- | --- |
 | Generated types for the whole `api_service.proto` | Available through `ytsaurus-proto` |
 | `StartTransaction` / `Ping` / `Commit` / `Abort` | Implemented |
+| Sticky tablet transactions | A `Transaction` owns a clone of the `Client` that started it, so every call in it goes to that proxy |
 | `LookupRows`, `SelectRows`, `ModifyRows` | Implemented |
 | `DiscoverProxies` over RPC | Implemented |
 | HTTP `discover_proxies` bootstrap | Not implemented; see gate D |

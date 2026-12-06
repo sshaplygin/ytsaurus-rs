@@ -73,6 +73,21 @@ impl YtError {
         self.inner_errors.iter().find_map(|inner| inner.find(code))
     }
 
+    /// Every code in the tree, outermost first, depth first: the order
+    /// [`find`](Self::find) searches in.
+    pub fn codes(&self) -> Vec<i32> {
+        let mut codes = Vec::new();
+        self.collect_codes(&mut codes);
+        codes
+    }
+
+    fn collect_codes(&self, codes: &mut Vec<i32>) {
+        codes.push(self.code);
+        for inner in &self.inner_errors {
+            inner.collect_codes(codes);
+        }
+    }
+
     /// Whether this error or any error nested inside it has this code.
     pub fn has_code(&self, code: i32) -> bool {
         self.find(code).is_some()
@@ -116,7 +131,11 @@ impl fmt::Display for YtError {
 impl std::error::Error for YtError {}
 
 /// Anything that can go wrong in this crate.
+///
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The server answered, and the answer was a failure.
     ///
@@ -124,6 +143,7 @@ pub enum Error {
     /// leaving it inline would make every `Result` in the crate the size of the
     /// largest failure it can report.
     #[error("{service}.{method} failed: {error}")]
+    #[non_exhaustive]
     Response {
         service: String,
         method: String,
@@ -137,6 +157,7 @@ pub enum Error {
 
     /// The connection failed, or was never established.
     #[error("connection to {address} failed: {source}")]
+    #[non_exhaustive]
     Connect {
         address: String,
         #[source]
@@ -154,6 +175,7 @@ pub enum Error {
 
     /// A protobuf message did not parse.
     #[error("could not decode {message}: {source}")]
+    #[non_exhaustive]
     Decode {
         message: &'static str,
         #[source]
@@ -162,6 +184,7 @@ pub enum Error {
 
     /// The request did not complete inside its deadline.
     #[error("{service}.{method} timed out after {timeout:?}")]
+    #[non_exhaustive]
     Timeout {
         service: String,
         method: String,
@@ -170,6 +193,7 @@ pub enum Error {
 
     /// The connection was closed while this request was in flight.
     #[error("connection closed with request {request_id} in flight")]
+    #[non_exhaustive]
     ConnectionClosed { request_id: Guid },
 
     /// A rowset could not be decoded.
@@ -262,6 +286,28 @@ mod tests {
         );
         assert!(!error.has_code(codes::TIMEOUT));
         assert!(error.find(codes::TIMEOUT).is_none());
+    }
+
+    #[test]
+    fn codes_lists_the_tree_in_preorder() {
+        let wire = proto_error(
+            1,
+            "outer",
+            vec![
+                proto_error(
+                    2,
+                    "first",
+                    vec![proto_error(codes::RESOLVE_ERROR, "deepest", vec![])],
+                ),
+                proto_error(codes::TIMEOUT, "second", vec![]),
+            ],
+        );
+        let error = YtError::from_proto(&wire);
+        assert_eq!(error.codes(), [1, 2, codes::RESOLVE_ERROR, codes::TIMEOUT]);
+        assert_eq!(
+            YtError::from_proto(&proto_error(codes::GENERIC, "alone", vec![])).codes(),
+            [codes::GENERIC]
+        );
     }
 
     #[test]

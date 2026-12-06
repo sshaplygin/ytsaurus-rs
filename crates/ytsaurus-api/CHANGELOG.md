@@ -10,6 +10,7 @@ settled, the version is 0.x, and the API may change in a patch release.
 
 ## Unreleased
 
+- Added `Atomicity`, the protocol's `EAtomicity`; `ytsaurus-rpc` re-exports it.
 - Added `Error::Local`, a refusal in the caller's process that will repeat,
   and `Error::local_from`. **`Error` is now `#[non_exhaustive]`: a `match` on
   it needs a `_` arm.**

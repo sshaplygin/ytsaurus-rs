@@ -57,6 +57,20 @@ pub use value::{MaybeRow, Row, Value};
 /// A read timestamp.
 pub type Timestamp = u64;
 
+/// `EAtomicity`. Exhaustive: the protocol enum has exactly these two values.
+///
+/// The discriminants are the wire values; `ytsaurus-rpc` re-exports this type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(i32)]
+pub enum Atomicity {
+    /// Writes commit atomically across tablets. The server's default.
+    #[default]
+    Full = 0,
+    /// No cross-tablet atomicity; the only mode an `atomicity=none` table
+    /// accepts.
+    None = 1,
+}
+
 /// Options for [`TableClient::lookup_rows`].
 #[derive(Debug, Clone, Default)]
 pub struct LookupOptions {

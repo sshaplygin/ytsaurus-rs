@@ -145,7 +145,10 @@ impl Packet {
 }
 
 /// What went wrong while decoding bytes off the wire.
+///
+/// A `match` on it needs a `_` arm: variants may be added.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PacketError {
     #[error("packet signature mismatch: expected {SIGNATURE:#x}, got {0:#x}")]
     Signature(u32),

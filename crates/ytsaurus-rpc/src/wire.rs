@@ -188,7 +188,10 @@ pub type Row = Vec<UnversionedValue>;
 pub type MaybeRow = Option<Row>;
 
 /// What went wrong reading or writing a rowset.
+///
+/// A `match` on it needs a `_` arm: variants may be added.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WireError {
     #[error("rowset is truncated: need {needed} more bytes at offset {offset}")]
     Truncated { offset: usize, needed: usize },
