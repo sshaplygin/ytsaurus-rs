@@ -1,10 +1,9 @@
 //! Reading one YSON value as a [`YsonValue`] straight from the tokens.
 //!
-//! [`crate::from_slice`] reads a `YsonValue` through serde, which presents an
-//! attributed value as a flat map whose `@` keys are the attributes and whose
-//! `$value` key is the body. A plain map key spelled `@x` or `$value` is then
-//! read as an attribute or a body. [`parse_value`] keeps attributes out of
-//! band, so every map key stays a map key.
+//! Attributes are read only from `<...>`, so every map key stays a map key,
+//! `@x` and `$value` included. [`parse_value`] reads a whole document this
+//! way; this crate's serde `Deserializer` reads a `YsonValue` with the same
+//! parser unless serde buffers the value first (see [`YsonValue`]).
 
 use std::collections::BTreeMap;
 
@@ -121,23 +120,66 @@ fn parse(
     format: YsonFormat,
     ordered: bool,
 ) -> Result<(bool, Read, Option<RepeatedKey>), YsonError> {
+    let mut lexer = YsonIterator::new(input, matches!(format, YsonFormat::Binary));
     let mut parser = Parser {
-        lexer: YsonIterator::new(input, matches!(format, YsonFormat::Binary)),
+        lexer: &mut lexer,
         repeated_key: None,
         ordered,
+        max_depth: MAX_DEPTH,
+        attributes_only: false,
     };
     let (top_level_attributes, read) = parser.value()?;
-    match parser.lexer.peek_byte() {
+    let repeated_key = parser.repeated_key;
+    match lexer.peek_byte() {
         Err(YsonError::Eof) => {}
         Ok(byte) => {
             return Err(YsonError::Custom(format!(
                 "trailing data after the value: byte {byte:#04x} at offset {}",
-                parser.lexer.pos()
+                lexer.pos()
             )));
         }
         Err(other) => return Err(other),
     }
-    Ok((top_level_attributes, read, parser.repeated_key))
+    Ok((top_level_attributes, read, repeated_key))
+}
+
+/// Reads the value at the lexer's position, which `max_depth` nodes may
+/// enclose, the value itself counted. A repeated key keeps its last value.
+pub(crate) fn read_value(
+    lexer: &mut YsonIterator<'_>,
+    max_depth: usize,
+) -> Result<YsonValue, YsonError> {
+    let mut parser = Parser {
+        lexer,
+        repeated_key: None,
+        ordered: false,
+        max_depth,
+        attributes_only: false,
+    };
+    Ok(parser.value()?.1.into_value())
+}
+
+/// Reads the attribute block at the lexer's position as a map, and leaves the
+/// value it belongs to unread. No block is an empty map. `max_depth` counts
+/// as [`read_value`]'s does, the block standing for the node.
+pub(crate) fn read_attributes(
+    lexer: &mut YsonIterator<'_>,
+    max_depth: usize,
+) -> Result<YsonValue, YsonError> {
+    if lexer.peek_byte()? != b'<' {
+        return Ok(YsonValue {
+            attributes: None,
+            node: YsonNode::Map(Map::new()),
+        });
+    }
+    let mut parser = Parser {
+        lexer,
+        repeated_key: None,
+        ordered: false,
+        max_depth,
+        attributes_only: true,
+    };
+    Ok(parser.value()?.1.into_value())
 }
 
 type Map = BTreeMap<Vec<u8>, YsonValue>;
@@ -241,14 +283,18 @@ enum Step {
     Done(YsonValue),
 }
 
-struct Parser<'a> {
-    lexer: YsonIterator<'a>,
+struct Parser<'l, 'a> {
+    lexer: &'l mut YsonIterator<'a>,
     repeated_key: Option<RepeatedKey>,
     /// Whether a top-level map is read as [`Kind::Entries`].
     ordered: bool,
+    /// How many nodes deep the value may nest, itself counted.
+    max_depth: usize,
+    /// Whether the value is an attribute block alone, read as a map.
+    attributes_only: bool,
 }
 
-impl Parser<'_> {
+impl Parser<'_, '_> {
     /// Reads one value and whether it has top-level attributes. Open
     /// containers are kept in `stack`, not in recursion, so no input can
     /// overflow the call stack; `stack.len()` is the depth of the node read
@@ -262,7 +308,7 @@ impl Parser<'_> {
         loop {
             step = match step {
                 Step::Node => {
-                    if stack.len() >= MAX_DEPTH {
+                    if stack.len() >= self.max_depth {
                         return Err(YsonError::Custom("Recursion limit exceeded".into()));
                     }
                     match self.lexer.next_token()? {
@@ -351,6 +397,14 @@ impl Parser<'_> {
                 Step::Close => {
                     let frame = stack.pop().expect("Close follows an open frame");
                     match frame.kind {
+                        Kind::Map {
+                            map,
+                            in_attributes: true,
+                            ..
+                        } if self.attributes_only && stack.is_empty() => Step::Done(YsonValue {
+                            attributes: None,
+                            node: YsonNode::Map(map),
+                        }),
                         Kind::Map {
                             map,
                             in_attributes: true,

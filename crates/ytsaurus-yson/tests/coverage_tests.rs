@@ -117,7 +117,7 @@ mod coverage_tests {
 
     #[test]
     fn test_yson_value_api() {
-        let input = b"{\"@attr\"=10; \"@name\"=\"foo\"; \"$value\"=42}";
+        let input = b"<attr=10; name=\"foo\">42";
         let val: YsonValue = from_slice(input, YsonFormat::Text).unwrap();
 
         assert_eq!(val.as_i64(), Some(42));
@@ -405,7 +405,11 @@ mod coverage_tests {
         let val_entity: YsonValue = from_slice(b"#", YsonFormat::Text).unwrap();
         assert_eq!(val_entity.node, YsonNode::Entity);
 
-        let yson_nested = "<a=1><b=2>content";
+        // One attribute block per value, as upstream's parser reads it
+        // (`yt/yt/core/yson/parser_detail.h`, `ParseNode`).
+        assert!(from_slice::<YsonValue>(b"<a=1><b=2>content", YsonFormat::Text).is_err());
+
+        let yson_nested = "<a=1;b=2>content";
         let val: YsonValue = from_slice(yson_nested.as_bytes(), YsonFormat::Text).unwrap();
         assert_eq!(val.attr("a").unwrap().as_i64(), Some(1));
         assert_eq!(val.attr("b").unwrap().as_i64(), Some(2));

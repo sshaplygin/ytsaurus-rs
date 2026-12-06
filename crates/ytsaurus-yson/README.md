@@ -126,17 +126,19 @@ would matter outside it.
    general. Use binary for numbers you care about, as jobs do.
 5. Nesting is capped at 256 nodes, the innermost counted, as upstream caps
    it; not configurable. Deeper documents fail with `Recursion limit
-   exceeded`. `from_slice` recurses once per level: at the cap a release
-   build takes under 512 KiB of stack, an unoptimised one up to 5 MiB, more
-   than a spawned thread's default 2 MiB (measured on macOS aarch64).
-   `parse_value` keeps its levels on the heap.
+   exceeded`. `from_slice` into a typed value recurses once per level: at
+   the cap a release build takes under 512 KiB of stack, an unoptimised one
+   up to 5 MiB, more than a spawned thread's default 2 MiB (measured on macOS
+   aarch64). A `YsonValue`, and `parse_value`, keep their levels on the heap.
 6. **`YsonValue`'s `Index` impl panics** on a missing key or a non-map value.
    Prefer `attr()` / `as_str()` / `as_i64()`, which return `Option`.
-7. **Through serde, a map key that starts with `@`, or the key `$value`, is
-   read as an attribute or as the body.** Attributes surface as fields named
-   `@name`, so `from_slice::<YsonValue>` reads `{"@type"=x}` as `#` with the
-   attribute `type`. [`parse_value`](src/tree.rs) reads attributes only from
-   `<...>` and gives a faithful `YsonValue`; it also reports a repeated key and
+7. **A `YsonValue` in an untagged or internally tagged enum, in an
+   adjacently tagged one whose content comes before the tag, or under
+   `#[serde(flatten)]`, reads a map key that starts with `@`, or `$value`, as
+   an attribute or as the body.** serde buffers such a value in the form typed
+   structs read, where attributes are fields named `@name`. Elsewhere a
+   `YsonValue` takes attributes only from `<...>`, as
+   [`parse_value`](src/tree.rs) does; that also reports a repeated key and
    top-level attributes.
 8. No `i128`/`u128` support. YSON has no such type; values outside
    `int64`/`uint64` are rejected at serialisation time.

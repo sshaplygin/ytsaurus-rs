@@ -8,6 +8,9 @@
   table. The counter synthesised for schemas without system columns is gone.
 - `\v` (0x0B) between records is whitespace, as it is to the YSON lexer: a
   control record after one was handed to the job as a row.
+- `Row::value` and reduce keys read a map key `@x` or `$value` as a key. A row
+  `<x=1>{"$value"=#}` or `<x=1>{"@key_switch"=%true}` is a row; it was dropped
+  as a control record or read as a key switch.
 
 ## 0.3.1 - 2026-08-16
 

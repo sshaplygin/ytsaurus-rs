@@ -103,8 +103,6 @@ fn fragment_to_rows(command: &str, body: &[u8]) -> Result<Vec<MaybeRow>> {
             }
         };
 
-        // Not `from_slice`: through serde, a map key `@x` or `$value` in an
-        // `any` value would be read as an attribute.
         let parsed =
             ytsaurus_yson::parse_entries(&rest[..length], ytsaurus_yson::YsonFormat::Binary)
                 .map_err(|error| ClientError::Decode {

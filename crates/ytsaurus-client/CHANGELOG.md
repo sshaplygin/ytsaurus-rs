@@ -56,6 +56,10 @@
   between rows is whitespace, as it is to the YSON lexer.
 - `select_rows_dynamic` names `select_rows` in a `Decode` error, not
   `lookup_rows`.
+- `get`, `get_as`, `execute_batch`, `read_table_rows`, and the lock, operation
+  and job readers read a map key that starts with `@`, or `$value`, into a
+  `YsonValue` as a key: `{"@type"=x}` was `#` with an attribute, and `$value`
+  beside another key failed with `Decode`.
 
 ## 0.3.1 - 2026-08-16
 
