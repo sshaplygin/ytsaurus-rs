@@ -336,8 +336,8 @@ Observed:
 
 A column of type `any` stores only `Any` or `Null` (observed on a local cluster, 25.4.260522002). Sources are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`.
 
-- Over RPC, a typed scalar (`Int64`, `String`, `Boolean`, `Composite`) in an `any` column is refused with 307. `Any` bytes are validated and stored as sent, so text YSON stays text.
-- Over HTTP, every value for an `any` column is stored as binary YSON, map key order kept: `EncodeUnversionedAnyValue` (`yt/yt/client/table_client/value_consumer.cpp:276-284`), nested values through a `TBufferedBinaryYsonWriter` (`table_consumer.cpp:190-208`). A top-level `#` becomes `Any("#")`: `enable_null_to_yson_entity_conversion` defaults to true (`config.cpp:396-397`, same directory).
+- Over RPC, a typed scalar (`Int64`, `String`, `Boolean`, `Composite`) in an `any` column is refused with 307. The proxy's `ModifyRows` does not look the schema up (`yt/yt/server/lib/rpc_proxy/api_service_impl_dynamic_tables.cpp:1308-1419`); the native transaction checks each row against it (`yt/yt/ytlib/api/native/transaction.cpp:878`), and an `any` column takes only `Any` there (`yt/yt/client/table_client/unversioned_row.cpp:1088-1091`). `Any` bytes are validated and stored as sent, so text YSON stays text.
+- Over HTTP, every value for an `any` column is stored as binary YSON, map key order kept. The driver wraps it, from the write schema `insert_rows` takes from the table mount cache (`yt/yt/client/driver/table_commands.cpp:1168-1188`): `EncodeUnversionedAnyValue` (`yt/yt/client/table_client/value_consumer.cpp:276-284`), nested values through a `TBufferedBinaryYsonWriter` (`table_consumer.cpp:190-208`). A top-level `#` becomes `Any("#")`: `enable_null_to_yson_entity_conversion` defaults to true (`config.cpp:396-397`, same directory).
 - With binary YSON output, `lookup_rows` and `select_rows` copy a stored `Any` into the answer unchanged (`OnRaw`, `yt/yt/library/formats/unversioned_value_yson_writer.cpp:69-71`; raw writes on for binary only, `format.cpp:80-84`). A value stored as text arrives as text tokens inside binary rows.
 
 ## Cypress: naming and locks

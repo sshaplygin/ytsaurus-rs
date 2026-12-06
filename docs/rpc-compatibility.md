@@ -101,9 +101,9 @@ to a `TCredentialsExt`.
   `Value::from_yson`, and a write of a `Value::Any` sends `Value::to_yson`,
   canonical binary YSON
   ([comparison](sdk-comparison.md#dynamic-tables-administration-the-rest)).
-  Writes still differ: a scalar is sent typed, as the client has no schema,
-  and the proxy refuses a typed scalar in an `any` column with 307, so a
-  scalar read from one has to be written back as
+  Writes still differ: a scalar is sent typed, with no schema lookup, as the
+  C++ and Go RPC clients send it. The proxy refuses a typed scalar in an
+  `any` column with 307, so a scalar read from one has to be written back as
   `Value::Any(value.to_yson()?)`; HTTP accepts both
   ([`any` columns](protocol-reference.md#any-columns)).
 - A `Composite` value (a `struct` or `variant` column) is read with the same
