@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **`SkiffRow::row_index` and `range_index` are `Option<i64>`, and `JobError`
+  is `#[non_exhaustive]`.** An index is `None` when the schema has no such
+  column, and `row_index` stays `None` until the stream sends one, as in the C++
+  reader. The counter synthesised for schemas without system columns is gone.
 - `\v` (0x0B) between records is whitespace, as it is to the YSON lexer: a
   control record after one was handed to the job as a row.
 

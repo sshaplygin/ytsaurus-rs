@@ -4,7 +4,7 @@
 //! control information is represented by named tuple fields at the beginning
 //! of the table schema: `$key_switch`, `$row_index`, and `$range_index`.
 //! [`SkiffJobReader`] removes those fields from the returned row and exposes
-//! their current values directly, mirroring the Go SDK decoder.
+//! their current values directly.
 
 use std::io::Read;
 
@@ -17,10 +17,16 @@ use crate::{JobError, Result};
 pub struct SkiffRow {
     /// Index of the input table that supplied this row.
     pub table_index: usize,
-    /// Index of this row in its table, as tracked by `$row_index`.
-    pub row_index: i64,
-    /// Index of the requested input range, as tracked by `$range_index`.
-    pub range_index: i64,
+    /// Index of this row in its table, from `$row_index`.
+    ///
+    /// `None` when the table's schema has no `$row_index`, or the stream has
+    /// not sent a value yet. After a `nothing`, the last value plus one.
+    pub row_index: Option<i64>,
+    /// Index of the requested input range, from `$range_index`.
+    ///
+    /// `None` when the table's schema has no `$range_index`; `Some(0)` until
+    /// the stream names a range.
+    pub range_index: Option<i64>,
     /// Whether this row starts a new reduce key group.
     pub key_switch: bool,
     value: Value,
@@ -81,7 +87,7 @@ impl<R: Read> SkiffJobReader<R> {
                 .expect("Format validates every table-schema reference");
             layouts.push(TableLayout::from_schema(index, schema)?);
         }
-        let state = vec![ControlState::default(); layouts.len()];
+        let state = layouts.iter().map(ControlState::initial).collect();
         Ok(Self {
             decoder: Decoder::new(input, format),
             layouts,
@@ -146,13 +152,6 @@ impl<R: Read> SkiffJobReader<R> {
             }
         }
 
-        // Go's decoder increments its per-table counter only when the schema
-        // has no system columns at all. With `$key_switch` but no
-        // `$row_index`, the reported index intentionally remains unchanged.
-        if layout.system_columns.is_empty() {
-            self.state[table_index].row_index = self.state[table_index].row_index.saturating_add(1);
-        }
-
         let state = self.state[table_index];
         Ok(Some(SkiffRow {
             table_index,
@@ -204,9 +203,13 @@ impl TableLayout {
 
         Ok(Self { system_columns })
     }
+
+    fn has(&self, column: SystemColumn) -> bool {
+        self.system_columns.contains(&column)
+    }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SystemColumn {
     KeySwitch,
     RowIndex,
@@ -277,10 +280,21 @@ fn optional_int64(schema: &Schema) -> bool {
     )
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+/// The indexes of one input table. `row_index` is unset until the stream sends
+/// one, as in the C++ reader.
+#[derive(Debug, Clone, Copy)]
 struct ControlState {
-    row_index: i64,
-    range_index: i64,
+    row_index: Option<i64>,
+    range_index: Option<i64>,
+}
+
+impl ControlState {
+    fn initial(layout: &TableLayout) -> Self {
+        Self {
+            row_index: None,
+            range_index: layout.has(SystemColumn::RangeIndex).then_some(0),
+        }
+    }
 }
 
 fn boolean_control(table: usize, column: &'static str, value: Value) -> Result<bool> {
@@ -292,15 +306,15 @@ fn boolean_control(table: usize, column: &'static str, value: Value) -> Result<b
 
 fn apply_row_index(state: &mut ControlState, table: usize, value: Value) -> Result<()> {
     match optional_index_value(table, "$row_index", value)? {
-        Some(index) => state.row_index = index,
-        None => state.row_index = state.row_index.saturating_add(1),
+        Some(index) => state.row_index = Some(index),
+        None => state.row_index = state.row_index.map(|index| index.saturating_add(1)),
     }
     Ok(())
 }
 
 fn apply_range_index(state: &mut ControlState, table: usize, value: Value) -> Result<()> {
     if let Some(index) = optional_index_value(table, "$range_index", value)? {
-        state.range_index = index;
+        state.range_index = Some(index);
     }
     Ok(())
 }
