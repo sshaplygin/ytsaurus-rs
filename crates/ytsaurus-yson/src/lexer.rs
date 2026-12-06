@@ -23,6 +23,13 @@ impl<'a> YsonIterator<'a> {
     }
 
     pub(crate) fn peek_byte(&mut self) -> Result<u8, YsonError> {
+        // Most cursors sit on a token already; skip nothing then.
+        if let Some(&byte) = self.input.get(self.pos)
+            && !is_space(byte)
+            && byte != b'/'
+        {
+            return Ok(byte);
+        }
         self.skip_ignored();
         if self.pos >= self.input.len() {
             return Err(YsonError::Eof);
@@ -40,12 +47,44 @@ impl<'a> YsonIterator<'a> {
     /// copies stored `any` bytes into a binary response unchanged, and those
     /// bytes may have been written as text. Text mode reads text only.
     pub(crate) fn next_token(&mut self) -> Result<Token<'a>, YsonError> {
+        // Binary input is markers and structural bytes, read here directly;
+        // whitespace and text tokens take the general path.
+        if self.is_binary
+            && let Some(&byte) = self.input.get(self.pos)
+        {
+            let token = match byte {
+                0x01..=0x06 => return self.parse_binary_token(),
+                b'#' => Token::Entity,
+                b'<' => Token::BeginAttributes,
+                b'>' => Token::EndAttributes,
+                b'[' => Token::BeginList,
+                b']' => Token::EndList,
+                b'{' => Token::BeginMap,
+                b'}' => Token::EndMap,
+                b'=' => Token::KeyValueSeparator,
+                b';' => Token::ItemSeparator,
+                _ => return self.next_mixed_token(),
+            };
+            self.pos += 1;
+            return Ok(token);
+        }
+        self.skip_ignored();
+        if self.pos >= self.input.len() {
+            return Err(YsonError::Eof);
+        }
+        self.parse_text_token()
+    }
+
+    /// Binary mode, cursor on whitespace or a text token: skips the
+    /// whitespace and reads whichever token follows.
+    #[inline(never)]
+    fn next_mixed_token(&mut self) -> Result<Token<'a>, YsonError> {
         self.skip_ignored();
         if self.pos >= self.input.len() {
             return Err(YsonError::Eof);
         }
         match self.input[self.pos] {
-            0x01..=0x06 if self.is_binary => self.parse_binary_token(),
+            0x01..=0x06 => self.parse_binary_token(),
             _ => self.parse_text_token(),
         }
     }
