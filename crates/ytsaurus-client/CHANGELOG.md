@@ -8,7 +8,7 @@
   arm.
 - The struct variants of `ClientError` are `#[non_exhaustive]`, and a pattern on
   one must have `..`. A struct expression in a different crate does not make
-  one, as it did in 0.2.5. The new `ClientError::decode` and `io` make `Decode`
+  one, as it did in 0.3.1. The new `ClientError::decode` and `io` make `Decode`
   and `Io`.
 - `insert_rows_dynamic` and `delete_rows_dynamic` have one more parameter,
   `&InsertOptions` or `&DeleteOptions`. They send `update` and `atomicity` when
