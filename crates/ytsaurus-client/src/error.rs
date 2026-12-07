@@ -345,7 +345,7 @@ fn streaming_advice(command: &str) -> &'static str {
     }
 }
 
-fn body_hint(body: &str) -> String {
+pub(crate) fn body_hint(body: &str) -> String {
     if body.trim().is_empty() {
         String::new()
     } else {

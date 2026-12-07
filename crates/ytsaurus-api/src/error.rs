@@ -160,6 +160,38 @@ impl Error {
         }
     }
 
+    /// Makes a cluster refusal with a message that you give. It keeps the
+    /// error of the transport as the source.
+    ///
+    /// Use this constructor when the text of `source` starts with the name of
+    /// the operation. Then the `Display` text of the result shows the
+    /// operation one time. [`Error::cluster_from`] sets the message to the
+    /// text of `source`.
+    ///
+    /// ```
+    /// use ytsaurus_api::Error;
+    ///
+    /// let source = std::io::Error::other("insert_rows: cluster error 1: refused");
+    /// let error = Error::cluster_with_source("insert_rows", "cluster error 1: refused", [1], source);
+    /// assert_eq!(error.to_string(), "insert_rows failed: cluster error 1: refused");
+    /// assert!(std::error::Error::source(&error).is_some());
+    /// ```
+    pub fn cluster_with_source(
+        operation: impl Into<String>,
+        message: impl Into<String>,
+        codes: impl IntoIterator<Item = i32>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        let codes: Vec<i32> = codes.into_iter().collect();
+        Self::Cluster {
+            operation: operation.into(),
+            message: message.into(),
+            code: codes.first().copied(),
+            codes,
+            source: Some(Box::new(source)),
+        }
+    }
+
     /// Builds a transport failure.
     pub fn transport(operation: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Transport {
@@ -314,6 +346,21 @@ mod tests {
         assert!(
             described.contains("the underlying thing broke"),
             "the transport's own error must not be thrown away: {described}"
+        );
+    }
+
+    #[test]
+    fn a_cluster_refusal_with_a_message_keeps_its_source_and_codes() {
+        let error =
+            Error::cluster_with_source("lookup_rows", "cluster error 1", [1, 500], Underlying);
+        assert_eq!(error.to_string(), "lookup_rows failed: cluster error 1");
+        assert_eq!(error.code(), Some(codes::GENERIC));
+        assert_eq!(error.codes(), [1, 500]);
+        assert!(!error.is_retryable());
+        assert!(
+            describe(&error).contains("caused by: the underlying thing broke"),
+            "{}",
+            describe(&error)
         );
     }
 

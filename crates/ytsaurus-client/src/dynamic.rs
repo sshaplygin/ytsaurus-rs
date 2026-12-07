@@ -346,10 +346,15 @@ fn atomicity_name(atomicity: Atomicity) -> &'static str {
 ///   certificate.
 fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
     let retriable = crate::retry::is_retriable(&error);
+    // The interface's Display names the operation, so each message drops this
+    // crate's `command: ` prefix rather than show it twice. A refusal keeps the
+    // `ClientError` as its source.
     match &error {
         // Callers of the interface match YTsaurus codes whatever the transport;
         // HTTP's i64 narrows to RPC's int32, which holds the same codes.
-        ClientError::Cluster { code, raw, .. } => {
+        ClientError::Cluster {
+            code, message, raw, ..
+        } => {
             let outer = i32::try_from(*code).ok();
             let codes = crate::retry::raw_codes(raw);
             // The interface's `code` is the first of `codes`: the document's
@@ -358,18 +363,18 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
                 (Some(outer), Some(first)) if outer == *first => codes,
                 _ => outer.into_iter().collect(),
             };
-            ytsaurus_api::Error::cluster_from(operation, codes, error)
+            let message = format!("cluster error {code}: {message}");
+            ytsaurus_api::Error::cluster_with_source(operation, message, codes, error)
         }
-        ClientError::Http { .. } if !retriable => {
-            ytsaurus_api::Error::cluster_from(operation, None, error)
+        ClientError::Http { status, body, .. } if !retriable => {
+            let message = format!("unexpected HTTP {status}{}", crate::error::body_hint(body));
+            ytsaurus_api::Error::cluster_with_source(operation, message, None, error)
         }
         ClientError::BoundTransaction { .. } => ytsaurus_api::Error::unsupported(
             ytsaurus_api::Transport::Http,
             "dynamic-table calls from a client bound to a transaction; \
              use a client with none bound",
         ),
-        // The interface's Display names the operation, so the message drops
-        // this crate's `command: ` prefix rather than show it twice.
         ClientError::Encode { reason, .. } => {
             ytsaurus_api::Error::conversion(operation, format!("refused before sending: {reason}"))
         }

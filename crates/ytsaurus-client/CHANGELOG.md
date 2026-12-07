@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- Through `TableClient`, the `message` of `Error::Cluster` does not start with
+  the operation name, and the `Display` text shows the name one time:
+  `insert_rows failed: cluster error 1: ...`. The `ClientError` is the `source`,
+  as before.
+
 ## 0.4.0 - 2026-12-07
 
 ### Breaking changes

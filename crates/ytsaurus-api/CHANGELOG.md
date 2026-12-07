@@ -8,6 +8,13 @@ this crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This crate is **pre-release**: the interface both transports implement has not
 settled, the version is 0.x, and the API may change in a patch release.
 
+## Unreleased
+
+### Other changes
+
+- `Error::cluster_with_source` is new. It makes an `Error::Cluster` with a
+  message that you give, and it keeps the error of the transport as `source`.
+
 ## 0.4.0 - 2026-12-07
 
 ### Breaking changes
