@@ -1,25 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-07
+
+### Breaking changes
 
 - `Event`, `WorkerReader`, `WorkerEvent`, `WorkerRow` and `WorkerWriter` are
   `#[non_exhaustive]`, and so is each struct variant of `JobError`: a `match`
   needs a `_` arm, a variant pattern `..`, and only this crate builds a variant.
   A `YsonFormat` this version does not know is `UnsupportedDataFormat`.
-- A row written again after the sink refused its table switch is preceded by the
-  switch; it was written without it, into the previous table.
-- **`SkiffRow::row_index` and `range_index` are `Option<i64>`, and `JobError`
-  is `#[non_exhaustive]`.** An index is `None` when the schema has no such
+- `SkiffRow::row_index` and `range_index` are `Option<i64>`, and `JobError`
+  is `#[non_exhaustive]`. An index is `None` when the schema has no such
   column, and `row_index` stays `None` until the stream sends one for the row's
   table. The counter synthesised for schemas without system columns is gone.
+- `Row::parse` reads a newtype struct from its inner value: `5` into
+  `struct UserId(i64)` failed and `[5]` read, now the reverse. An
+  `Option<YsonValue>` keeps the value's attributes: `<a=1>5` was `Some(5)`.
+
+### Other changes
+
+- A row written again after the sink refused its table switch is preceded by the
+  switch; it was written without it, into the previous table.
 - `\v` (0x0B) between records is whitespace, as it is to the YSON lexer: a
   control record after one was handed to the job as a row.
 - `Row::value` and reduce keys read a map key `@x` or `$value` as a key. A row
   `<x=1>{"$value"=#}` or `<x=1>{"@key_switch"=%true}` is a row; it was dropped
   as a control record or read as a key switch.
-- `Row::parse` reads a newtype struct from its inner value: `5` into
-  `struct UserId(i64)` failed and `[5]` read, now the reverse. An
-  `Option<YsonValue>` keeps the value's attributes: `<a=1>5` was `Some(5)`.
 
 ## 0.3.1 - 2026-08-16
 

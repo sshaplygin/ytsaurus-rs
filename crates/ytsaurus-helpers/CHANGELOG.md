@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0 - 2026-12-07
+
+No changes to this crate beyond the version, which tracks the workspace.
+
 ## 0.3.1 - 2026-08-16
 
 No changes to this crate beyond the version, which tracks the workspace.

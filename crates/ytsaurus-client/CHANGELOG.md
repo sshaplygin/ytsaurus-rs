@@ -1,29 +1,45 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-07
+
+### Breaking changes
 
 - `OperationType` is `#[non_exhaustive]`: a `match` on it needs a `_` arm. So is
   each struct variant of `ClientError`: a pattern on one needs `..`, and unlike in
   0.2.5 a struct expression cannot build one outside this crate. Added
   `ClientError::decode` and `ClientError::io` for callers that build those two.
-- **`insert_rows_dynamic` and `delete_rows_dynamic` take `&InsertOptions` and
-  `&DeleteOptions`**, sending `update` and `atomicity` when set.
+- `insert_rows_dynamic` and `delete_rows_dynamic` take `&InsertOptions` and
+  `&DeleteOptions`, sending `update` and `atomicity` when set.
   `Error::Cluster` from `TableClient` carries every code of the nested error.
-- **`ColumnType`, `OperationInfo`, `OperationStatus`, `OperationList`,
+- `ColumnType`, `OperationInfo`, `OperationStatus`, `OperationList`,
   `OperationEvent`, `JobInfo`, `JobFailure`, `Lock` and `CachedFile` are
-  `#[non_exhaustive]`.** Fields stay readable; a `match` on `ColumnType` needs a
+  `#[non_exhaustive]`. Fields stay readable; a `match` on `ColumnType` needs a
   `_` arm, and destructuring one of the structs needs `..`.
 - Rows from `lookup_rows_dynamic` and `select_rows_dynamic`, and so from
   `TableClient` over HTTP, keep the server's column order, as over RPC: the
   schema's, the select list's or that of `LookupOptions::columns`. They were
   sorted by name. A repeated column keeps its first position and last value.
+- `BatchRequest::raw` refuses `insert_rows` and `delete_rows` parts, as it
+  refuses `write_table`.
+- Through `TableClient`, only a failure this client would retry is
+  retryable: `Decode` is `Error::Conversion`, a timeout `Error::Timeout`, and
+  `Config`, `Redirected`, `ResponseTooLarge` or a refused certificate
+  `Error::Local`; all were `Error::Transport`.
+- A value refused before sending (a `Value::Any` that is not one YSON value, an
+  attribute that does not encode, an incomplete Skiff stream) is the new
+  `ClientError::Encode`, "refused before sending", naming the command. It was
+  `Decode`, whose message said a response could not be decoded.
+- `get_as` and `read_table_rows` read a newtype struct from its inner value:
+  `5` into `struct UserId(i64)` failed and `[5]` read, now the reverse. An
+  `Option<YsonValue>` keeps the value's attributes: `<a=1>5` was `Some(5)`.
+
+### Other changes
+
 - `select_rows_dynamic` sends `SelectOptions::fail_on_incomplete_result` as the
   `fail_on_incomplete_result` parameter when it is set.
 - `insert_rows_dynamic` and `delete_rows_dynamic` go to a heavy proxy, as the
   lookup and select methods do; a control proxy answers them with 503. A
   refused redirect of any of the four now advises a heavy proxy.
-- `BatchRequest::raw` refuses `insert_rows` and `delete_rows` parts, as it
-  refuses `write_table`.
 - `start_transaction` counts the first ping from when the start was sent, and
   pings before returning when a slow or retried start left that ping due. A
   transaction that expired during the start's retries is now an error, not a
@@ -43,14 +59,6 @@
   the `*_rows_dynamic` methods and `raw_command` alike, with the new
   `ClientError::BoundTransaction` (`Error::Unsupported` through `TableClient`)
   before sending: over HTTP the proxy answered 11000 to each of them.
-- Through `TableClient`, only a failure this client would retry is
-  retryable: `Decode` is `Error::Conversion`, a timeout `Error::Timeout`, and
-  `Config`, `Redirected`, `ResponseTooLarge` or a refused certificate
-  `Error::Local`; all were `Error::Transport`.
-- A value refused before sending (a `Value::Any` that is not one YSON value, an
-  attribute that does not encode, an incomplete Skiff stream) is the new
-  `ClientError::Encode`, "refused before sending", naming the command. It was
-  `Decode`, whose message said a response could not be decoded.
 - Lookups and selects read a row whose `any` value is stored as text, as RPC
   clients store it; it failed with "Invalid binary marker". Values map through
   `Value::from_yson_value` and `to_yson_value`, which also refuse a
@@ -64,9 +72,6 @@
   and job readers read a map key that starts with `@`, or `$value`, into a
   `YsonValue` as a key: `{"@type"=x}` was `#` with an attribute, and `$value`
   beside another key failed with `Decode`.
-- `get_as` and `read_table_rows` read a newtype struct from its inner value:
-  `5` into `struct UserId(i64)` failed and `[5]` read, now the reverse. An
-  `Option<YsonValue>` keeps the value's attributes: `<a=1>5` was `Some(5)`.
 
 ## 0.3.1 - 2026-08-16
 

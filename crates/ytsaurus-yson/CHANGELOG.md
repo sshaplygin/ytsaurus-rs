@@ -6,7 +6,9 @@ All notable changes to this fork are recorded here.
 Recording modifications is a condition of the Apache-2.0 licence (section 4b), and the
 list below is that record: everything that differs from upstream `ba2044c`.
 
-## Unreleased
+## 0.4.0 - 2026-12-07
+
+### Breaking changes
 
 - `#[non_exhaustive]`: `YsonError` and its `UnexpectedToken` (`src/error.rs`), `ParsedValue`,
   `RepeatedKey`, `Entries::Map` (`src/tree.rs`), `YsonFormat` (`src/ser.rs`; new `name`). A `match`
@@ -20,6 +22,9 @@ list below is that record: everything that differs from upstream `ba2044c`.
   `Option<WithAttributes<..>>` or an `Option` of a struct with `@` fields keeps `a=1`; an
   untagged enum or other `T` read with `deserialize_any` on `<a=1>5` or `<>5`, or a second
   `<...>`, is `T`'s error. `#` and `<...>#` stay `None` for every `T`, `YsonValue` included.
+
+### Other changes
+
 - `Option<T>` finds `#` past an attribute block by scanning it and rewinding (`YsonIterator`,
   `src/lexer.rs`, is `Copy`); the blocks nested in it are recorded (`src/scan.rs`), so an
   `Option` inside one does not scan it again. Tests: `tests/option_and_newtype_tests.rs`.

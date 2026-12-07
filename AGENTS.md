@@ -118,6 +118,12 @@ the countable part in CI; the rest is on review.
 7. Length. A CHANGELOG entry is at most four lines. An item's rustdoc is its
    contract (what it does, `# Errors`, `# Panics`, an example); past 25 lines
    the rest belongs in `docs/`. Bold marks a warning, not emphasis.
+8. A CHANGELOG release section has two subsections. `### Breaking changes`
+   holds every entry that makes code or data handling that worked against the
+   previous release change: a signature or type, a rename or removal,
+   `#[non_exhaustive]`, a behaviour the caller must react to. `### Other
+   changes` holds the rest. An empty one is left out. The subsection marks a
+   breaking change; bold does not.
 
 `scripts/prose_budget.json` holds the counts for files still over the
 defaults. Budgets only go down: `--tighten` lowers them after a cleanup.

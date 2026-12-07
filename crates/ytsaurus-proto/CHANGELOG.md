@@ -9,6 +9,10 @@ This crate is **pre-release**, and its contents are generated: what changes here
 is which upstream `.proto` files are compiled and which submodule commit they
 are taken from.
 
+## 0.4.0 - 2026-12-07
+
+No changes to this crate beyond the version, which tracks the workspace.
+
 ## 0.3.1 - 2026-08-16
 
 No changes to this crate beyond the version, which tracks the workspace.

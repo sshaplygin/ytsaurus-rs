@@ -10,7 +10,7 @@ worker without a Python installation.
 
 ```toml
 [dependencies]
-ytsaurus-client = "0.3"
+ytsaurus-client = "0.4"
 ```
 
 ```rust

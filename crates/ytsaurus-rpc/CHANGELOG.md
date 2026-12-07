@@ -11,7 +11,9 @@ This crate is **pre-release**. The ship gates in
 in a patch release. The scope is deliberately narrow: transactions,
 `lookup_rows`, `select_rows` and `modify_rows`, not the other 150 request types.
 
-## Unreleased
+## 0.4.0 - 2026-12-07
+
+### Breaking changes
 
 - `RowModificationType`, `Value`, `ValueType`, `rpc::MessageType` and
   `bus::packet::PacketType` are `#[non_exhaustive]`: a `match` on one needs a
@@ -21,26 +23,39 @@ in a patch release. The scope is deliberately narrow: transactions,
   `guid::ParseGuidError` are `#[non_exhaustive]`: a pattern on one needs `..`.
   Build the first two with `new`. `ParseGuidError` can no longer be built
   outside this crate.
-- **`Transaction` has no lifetime: it owns a clone of the `Client` that started
-  it**, so it can move into a spawned task. `Client` is `Clone`; clones share
+- `Transaction` has no lifetime: it owns a clone of the `Client` that started
+  it, so it can move into a spawned task. `Client` is `Clone`; clones share
   the connection.
-- **`Error`, `WireError`, `PacketError` and `Error`'s struct variants are
-  `#[non_exhaustive]`.** Added `YtError::codes`.
-- Added `client::SelectOptions::fail_on_incomplete_result`, sent in
-  `TReqSelectRows` only when set: `Some(false)` silently cuts the output and
-  the input at their limits instead of failing with 1710 or 1709. Added the
-  `codes` for both; `blocking::Client` passes the interface's option through.
+- `Error`, `WireError`, `PacketError` and `Error`'s struct variants are
+  `#[non_exhaustive]`. Added `YtError::codes`.
 - `YtError` is `#[non_exhaustive]`: its fields can be read, but outside this
   crate it is built only by `YtError::from_proto`. `blocking::Client` refuses a
   `Value` variant it does not know with `Error::Conversion` before sending.
-- **`StartTransactionOptions`, `LookupOptions` and `SelectOptions` are
+- `StartTransactionOptions`, `LookupOptions` and `SelectOptions` are
   `#[non_exhaustive]`, with `with_*` setters. `LookupOptions::column_filter` is
-  now `columns: Vec<String>`, and the type has no lifetime.** `Atomicity` is
+  now `columns: Vec<String>`, and the type has no lifetime. `Atomicity` is
   `ytsaurus_api::Atomicity`.
 - `blocking::Client` takes the new write options and refuses `update =
   Some(false)` with `Unsupported`; its `Error::Cluster` carries every code of
   the nested error. Calls from several threads are correct and overlap on the
   one connection.
+- Through `TableClient`, a rowset that does not encode or decode is
+  `Error::Conversion`, and a malformed packet, protobuf or protocol answer
+  `Error::Local`; both were a retryable `Error::Transport`.
+- Reads changed: `Any` and `Composite` decode with `Value::from_yson`, as
+  over HTTP. A stored scalar is the scalar (`Int64(2)`, not
+  `Any(b"\x02\x04")`), `#` is `Null`, a list or a map is binary YSON with
+  sorted keys; bytes that do not parse are `Error::Conversion`.
+- A row read from an `any` column holding a scalar no longer writes back
+  unchanged: the scalar is sent typed, and the proxy refuses a typed scalar
+  in an `any` column with 307. Send `Value::Any(value.to_yson()?)` there.
+
+### Other changes
+
+- Added `client::SelectOptions::fail_on_incomplete_result`, sent in
+  `TReqSelectRows` only when set: `Some(false)` silently cuts the output and
+  the input at their limits instead of failing with 1710 or 1709. Added the
+  `codes` for both; `blocking::Client` passes the interface's option through.
 - Through `TableClient`, an error names the method called, as over HTTP: a
   failed commit of a write outside a transaction named `commit_transaction`.
   A row that cannot be sent no longer starts a transaction first.
@@ -48,19 +63,9 @@ in a patch release. The scope is deliberately narrow: transactions,
   aborts the tablet transaction it started, which stayed open on the proxy
   until its timeout. The caller gets the write's error, whatever the abort
   answers.
-- Through `TableClient`, a rowset that does not encode or decode is
-  `Error::Conversion`, and a malformed packet, protobuf or protocol answer
-  `Error::Local`; both were a retryable `Error::Transport`.
 - A `Value::Any` is sent as canonical binary YSON (`Value::to_yson`), as HTTP
   stores it. One that is not one YSON value, has top-level attributes or
   repeats a map key is refused before sending with `Error::Conversion`.
-- **Reads changed:** `Any` and `Composite` decode with `Value::from_yson`, as
-  over HTTP. A stored scalar is the scalar (`Int64(2)`, not
-  `Any(b"\x02\x04")`), `#` is `Null`, a list or a map is binary YSON with
-  sorted keys; bytes that do not parse are `Error::Conversion`.
-- **A row read from an `any` column holding a scalar no longer writes back
-  unchanged:** the scalar is sent typed, and the proxy refuses a typed scalar
-  in an `any` column with 307. Send `Value::Any(value.to_yson()?)` there.
 
 ## 0.3.1 - 2026-08-16
 
