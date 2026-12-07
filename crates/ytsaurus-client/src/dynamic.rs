@@ -346,9 +346,9 @@ fn atomicity_name(atomicity: Atomicity) -> &'static str {
 ///   certificate.
 fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
     let retriable = crate::retry::is_retriable(&error);
-    // The interface's Display names the operation, so each message drops this
-    // crate's `command: ` prefix rather than show it twice. A refusal keeps the
-    // `ClientError` as its source.
+    // The interface's Display shows the operation. Thus the two arms that make
+    // `Cluster` remove this crate's `command: ` prefix from the message, and
+    // the operation shows one time. Each keeps the `ClientError` as its source.
     match &error {
         // Callers of the interface match YTsaurus codes whatever the transport;
         // HTTP's i64 narrows to RPC's int32, which holds the same codes.

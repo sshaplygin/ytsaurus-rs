@@ -4,10 +4,10 @@
 
 ### Breaking changes
 
-- Through `TableClient`, the `message` of `Error::Cluster` does not start with
-  the operation name, and the `Display` text shows the name one time:
-  `insert_rows failed: cluster error 1: ...`. The `ClientError` is the `source`,
-  as before.
+- Through `TableClient`, the `message` of `ytsaurus_api::Error::Cluster` does
+  not start with the operation name: `insert_rows failed: cluster error 1: ...`.
+  This is also true for an HTTP status with no error document. The
+  `ClientError` is the `source`, as before.
 
 ## 0.4.0 - 2026-12-07
 
