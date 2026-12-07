@@ -610,9 +610,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "plotters"
@@ -1633,7 +1633,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xtask"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "prost-build",
  "protoc-bin-vendored",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "ytsaurus-api"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "ytsaurus-client"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "flate2",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "ytsaurus-format"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "ytsaurus-skiff",
  "ytsaurus-yson",
@@ -1681,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "ytsaurus-helpers"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "ytsaurus-job"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "serde",
@@ -1706,14 +1706,14 @@ dependencies = [
 
 [[package]]
 name = "ytsaurus-proto"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "prost",
 ]
 
 [[package]]
 name = "ytsaurus-rpc"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "proptest",
@@ -1727,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "ytsaurus-skiff"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "thiserror 2.0.19",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "ytsaurus-yson"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "itoa",

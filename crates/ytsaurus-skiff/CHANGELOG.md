@@ -10,13 +10,15 @@ This crate is **pre-release**. It is on crates.io because `ytsaurus-job` and
 [docs/skiff-compatibility.md](../../docs/skiff-compatibility.md) are still not
 all green, and the API may change in a patch release.
 
-## Unreleased
+## 0.4.0 - 2026-12-07
 
-- `SchemaError` and `CodecError` are `#[non_exhaustive]`, and so is each of
-  their struct variants: a `match` on either needs a `_` arm, a pattern on a
-  struct variant needs `..`, and only this crate builds one.
-- **`WireType` and `Value` are `#[non_exhaustive]`: a `match` on either needs a
-  `_` arm.**
+### Breaking changes
+
+- `SchemaError`, `CodecError` and their struct variants are `#[non_exhaustive]`.
+  A `match` on one of the two must have a `_` arm, and a pattern on a struct
+  variant must have `..`. Only this crate can make a struct variant.
+- `WireType` and `Value` are `#[non_exhaustive]`, and a `match` on one of the
+  two must have a `_` arm.
 
 ## 0.3.1 - 2026-08-16
 

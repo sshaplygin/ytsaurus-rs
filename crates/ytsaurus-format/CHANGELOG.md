@@ -8,6 +8,10 @@ this crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This crate is **pre-release**, a status it inherits from
 [`ytsaurus-skiff`](../ytsaurus-skiff/), which it re-exports.
 
+## 0.4.0 - 2026-12-07
+
+This crate has no changes of its own.
+
 ## 0.3.1 - 2026-08-16
 
 No changes to this crate beyond the version, which tracks the workspace.

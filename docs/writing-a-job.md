@@ -36,12 +36,12 @@ Add a binary to `examples/` (or your own crate):
 
 ```toml
 [dependencies]
-ytsaurus-job = "0.3"
+ytsaurus-job = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 
 # Only if the same binary should also launch the operation; see §3.
-ytsaurus-client = { version = "0.3", default-features = false }
+ytsaurus-client = { version = "0.4", default-features = false }
 ```
 
 `default-features = false` drops TLS, whose stack needs a C toolchain to

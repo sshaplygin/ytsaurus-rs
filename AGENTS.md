@@ -88,9 +88,10 @@ MapReduce workers in Rust, is secondary to the clients.
 
 ## Writing
 
-Applies to everything committed or published: docs, rustdoc, comments,
-CHANGELOGs, commit messages and PR bodies. `scripts/check_prose.py` enforces
-the countable part in CI; the rest is on review.
+These rules are for all text that you commit or publish: documentation,
+rustdoc, comments, CHANGELOGs, commit messages, PR bodies, tag messages and
+release notes. `scripts/check_prose.py` enforces the countable part in CI; the
+rest is on review.
 
 1. One home per fact. Protocol and cluster behaviour:
    [docs/protocol-reference.md](docs/protocol-reference.md). Measurements and
@@ -118,6 +119,21 @@ the countable part in CI; the rest is on review.
 7. Length. A CHANGELOG entry is at most four lines. An item's rustdoc is its
    contract (what it does, `# Errors`, `# Panics`, an example); past 25 lines
    the rest belongs in `docs/`. Bold marks a warning, not emphasis.
+8. A CHANGELOG release section has two subsections. `### Breaking changes`
+   contains each entry for which code or data processing that operated with
+   the previous release must change. Examples are a changed signature, type or
+   name, a removed item, `#[non_exhaustive]`, and input that the previous
+   release accepted but this release does not accept. Other examples are input
+   for which this release gives a different value, and a change for which the
+   caller must do something. `### Other changes` has all other entries. An
+   empty subsection is not in the section, and a crate with no changes of its
+   own has one line that says so.
+9. Write all new and changed documentation and release text to the rules of
+   ASD-STE100 Simplified Technical English, Issue 9. Release text is the
+   release sections of a CHANGELOG, the descriptions of release pull requests,
+   tag messages and release notes. Do not copy text from one place into a
+   different place: give a link to the one home of the fact (rule 1). Text
+   that is not written to these rules stays as it is until you change it.
 
 `scripts/prose_budget.json` holds the counts for files still over the
 defaults. Budgets only go down: `--tighten` lowers them after a cleanup.

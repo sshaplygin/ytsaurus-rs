@@ -8,46 +8,57 @@ this crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This crate is **pre-release**: the interface both transports implement has not
 settled, the version is 0.x, and the API may change in a patch release.
 
-## Unreleased
+## 0.4.0 - 2026-12-07
 
-- `Transport` is `#[non_exhaustive]`: a `match` on what `TableClient::transport`
-  or `Error::Unsupported` reports needs a `_` arm.
-- **`TableClient` requires `Send + Sync` and `TableTransaction` requires
-  `Send`**, so the box either constructor returns can be shared across threads;
-  an implementation that is not `Send` no longer compiles.
-- **`insert_rows`, `delete_rows` and `start_transaction` take `&InsertOptions`,
-  `&DeleteOptions` and `&StartTransactionOptions`.** Added `Atomicity`, which
-  `ytsaurus-rpc` re-exports: `atomicity` makes an `atomicity=none` table
-  writable, and `update` chooses what an omitted column becomes.
-- **`LookupOptions` and `SelectOptions` are `#[non_exhaustive]`**: build them
-  from `Default` and the `with_*` setters. **`SelectOptions::limit` is now
-  `output_row_limit`.** Past it the query fails with code 1710; it does not
-  truncate.
-- Added `Error::codes` and `Error::has_code`, which search the whole nested
-  error, and a constructor for every variant. **Each variant is
-  `#[non_exhaustive]`; `Conversion` is a struct variant with `operation`,
-  `message` and `source`.**
-- `Error::cluster` and `Error::cluster_from` take the codes as `impl
-  IntoIterator<Item = i32>`, where they took `Option<i32>`; `None` and
-  `Some(code)` still compile. `Error::Conversion` displays as `{operation}:
-  {message}`. Added `BoxError`, the type of every `source`.
-- Added `SelectOptions::fail_on_incomplete_result`, sent only when set:
-  `Some(false)` silently cuts output and input at their limits instead of
-  failing with 1710 or 1709. Added `codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED`
-  (1709) and `QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED` (1710).
-- `Value` is `#[non_exhaustive]`, so a later variant is not a breaking change:
-  a `match` on it outside this crate needs a `_` arm.
-- Added `Error::Local`, a refusal in the caller's process that will repeat,
-  and `Error::local_from`. **`Error` is now `#[non_exhaustive]`: a `match` on
-  it needs a `_` arm.**
-- Added `Value::from_yson`, `from_yson_value`, `to_yson` and `to_yson_value`:
-  one YSON mapping for both transports. `ytsaurus-api` now depends on
-  `ytsaurus-yson`.
-- A `Value::Any` with top-level attributes or a repeated map key is refused
-  with `Error::Conversion`. On read, top-level attributes are dropped and a
-  repeated key keeps its last value.
-- Only `<...>` holds attributes: a map key `@x` or `$value` in a `Value::Any` is
-  a key. A value may nest 256 levels deep, as upstream allows.
+### Breaking changes
+
+- `Transport` is `#[non_exhaustive]`. `TableClient::transport` and
+  `Error::Unsupported` give a `Transport`, and a `match` on it must have a `_`
+  arm.
+- `TableClient` must be `Send + Sync`, and `TableTransaction` must be `Send`.
+  Thus, threads can share the box that `ytsaurus_client::create_client` or
+  `create_rpc_client` returns. An implementation that is not `Send` does not
+  compile.
+- `insert_rows`, `delete_rows` and `start_transaction` have one more parameter:
+  `&InsertOptions`, `&DeleteOptions` and `&StartTransactionOptions`. `atomicity`
+  lets you write an `atomicity=none` table, and `update` sets the result for a
+  column that is not in the row. `Atomicity` is new.
+- `LookupOptions` and `SelectOptions` are `#[non_exhaustive]`. You make them
+  with `Default` and the `with_*` setters. `SelectOptions::limit` has the new
+  name `output_row_limit`. If the output has more rows than this limit, the
+  query gives error 1710, not only the rows up to the limit.
+- `Error::codes` and `Error::has_code` are new, and they examine all levels of
+  the nested error. Each variant of `Error` has a constructor and is
+  `#[non_exhaustive]`. `Conversion` is a struct variant with the fields
+  `operation`, `message` and `source`.
+- `Error::cluster` and `Error::cluster_from` get the codes as
+  `impl IntoIterator<Item = i32>`, not as `Option<i32>`. The arguments `None`
+  and `Some(code)` compile as before. The `Display` text of `Error::Conversion`
+  is `{operation}: {message}`. The new `BoxError` is the type of each `source`.
+- `Value` is `#[non_exhaustive]`, thus a new variant in a subsequent release is
+  not a breaking change. A `match` on `Value` in a different crate must have a
+  `_` arm.
+- `Error::Local` and `Error::local_from` are new. `Error::Local` is an error in
+  the process of the caller that occurs again if the caller tries again. `Error`
+  is also `#[non_exhaustive]`, with the same result for a `match` as for
+  `Transport`.
+
+### Other changes
+
+- `SelectOptions::fail_on_incomplete_result` is new. A transport sends it only
+  if you set it. If it is `Some(false)`, the output and the input stop at their
+  limits, with no error `codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED` (1710) or
+  `QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED` (1709). These two constants are new.
+- `Value::from_yson`, `from_yson_value`, `to_yson` and `to_yson_value` are new.
+  They give one YSON mapping for the two transports. `ytsaurus-api` has a new
+  dependency on `ytsaurus-yson`.
+- `Value::to_yson_value` and `to_yson` give `Error::Conversion` for a
+  `Value::Any` with top-level attributes or with a map key that occurs more than
+  one time. When the mapping reads a value, it removes top-level attributes, and
+  a key that occurs more than one time keeps its last value.
+- In a `Value::Any`, the mapping reads a map key `@x` or `$value` as a key and
+  accepts a maximum of 256 levels, as
+  [`ytsaurus-yson`](../ytsaurus-yson/CHANGELOG.md) does.
 
 ## 0.3.1 - 2026-08-16
 

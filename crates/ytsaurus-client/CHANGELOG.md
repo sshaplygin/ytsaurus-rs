@@ -1,72 +1,83 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-07
 
-- `OperationType` is `#[non_exhaustive]`: a `match` on it needs a `_` arm. So is
-  each struct variant of `ClientError`: a pattern on one needs `..`, and unlike in
-  0.2.5 a struct expression cannot build one outside this crate. Added
-  `ClientError::decode` and `ClientError::io` for callers that build those two.
-- **`insert_rows_dynamic` and `delete_rows_dynamic` take `&InsertOptions` and
-  `&DeleteOptions`**, sending `update` and `atomicity` when set.
-  `Error::Cluster` from `TableClient` carries every code of the nested error.
-- **`ColumnType`, `OperationInfo`, `OperationStatus`, `OperationList`,
+### Breaking changes
+
+- `OperationType` is `#[non_exhaustive]`, and a `match` on it must have a `_`
+  arm.
+- The struct variants of `ClientError` are `#[non_exhaustive]`, and a pattern on
+  one must have `..`. A struct expression in a different crate does not make
+  one, as it did in 0.3.1. The new `ClientError::decode` and `io` make `Decode`
+  and `Io`.
+- `insert_rows_dynamic` and `delete_rows_dynamic` have one more parameter,
+  `&InsertOptions` or `&DeleteOptions`. They send `update` and `atomicity` when
+  you set them. `Error::Cluster` from `TableClient` has all the codes of the
+  nested error.
+- `ColumnType`, `OperationInfo`, `OperationStatus`, `OperationList`,
   `OperationEvent`, `JobInfo`, `JobFailure`, `Lock` and `CachedFile` are
-  `#[non_exhaustive]`.** Fields stay readable; a `match` on `ColumnType` needs a
-  `_` arm, and destructuring one of the structs needs `..`.
-- Rows from `lookup_rows_dynamic` and `select_rows_dynamic`, and so from
-  `TableClient` over HTTP, keep the server's column order, as over RPC: the
-  schema's, the select list's or that of `LookupOptions::columns`. They were
-  sorted by name. A repeated column keeps its first position and last value.
-- `select_rows_dynamic` sends `SelectOptions::fail_on_incomplete_result` as the
-  `fail_on_incomplete_result` parameter when it is set.
-- `insert_rows_dynamic` and `delete_rows_dynamic` go to a heavy proxy, as the
-  lookup and select methods do; a control proxy answers them with 503. A
-  refused redirect of any of the four now advises a heavy proxy.
-- `BatchRequest::raw` refuses `insert_rows` and `delete_rows` parts, as it
-  refuses `write_table`.
-- `start_transaction` counts the first ping from when the start was sent, and
-  pings before returning when a slow or retried start left that ping due. A
-  transaction that expired during the start's retries is now an error, not a
-  handle on nothing.
-- Documented the errors of the four `*_rows_dynamic` methods, and how
-  `TableClient` reports each.
-- A non-2xx body of a streaming read or of `/hosts`, and a `/hosts` answer, are
-  read under the 512 MiB decoded cap, not a 10 MiB wire limit gzip could expand
-  past. An error body past it is cut with a note; a `/hosts` answer past it is
-  `ResponseTooLarge`, which `Client::heavy_proxy` can now return.
-- A non-2xx `/hosts` answer cut by the network is an `Http` error carrying what
-  arrived, no longer a retriable `Transport`; a `/hosts` answer that is not
-  UTF-8 is `Decode`, as malformed JSON already was.
-- An `Http` error quotes the length of a non-UTF-8 body in bytes, not the
-  length of its text after invalid bytes became U+FFFD.
-- A client bound to a transaction refuses dynamic-table and queue commands,
-  the `*_rows_dynamic` methods and `raw_command` alike, with the new
-  `ClientError::BoundTransaction` (`Error::Unsupported` through `TableClient`)
-  before sending: over HTTP the proxy answered 11000 to each of them.
-- Through `TableClient`, only a failure this client would retry is
-  retryable: `Decode` is `Error::Conversion`, a timeout `Error::Timeout`, and
-  `Config`, `Redirected`, `ResponseTooLarge` or a refused certificate
-  `Error::Local`; all were `Error::Transport`.
-- A value refused before sending (a `Value::Any` that is not one YSON value, an
-  attribute that does not encode, an incomplete Skiff stream) is the new
-  `ClientError::Encode`, "refused before sending", naming the command. It was
-  `Decode`, whose message said a response could not be decoded.
-- Lookups and selects read a row whose `any` value is stored as text, as RPC
-  clients store it; it failed with "Invalid binary marker". Values map through
-  `Value::from_yson_value` and `to_yson_value`, which also refuse a
-  `Value::Any` with top-level attributes or a repeated map key before sending.
-- Lookups and selects read an `any` map key that starts with `@`, or is
-  `$value`, as a key: `{"@type"=x}` was read as `#` with an attribute. `\v`
-  between rows is whitespace, as it is to the YSON lexer.
-- `select_rows_dynamic` names `select_rows` in a `Decode` error, not
-  `lookup_rows`.
+  `#[non_exhaustive]`. You can read their fields. A `match` on `ColumnType` must
+  have a `_` arm, and a pattern on one of the structs must have `..`.
+- Rows from `lookup_rows_dynamic` and `select_rows_dynamic`, and thus from
+  `TableClient` with HTTP, keep the server column order, as with RPC (of the
+  schema, the select list or `LookupOptions::columns`). Before, the order was by
+  name. A column that occurs again keeps its first position and its last value.
+- `BatchRequest::raw` does not accept an `insert_rows` or a `delete_rows` part.
+  As before, it does not accept a `write_table` part.
+- A client that is bound to a transaction does not send a dynamic-table or queue
+  command from the `*_rows_dynamic` methods or `raw_command`. It gives the new
+  `ClientError::BoundTransaction` (`Error::Unsupported` through `TableClient`).
+  Before, the HTTP proxy answered 11000 to each of these commands.
+- Through `TableClient`, an error is retryable only if this client tries again
+  after it. `Decode` is `Error::Conversion`, and a timeout is `Error::Timeout`.
+  `Config`, `Redirected`, `ResponseTooLarge` and a certificate error are
+  `Error::Local`. Before, all these errors were `Error::Transport`.
+- A value that the client does not send (a `Value::Any` that is not one YSON
+  value, an attribute that does not encode, an incomplete Skiff stream) gives
+  the new `ClientError::Encode`. Its message has "refused before sending" and
+  the command. Before, it was `Decode`, about a response that did not decode.
+- Lookups and selects read a row with an `any` value in text YSON, the form that
+  RPC clients store. Before, this row gave the error "Invalid binary marker".
+  Values use the YSON mapping of [`ytsaurus-api`](../ytsaurus-api/CHANGELOG.md),
+  and the client does not send a value that the mapping does not accept.
+- `get_as` and `read_table_rows` read a newtype struct and an `Option` with the
+  new rules of [`ytsaurus-yson`](../ytsaurus-yson/CHANGELOG.md).
+- Lookups and selects read an `any` map key `@x` or `$value` as a key, as
+  [`ytsaurus-yson`](../ytsaurus-yson/CHANGELOG.md) does. Before, `{"@type"=x}`
+  was `#` with an attribute. Between rows, `\v` is whitespace, as for the lexer
+  of `ytsaurus-yson`.
 - `get`, `get_as`, `execute_batch`, `read_table_rows`, and the lock, operation
-  and job readers read a map key that starts with `@`, or `$value`, into a
-  `YsonValue` as a key: `{"@type"=x}` was `#` with an attribute, and `$value`
-  beside another key failed with `Decode`.
-- `get_as` and `read_table_rows` read a newtype struct from its inner value:
-  `5` into `struct UserId(i64)` failed and `[5]` read, now the reverse. An
-  `Option<YsonValue>` keeps the value's attributes: `<a=1>5` was `Some(5)`.
+  and job readers read a map key `@x` or `$value` into a `YsonValue` as a key.
+  The change is the same as for lookups and selects. Before, `$value` with a
+  different key gave `Decode`.
+
+### Other changes
+
+- If you set `SelectOptions::fail_on_incomplete_result`, `select_rows_dynamic`
+  sends it as the `fail_on_incomplete_result` parameter.
+- `insert_rows_dynamic` and `delete_rows_dynamic` go to a heavy proxy, as the
+  lookup and select methods do. A control proxy gives 503 for them. If the
+  client does not accept a redirect for one of the four methods, its error tells
+  you to use a heavy proxy.
+- `start_transaction` counts the time to the first ping from the start request.
+  If a slow start or a retry of the start uses that time, `start_transaction`
+  pings before it returns. If the transaction expires during the retries, the
+  result is an error, not a handle to a transaction that expired.
+- The documentation of the four `*_rows_dynamic` methods gives their errors and
+  how `TableClient` reports each error.
+- Non-2xx bodies of a streaming read or of `/hosts`, and `/hosts` answers, have
+  a limit of 512 MiB after decompression. Before, the limit was 10 MiB before
+  decompression. The client cuts a larger error body and adds a note. A larger
+  `/hosts` answer gives `ResponseTooLarge`, also through `Client::heavy_proxy`.
+- If the network connection stops during a non-2xx `/hosts` answer, the error is
+  `Http` with the data that the client got. Before, the error was a retryable
+  `Transport`. A `/hosts` answer that is not UTF-8 gives `Decode`, as for JSON
+  that is not correct.
+- For a body that is not UTF-8, an `Http` error gives the length in bytes.
+  Before, it gave the length of the text after the client changed the incorrect
+  bytes to U+FFFD.
+- A `Decode` error from `select_rows_dynamic` names `select_rows`. Before, it
+  named `lookup_rows`.
 
 ## 0.3.1 - 2026-08-16
 
