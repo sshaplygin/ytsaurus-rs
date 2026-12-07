@@ -1,16 +1,18 @@
 //! The interface error a refusal becomes, through `TableClient` over HTTP.
 //!
 //! The stub serves one request in-process and answers it with a refusal: an
-//! `X-YT-Error` document, or an HTTP status with no error document. The
-//! interface error must name the operation once, keep the codes the cluster
+//! `X-YT-Error` document, an HTTP status with no error document, or a redirect.
+//! Other tests use no stub: a closed port, or a listener that never answers.
+//! The interface error must name the operation once, keep the codes the cluster
 //! sent, and keep this crate's own error as its source.
 
 use std::error::Error as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
+use std::time::Duration;
 
 use ytsaurus_api::{InsertOptions, LookupOptions, Row, SelectOptions, TableClient};
-use ytsaurus_client::{Client, ClientError, RetryPolicy};
+use ytsaurus_client::{Client, ClientError, RedirectRefusal, RetryPolicy};
 
 #[test]
 fn a_cluster_refusal_names_the_operation_once() {
@@ -199,11 +201,173 @@ fn an_http_refusal_without_an_error_document_names_the_operation_once() {
     );
 }
 
+#[test]
+fn a_refused_connection_names_the_operation_once() {
+    // A port that was bound and then closed: the connection is refused.
+    let address = {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+        listener.local_addr().expect("has an address")
+    };
+    let client = Client::new(&format!("http://{address}")).with_retries(RetryPolicy::none());
+    let error = client
+        .select_rows("* from [//tmp/d]", &SelectOptions::default())
+        .expect_err("nothing listens on the port");
+
+    let ytsaurus_api::Error::Transport {
+        operation, message, ..
+    } = &error
+    else {
+        panic!("a refused connection is Transport: {error:?}");
+    };
+    assert_eq!(operation, "select_rows");
+    assert!(error.is_retryable(), "{error:?}");
+    let source = names_the_operation_once(&error, "select_rows", message);
+    assert!(
+        matches!(
+            source,
+            ClientError::Transport { command, .. } if command == "select_rows"
+        ),
+        "the source must be the client's Transport error: {source:?}"
+    );
+}
+
+#[test]
+fn a_retriable_http_status_names_the_operation_once() {
+    // 503 is a status this client retries. With retries off, the interface
+    // reports it as Transport, which the caller can retry.
+    let error = answered_with(status_only(503, "busy"), |client| {
+        client
+            .select_rows("* from [//tmp/d]", &SelectOptions::default())
+            .expect_err("the stub answers 503")
+    });
+
+    let ytsaurus_api::Error::Transport {
+        operation, message, ..
+    } = &error
+    else {
+        panic!("a retriable HTTP status is Transport: {error:?}");
+    };
+    assert_eq!(operation, "select_rows");
+    assert!(error.is_retryable(), "{error:?}");
+    let source = names_the_operation_once(&error, "select_rows", message);
+    assert_eq!(message, "unexpected HTTP 503: busy");
+    assert!(
+        matches!(
+            source,
+            ClientError::Http { command, status: 503, .. } if command == "select_rows"
+        ),
+        "the source must be the client's Http error: {source:?}"
+    );
+}
+
+#[test]
+fn a_refused_redirect_names_the_operation_once() {
+    // A redirect off the origin, to a client with a token: this client does
+    // not follow it, and the same call fails the same way again.
+    let reply = b"HTTP/1.1 307 .\r\n\
+        Location: http://elsewhere.invalid/\r\n\
+        Content-Length: 0\r\n\r\n"
+        .to_vec();
+    let error = served_once(
+        reply,
+        |proxy| Client::with_token(&proxy, "token").with_retries(RetryPolicy::none()),
+        |client| {
+            client
+                .select_rows("* from [//tmp/d]", &SelectOptions::default())
+                .expect_err("the redirect is refused")
+        },
+    );
+
+    let ytsaurus_api::Error::Local {
+        operation, message, ..
+    } = &error
+    else {
+        panic!("a refused redirect is Local: {error:?}");
+    };
+    assert_eq!(operation, "select_rows");
+    assert!(!error.is_retryable(), "{error:?}");
+    let source = names_the_operation_once(&error, "select_rows", message);
+    assert!(
+        matches!(
+            source,
+            ClientError::Redirected {
+                command,
+                status: 307,
+                refusal: RedirectRefusal::Credentials,
+                ..
+            } if command == "select_rows"
+        ),
+        "the source must be the client's Redirected error: {source:?}"
+    );
+}
+
+#[test]
+fn a_timeout_names_the_operation_once() {
+    // The listener accepts the connection in the kernel and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
+    let address = listener.local_addr().expect("has an address");
+    let client = Client::new(&format!("http://{address}"))
+        .with_retries(RetryPolicy::none())
+        .with_timeout(Duration::from_millis(300));
+    let error = client
+        .select_rows("* from [//tmp/d]", &SelectOptions::default())
+        .expect_err("the listener never answers");
+    drop(listener);
+
+    let ytsaurus_api::Error::Timeout { operation, .. } = &error else {
+        panic!("a request past its deadline is Timeout: {error:?}");
+    };
+    assert_eq!(operation, "select_rows");
+    assert!(error.is_retryable(), "{error:?}");
+    assert_eq!(error.to_string(), "select_rows timed out");
+}
+
+/// Asserts that `error` shows `operation` once, as `{operation}: {message}`,
+/// and that `message` is its source's text without the `{operation}: ` that
+/// this crate puts first. Returns the source, which must be a `ClientError`.
+fn names_the_operation_once<'a>(
+    error: &'a ytsaurus_api::Error,
+    operation: &str,
+    message: &str,
+) -> &'a ClientError {
+    let shown = error.to_string();
+    assert_eq!(
+        shown.matches(operation).count(),
+        1,
+        "the operation must appear once: {shown}"
+    );
+    assert_eq!(shown, format!("{operation}: {message}"));
+
+    let source = error.source().expect("the transport's error is kept");
+    assert_eq!(
+        source.to_string().strip_prefix(&format!("{operation}: ")),
+        Some(message),
+        "the message is the source's text without the command"
+    );
+    source
+        .downcast_ref::<ClientError>()
+        .unwrap_or_else(|| panic!("the source must be a ClientError: {source:?}"))
+}
+
 // ------------------------------------------------------------------ the stub
 
 /// Serves exactly one request, answers it with `reply`, and returns what
 /// `call` returned. Retries are off, so one request is all the client sends.
 fn answered_with<T>(reply: Vec<u8>, call: impl FnOnce(&Client) -> T) -> T {
+    served_once(
+        reply,
+        |proxy| Client::new(&proxy).with_retries(RetryPolicy::none()),
+        call,
+    )
+}
+
+/// As [`answered_with`], with the client that `client` makes for the stub's
+/// address. That client must not retry.
+fn served_once<T>(
+    reply: Vec<u8>,
+    client: impl FnOnce(String) -> Client,
+    call: impl FnOnce(&Client) -> T,
+) -> T {
     let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
     let address = listener.local_addr().expect("has an address");
 
@@ -235,7 +399,7 @@ fn answered_with<T>(reply: Vec<u8>, call: impl FnOnce(&Client) -> T) -> T {
         stream.flush().ok();
     });
 
-    let client = Client::new(&format!("http://{address}")).with_retries(RetryPolicy::none());
+    let client = client(format!("http://{address}"));
     let result = call(&client);
     served.join().expect("the listener thread finished");
     result

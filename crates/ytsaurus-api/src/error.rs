@@ -160,38 +160,6 @@ impl Error {
         }
     }
 
-    /// Makes a cluster refusal with a message that you give. It keeps the
-    /// error of the transport as the source.
-    ///
-    /// Use this constructor when the text of `source` starts with the name of
-    /// the operation. Then the `Display` text of the result shows the
-    /// operation one time. [`Error::cluster_from`] sets the message to the
-    /// text of `source`.
-    ///
-    /// ```
-    /// use ytsaurus_api::Error;
-    ///
-    /// let source = std::io::Error::other("insert_rows: cluster error 1: refused");
-    /// let error = Error::cluster_with_source("insert_rows", "cluster error 1: refused", [1], source);
-    /// assert_eq!(error.to_string(), "insert_rows failed: cluster error 1: refused");
-    /// assert!(std::error::Error::source(&error).is_some());
-    /// ```
-    pub fn cluster_with_source(
-        operation: impl Into<String>,
-        message: impl Into<String>,
-        codes: impl IntoIterator<Item = i32>,
-        source: impl std::error::Error + Send + Sync + 'static,
-    ) -> Self {
-        let codes: Vec<i32> = codes.into_iter().collect();
-        Self::Cluster {
-            operation: operation.into(),
-            message: message.into(),
-            code: codes.first().copied(),
-            codes,
-            source: Some(Box::new(source)),
-        }
-    }
-
     /// Builds a transport failure.
     pub fn transport(operation: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Transport {
@@ -265,6 +233,40 @@ impl Error {
             message: source.to_string(),
             source: Some(Box::new(source)),
         }
+    }
+
+    /// Sets `source` as the source of this error. The message does not change.
+    /// If the error has a source, this method replaces it.
+    ///
+    /// Use this method when the text of `source` starts with the name of the
+    /// operation. Make the error with a constructor that gets a message, for
+    /// example [`Error::transport`]. Then the `Display` text shows the
+    /// operation one time.
+    /// A constructor that ends in `_from` sets the message to the text of
+    /// `source`.
+    ///
+    /// [`Error::Timeout`] and [`Error::Unsupported`] have no source. This
+    /// method does not change them.
+    ///
+    /// ```
+    /// use std::error::Error as _;
+    /// use ytsaurus_api::Error;
+    ///
+    /// let source = std::io::Error::other("select_rows: connection refused");
+    /// let error = Error::transport("select_rows", "connection refused").with_source(source);
+    /// assert_eq!(error.to_string(), "select_rows: connection refused");
+    /// assert_eq!(error.source().unwrap().to_string(), "select_rows: connection refused");
+    /// ```
+    #[must_use]
+    pub fn with_source(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        match &mut self {
+            Self::Cluster { source: slot, .. }
+            | Self::Transport { source: slot, .. }
+            | Self::Conversion { source: slot, .. }
+            | Self::Local { source: slot, .. } => *slot = Some(Box::new(source)),
+            Self::Timeout { .. } | Self::Unsupported { .. } => {}
+        }
+        self
     }
 }
 
@@ -350,9 +352,9 @@ mod tests {
     }
 
     #[test]
-    fn a_cluster_refusal_with_a_message_keeps_its_source_and_codes() {
+    fn with_source_keeps_the_message_and_the_codes() {
         let error =
-            Error::cluster_with_source("lookup_rows", "cluster error 1", [1, 500], Underlying);
+            Error::cluster("lookup_rows", "cluster error 1", [1, 500]).with_source(Underlying);
         assert_eq!(error.to_string(), "lookup_rows failed: cluster error 1");
         assert_eq!(error.code(), Some(codes::GENERIC));
         assert_eq!(error.codes(), [1, 500]);
@@ -362,6 +364,31 @@ mod tests {
             "{}",
             describe(&error)
         );
+
+        for (error, retryable) in [
+            (Error::transport("select_rows", "refused"), true),
+            (Error::conversion("select_rows", "refused"), false),
+            (Error::local("select_rows", "refused"), false),
+        ] {
+            let error = error.with_source(Underlying);
+            assert_eq!(error.to_string(), "select_rows: refused");
+            assert_eq!(error.is_retryable(), retryable, "{error:?}");
+            let source = std::error::Error::source(&error).map(ToString::to_string);
+            assert_eq!(source.as_deref(), Some("the underlying thing broke"));
+        }
+    }
+
+    #[test]
+    fn with_source_does_not_change_a_variant_with_no_source() {
+        for error in [
+            Error::timeout("select_rows"),
+            Error::unsupported(crate::Transport::Http, "operations"),
+        ] {
+            let shown = error.to_string();
+            let error = error.with_source(Underlying);
+            assert_eq!(error.to_string(), shown);
+            assert!(std::error::Error::source(&error).is_none(), "{error:?}");
+        }
     }
 
     #[test]

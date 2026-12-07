@@ -12,8 +12,9 @@ settled, the version is 0.x, and the API may change in a patch release.
 
 ### Other changes
 
-- `Error::cluster_with_source` is new. It makes an `Error::Cluster` with a
-  message that you give, and it keeps the error of the transport as `source`.
+- `Error::with_source` is new. It sets the source of an error and does not
+  change the message. Use it with a constructor that gets a message, when the
+  text of the source starts with the operation name.
 
 ## 0.4.0 - 2026-12-07
 

@@ -4,10 +4,10 @@
 
 ### Breaking changes
 
-- Through `TableClient`, the `message` of `ytsaurus_api::Error::Cluster` does
-  not start with the operation name: `insert_rows failed: cluster error 1: ...`.
-  This is also true for an HTTP status with no error document. The
-  `ClientError` is the `source`, as before.
+- Through `TableClient`, the `message` of `ytsaurus_api::Error` does not start
+  with the operation name for `Cluster`, `Transport` and `Local`. For example:
+  `select_rows: transport error: ...`, not `select_rows: select_rows: ...`.
+  The `ClientError` is the `source`, as before.
 
 ## 0.4.0 - 2026-12-07
 
