@@ -131,8 +131,9 @@ rest is on review.
 9. Write all new and changed documentation and release text to the rules of
    ASD-STE100 Simplified Technical English, Issue 9. Release text is the
    release sections of a CHANGELOG, the descriptions of release pull requests,
-   tag messages and release notes. Text that is not written to these rules
-   stays as it is until you change it.
+   tag messages and release notes. Do not copy text from one place into a
+   different place: give a link to the one home of the fact (rule 1). Text
+   that is not written to these rules stays as it is until you change it.
 
 `scripts/prose_budget.json` holds the counts for files still over the
 defaults. Budgets only go down: `--tighten` lowers them after a cleanup.
