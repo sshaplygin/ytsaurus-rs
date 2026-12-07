@@ -282,7 +282,8 @@ impl JobWriter {
     /// # Errors
     ///
     /// Returns [`JobError::UnknownTable`] if `table` is out of range,
-    /// [`JobError::Serialize`] if the row cannot be encoded, or
+    /// [`JobError::UnsupportedDataFormat`] for a format this version cannot
+    /// write, [`JobError::Serialize`] if the row cannot be encoded, or
     /// [`JobError::Write`] if the descriptor rejects the write.
     pub fn write<T: Serialize + ?Sized>(
         &mut self,
@@ -291,13 +292,14 @@ impl JobWriter {
     ) -> Result<()> {
         let table = table.into().index();
         self.check_table(table)?;
+        let binary = is_binary(self.format)?;
 
         // Take the scratch buffer out so `write_bytes` can borrow `self`
         // mutably, then hand the allocation back regardless of the outcome.
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
 
-        let mut ser = Serializer::with_buffer(scratch, matches!(self.format, YsonFormat::Binary));
+        let mut ser = Serializer::with_buffer(scratch, binary);
         let outcome = row.serialize(&mut ser);
         let encoded = ser.into_output();
 
@@ -318,7 +320,9 @@ impl JobWriter {
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::UnknownTable`] or [`JobError::Write`].
+    /// Returns [`JobError::UnknownTable`], [`JobError::Write`], or
+    /// [`JobError::UnsupportedDataFormat`] when a table switch must be
+    /// written in a format this version cannot encode.
     pub fn write_raw(&mut self, table: impl Into<TableId>, row: &[u8]) -> Result<()> {
         let table = table.into().index();
         self.check_table(table)?;
@@ -342,27 +346,30 @@ impl JobWriter {
     }
 
     fn write_bytes(&mut self, table: usize, encoded: &[u8]) -> Result<()> {
-        let (sink_index, switch) = match &mut self.routing {
+        // The switch record is encoded before anything is written or the
+        // current table changes, so a format it cannot encode leaves both as
+        // they were.
+        let (sink_index, switch) = match &self.routing {
             Routing::Descriptors => (table, None),
             Routing::TableSwitches { current } => {
                 let needed = i64::try_from(table).unwrap_or(i64::MAX);
                 let switch = if *current == needed {
                     None
                 } else {
-                    *current = needed;
-                    Some(needed)
+                    Some((needed, encode_table_switch(needed, self.format)?))
                 };
                 (0, switch)
             }
         };
 
-        let format = self.format;
         let sink = &mut self.tables[sink_index];
 
-        if let Some(index) = switch {
-            let record = encode_table_switch(index, format)?;
+        if let Some((index, record)) = switch {
             sink.write_all(&record)
                 .map_err(|source| JobError::Write { table, source })?;
+            if let Routing::TableSwitches { current } = &mut self.routing {
+                *current = index;
+            }
         }
 
         sink.write_all(encoded)
@@ -411,6 +418,16 @@ impl Drop for JobWriter {
         if let Err(e) = self.flush() {
             eprintln!("ytsaurus-job: output was not flushed cleanly: {e}");
         }
+    }
+}
+
+/// Whether rows are written as binary YSON; an unknown format is refused
+/// rather than written as text.
+fn is_binary(format: YsonFormat) -> Result<bool> {
+    match format {
+        YsonFormat::Binary => Ok(true),
+        YsonFormat::Text => Ok(false),
+        _ => Err(JobError::UnsupportedDataFormat),
     }
 }
 
