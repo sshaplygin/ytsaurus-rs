@@ -11,7 +11,7 @@ are taken from.
 
 ## 0.4.0 - 2026-12-07
 
-No changes to this crate beyond the version, which tracks the workspace.
+This crate has no changes of its own.
 
 ## 0.3.1 - 2026-08-16
 

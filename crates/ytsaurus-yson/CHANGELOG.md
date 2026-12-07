@@ -10,57 +10,60 @@ list below is that record: everything that differs from upstream `ba2044c`.
 
 ### Breaking changes
 
-- `#[non_exhaustive]`: `YsonError` and its `UnexpectedToken` (`src/error.rs`), `ParsedValue`,
-  `RepeatedKey`, `Entries::Map` (`src/tree.rs`), `YsonFormat` (`src/ser.rs`; new `name`). A `match`
-  needs `_`, a pattern `..`. Tests: `tests/{outside_the_crate,option_and_newtype_tests}.rs`;
-  doctests in the new `src/non_exhaustive_variants.rs`, declared in `src/lib.rs`.
-- A newtype struct reads its inner value, as it is serialized: `struct Id(i64)` reads
-  `5` and round-trips, `struct W(YsonValue)` reads at all. `[5]` no longer reads into
-  `Id`; into `W(YsonValue)` it is now the list `[5]`, not `5`.
-  Tests: `tests/option_and_newtype_tests.rs`.
-- `Option<T>` hands the value's attributes to `T`: `<a=1>5` into `Option<YsonValue>`,
-  `Option<WithAttributes<..>>` or an `Option` of a struct with `@` fields keeps `a=1`; an
-  untagged enum or other `T` read with `deserialize_any` on `<a=1>5` or `<>5`, or a second
-  `<...>`, is `T`'s error. `#` and `<...>#` stay `None` for every `T`, `YsonValue` included.
-- `YsonValue`'s `Deserialize` takes attributes only from `<...>` under this crate's
-  `Deserializer`, with `parse_value`'s parser: a map key `@x` or `$value` stays a key,
-  `<>#` is `#`; a second `<...>`, a missing `;` or a lone `;` (`[;]`) is `UnexpectedToken`.
-  Tests: `tests/map_key_tests.rs`, `tests/attribute_tests.rs`, `tests/coverage_tests.rs`.
+- `YsonError` and its `UnexpectedToken`, `ParsedValue`, `RepeatedKey`, `Entries::Map` and
+  `YsonFormat` (new method `name`) are `#[non_exhaustive]` (`src/{error,tree,ser,lib}.rs`). A
+  `match` must have a `_` arm, and a pattern must have `..`. Tests: `tests/outside_the_crate.rs`,
+  `tests/option_and_newtype_tests.rs` and doctests in the new `src/non_exhaustive_variants.rs`.
+- The deserializer reads a newtype struct from its inner value, as the serializer writes it
+  (`src/de.rs`). `struct Id(i64)` reads `5` and round-trips, and `struct W(YsonValue)` reads each
+  value. Before, the two did not read `5`, and read `[5]` as `5`. `Id` does not read `[5]`, and `W`
+  reads it as the list `[5]`. Tests: `tests/option_and_newtype_tests.rs`.
+- `Option<T>` gives attributes to `T` (`src/de.rs`). `Option<YsonValue>` (before, `Some(5)`),
+  `Option<WithAttributes<..>>` and an `Option` of a struct with `@` fields keep `a=1` from
+  `<a=1>5`. If `T` uses `deserialize_any` (an untagged enum or other), `<a=1>5`, `<>5` or a second
+  `<...>` is an error of `T`. `#` and `<...>#` are `None` for each `T`, `YsonValue` included.
+- When the `Deserializer` of this crate reads a `YsonValue`, it uses the parser of `parse_value`
+  and gets attributes only from `<...>` (`src/{de,node,tree}.rs`). A map key `@x` or `$value` stays
+  a key, and `<>#` is `#`. A second `<...>`, no `;` between two items, or a `;` without an item
+  (`[;]`) gives `UnexpectedToken`. Tests: `tests/{map_key,attribute,coverage}_tests.rs`.
+- Text tokens are as in upstream (`detail.h`, `escape.cpp`), in `src/lexer.rs`. `\v` is whitespace,
+  `%` continues an unquoted string, and the lexer reads `%+inf`. In quoted strings, it unescapes
+  `\a \b \f \v \u \U` (before, the letter after `\`) and a `\x` with one digit, and reads `\x`
+  alone as `x`. In `tests/coverage_tests.rs`, `"\x4"` must give `\x04`, not an error.
 
 ### Other changes
 
-- `Option<T>` finds `#` past an attribute block by scanning it and rewinding (`YsonIterator`,
-  `src/lexer.rs`, is `Copy`); the blocks nested in it are recorded (`src/scan.rs`), so an
-  `Option` inside one does not scan it again. Tests: `tests/option_and_newtype_tests.rs`.
-- Added `parse_entries` and `Entries` (`src/tree.rs`): one value as `parse_value` reads
-  it, except that a top-level map keeps its entries in input order; a repeated key is
-  kept once, at its first position, with its last value. `parse_value` is unchanged.
-- Added `parse_value` (`src/tree.rs`): one value as a `YsonValue` with attributes only
-  from `<...>`, so a map key `@x` or `$value` stays a key, and with the first repeated
-  key and whether the top level has attributes, `<>` included. Iterative: no input
-  overflows the stack.
-- Nesting is capped at 256 nodes, the innermost counted, in `scan_value`, `from_slice`
-  and `parse_value`, as upstream (`yt/yt/core/yson/parser_detail.h:171-177`, b335ac7);
-  it was 128 containers. An attribute value is one level below its node.
-- Added `is_space`, the lexer's whitespace. A text input that ends in `/` is
-  `UnexpectedEof`, so `scan_value` reports a cut inside a comment as `Incomplete`.
-- `from_slice` checks an attribute block it skips as `scan_value` does, so a malformed
-  one is an error. Tests: `tests/coverage_tests.rs` expects the 256 cap, and checks
-  that decode 256 levels through serde run on a 16 MiB stack.
-- Comments reworded in `src/{de,lib,scan,varint}.rs` and
-  `tests/{attribute,coverage,ytsaurus_protocol}_tests.rs`: history restated as what the
-  code does, and `scan_value`'s doc shortened. No code changed by this entry.
-- Binary mode also reads text tokens and whitespace (not comments) between tokens, as
-  YTsaurus's lexer does (`yt/yt/core/yson/lexer_detail.h`, ytsaurus/ytsaurus@b335ac7):
-  the HTTP proxy returns an `any` value stored as text unchanged in binary output.
-  Pure binary input decodes as before. Tests: `tests/mixed_stream_tests.rs`.
-- A text number that does not parse and reaches the end of input with no `u`
-  (`-`, `1e`, `-.`, `18446744073709551615`), or a `%` literal cut short (`%tr`),
-  is `UnexpectedEof`, not a parse error, so `scan_value` reports `Incomplete`.
-- Text tokens follow upstream (`detail.h`, `escape.cpp`): `\v` is whitespace, `%`
-  continues an unquoted string, `%+inf` reads, and quoted strings unescape `\a \b
-  \f \v \u \U` and one-digit `\x` (`\x` alone is `x`). `tests/coverage_tests.rs`
-  now expects `"\x4"` to be `\x04`, not an error.
+- To find `#` after an attribute block, `Option<T>` scans the block and rewinds (`YsonIterator` in
+  `src/lexer.rs` is `Copy`). The scan records the nested blocks (`src/scan.rs`), thus an `Option`
+  in one of them does not scan it again. Tests: `tests/option_and_newtype_tests.rs`.
+- `parse_entries` and `Entries` (`src/tree.rs`) are new. They give one value as `parse_value` reads
+  it, but a top-level map keeps its entries in the input order. If a key occurs more than one time,
+  the map has one entry for it, at its first position and with its last value.
+- `parse_value` (`src/tree.rs`) is new. It gives one value as a `YsonValue` with attributes only
+  from `<...>`, thus a map key `@x` or `$value` stays a key. It also gives the first key that
+  occurs again, and tells if the top level has attributes or an empty `<>`. It is iterative, thus
+  no input causes a stack overflow.
+- `scan_value`, `from_slice` and `parse_value` accept a maximum of 256 levels, the innermost node
+  included, as upstream does (`yt/yt/core/yson/parser_detail.h:171-177`, b335ac7), in
+  `src/{lib,access,de,scan,tree}.rs`. Before, the limit was 128 containers. An attribute value is a
+  level deeper than its node.
+- `is_space` (`src/lexer.rs`) is new. It tells if a byte is whitespace for the lexer. A text input
+  that ends in `/` gives `UnexpectedEof`. Thus, if the input stops in a comment, `scan_value`
+  reports `Incomplete`.
+- `from_slice` does a check of an attribute block that it does not decode, as `scan_value` does
+  (`src/de.rs`). Thus, an incorrect block gives an error. Tests: `tests/coverage_tests.rs` has the
+  256 limit, and makes sure that serde decodes 256 levels on a 16 MiB stack.
+- The comments in `src/{de,lib,scan,varint}.rs` and
+  `tests/{attribute,coverage,ytsaurus_protocol}_tests.rs` tell what the code does, not its history.
+  The doc of `scan_value` is shorter. This change has no effect on the code.
+- Binary mode also reads text tokens and whitespace (not comments) between tokens, as the lexer of
+  YTsaurus does (`yt/yt/core/yson/lexer_detail.h`, ytsaurus/ytsaurus@b335ac7), in `src/lexer.rs`.
+  If an `any` value is stored as text, the HTTP proxy returns it in binary output without a change.
+  Input that is only binary decodes as before. Tests: `tests/{mixed_stream,fuzz_smoke}_tests.rs`.
+- A text number (`src/lexer.rs`) that does not parse and has no `u` gives `UnexpectedEof`, not a
+  parse error, if the input ends with it (`-`, `1e`, `-.`, `18446744073709551615`). An incomplete
+  `%` literal (`%tr`) also gives `UnexpectedEof`. Thus, `scan_value` reports `Incomplete` for the
+  two.
 
 ## 0.3.1 - 2026-08-16
 
