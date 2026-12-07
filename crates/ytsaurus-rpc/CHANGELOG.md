@@ -42,6 +42,9 @@ in a patch release. The scope is deliberately narrow: transactions,
 - Through `TableClient`, a rowset that does not encode or decode is
   `Error::Conversion`, and a malformed packet, protobuf or protocol answer
   `Error::Local`; both were a retryable `Error::Transport`.
+- A `Value::Any` is sent as canonical binary YSON (`Value::to_yson`), as HTTP
+  stores it. One that is not one YSON value, has top-level attributes or
+  repeats a map key is refused before sending with `Error::Conversion`.
 - Reads changed: `Any` and `Composite` decode with `Value::from_yson`, as
   over HTTP. A stored scalar is the scalar (`Int64(2)`, not
   `Any(b"\x02\x04")`), `#` is `Null`, a list or a map is binary YSON with
@@ -63,9 +66,6 @@ in a patch release. The scope is deliberately narrow: transactions,
   aborts the tablet transaction it started, which stayed open on the proxy
   until its timeout. The caller gets the write's error, whatever the abort
   answers.
-- A `Value::Any` is sent as canonical binary YSON (`Value::to_yson`), as HTTP
-  stores it. One that is not one YSON value, has top-level attributes or
-  repeats a map key is refused before sending with `Error::Conversion`.
 
 ## 0.3.1 - 2026-08-16
 

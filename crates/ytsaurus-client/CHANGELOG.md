@@ -21,6 +21,10 @@
   sorted by name. A repeated column keeps its first position and last value.
 - `BatchRequest::raw` refuses `insert_rows` and `delete_rows` parts, as it
   refuses `write_table`.
+- A client bound to a transaction refuses dynamic-table and queue commands,
+  the `*_rows_dynamic` methods and `raw_command` alike, with the new
+  `ClientError::BoundTransaction` (`Error::Unsupported` through `TableClient`)
+  before sending: over HTTP the proxy answered 11000 to each of them.
 - Through `TableClient`, only a failure this client would retry is
   retryable: `Decode` is `Error::Conversion`, a timeout `Error::Timeout`, and
   `Config`, `Redirected`, `ResponseTooLarge` or a refused certificate
@@ -29,6 +33,10 @@
   attribute that does not encode, an incomplete Skiff stream) is the new
   `ClientError::Encode`, "refused before sending", naming the command. It was
   `Decode`, whose message said a response could not be decoded.
+- Lookups and selects read a row whose `any` value is stored as text, as RPC
+  clients store it; it failed with "Invalid binary marker". Values map through
+  `Value::from_yson_value` and `to_yson_value`, which also refuse a
+  `Value::Any` with top-level attributes or a repeated map key before sending.
 - `get_as` and `read_table_rows` read a newtype struct from its inner value:
   `5` into `struct UserId(i64)` failed and `[5]` read, now the reverse. An
   `Option<YsonValue>` keeps the value's attributes: `<a=1>5` was `Some(5)`.
@@ -55,14 +63,6 @@
   UTF-8 is `Decode`, as malformed JSON already was.
 - An `Http` error quotes the length of a non-UTF-8 body in bytes, not the
   length of its text after invalid bytes became U+FFFD.
-- A client bound to a transaction refuses dynamic-table and queue commands,
-  the `*_rows_dynamic` methods and `raw_command` alike, with the new
-  `ClientError::BoundTransaction` (`Error::Unsupported` through `TableClient`)
-  before sending: over HTTP the proxy answered 11000 to each of them.
-- Lookups and selects read a row whose `any` value is stored as text, as RPC
-  clients store it; it failed with "Invalid binary marker". Values map through
-  `Value::from_yson_value` and `to_yson_value`, which also refuse a
-  `Value::Any` with top-level attributes or a repeated map key before sending.
 - Lookups and selects read an `any` map key that starts with `@`, or is
   `$value`, as a key: `{"@type"=x}` was read as `#` with an attribute. `\v`
   between rows is whitespace, as it is to the YSON lexer.

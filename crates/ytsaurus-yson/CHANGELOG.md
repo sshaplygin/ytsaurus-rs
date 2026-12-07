@@ -22,6 +22,10 @@ list below is that record: everything that differs from upstream `ba2044c`.
   `Option<WithAttributes<..>>` or an `Option` of a struct with `@` fields keeps `a=1`; an
   untagged enum or other `T` read with `deserialize_any` on `<a=1>5` or `<>5`, or a second
   `<...>`, is `T`'s error. `#` and `<...>#` stay `None` for every `T`, `YsonValue` included.
+- `YsonValue`'s `Deserialize` takes attributes only from `<...>` under this crate's
+  `Deserializer`, with `parse_value`'s parser: a map key `@x` or `$value` stays a key,
+  `<>#` is `#`; a second `<...>`, a missing `;` or a lone `;` (`[;]`) is `UnexpectedToken`.
+  Tests: `tests/map_key_tests.rs`, `tests/attribute_tests.rs`, `tests/coverage_tests.rs`.
 
 ### Other changes
 
@@ -31,10 +35,6 @@ list below is that record: everything that differs from upstream `ba2044c`.
 - Added `parse_entries` and `Entries` (`src/tree.rs`): one value as `parse_value` reads
   it, except that a top-level map keeps its entries in input order; a repeated key is
   kept once, at its first position, with its last value. `parse_value` is unchanged.
-- `YsonValue`'s `Deserialize` takes attributes only from `<...>` under this crate's
-  `Deserializer`, with `parse_value`'s parser: a map key `@x` or `$value` stays a key,
-  `<>#` is `#`; a second `<...>`, a missing `;` or a lone `;` (`[;]`) is `UnexpectedToken`.
-  Tests: `tests/map_key_tests.rs`, `tests/attribute_tests.rs`, `tests/coverage_tests.rs`.
 - Added `parse_value` (`src/tree.rs`): one value as a `YsonValue` with attributes only
   from `<...>`, so a map key `@x` or `$value` stays a key, and with the first repeated
   key and whether the top level has attributes, `<>` included. Iterative: no input
