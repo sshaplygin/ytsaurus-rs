@@ -61,6 +61,9 @@ pub const DEFAULT_MAX_MESSAGE_SIZE: u64 = 512 * 1024 * 1024;
 ///
 /// Reading and writing are separate halves so the connection actor can own one
 /// in each direction without a lock.
+///
+/// Built by [`Bus::connect`] and [`Bus::connect_with`]; a pattern on it needs
+/// `..`.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Bus {

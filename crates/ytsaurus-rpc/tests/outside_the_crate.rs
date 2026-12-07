@@ -23,8 +23,9 @@ use ytsaurus_rpc::guid::ParseGuidError;
 use ytsaurus_rpc::rpc::{MessageType, RequestHeaderBuilder};
 use ytsaurus_rpc::{UnversionedValue, Value, ValueType};
 
-/// Upstream's `ERowModificationType` also has `VersionedWrite`, which this
-/// client does not send.
+/// `api_service.proto` has the three variants named here; the C++
+/// `ERowModificationType` (`yt/yt/client/api/public.h`) also has
+/// `VersionedWrite = 2`, which the proto may gain.
 #[test]
 fn a_match_on_a_row_modification_type_needs_a_wildcard_arm() {
     fn name(kind: RowModificationType) -> &'static str {

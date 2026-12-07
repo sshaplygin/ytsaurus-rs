@@ -76,6 +76,9 @@ pub const DEFAULT_MAX_PART_COUNT: u32 = 1 << 16;
 pub const NULL_CHECKSUM: u64 = 0;
 
 /// `EPacketType` — `yt/yt/core/bus/tcp/packet.h`.
+///
+/// A `match` on it needs a `_` arm: the server sends it, so a new type can
+/// arrive unasked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 #[non_exhaustive]

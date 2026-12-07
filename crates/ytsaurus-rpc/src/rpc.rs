@@ -64,6 +64,9 @@ pub const CODEC_NONE: i32 = 0;
 
 /// `EMessageType` — `yt/yt/core/rpc/message.h`. The values spell "rpci",
 /// "rpcc" and "rpco" when written little-endian.
+///
+/// A `match` on it needs a `_` arm: upstream also has `Unknown`,
+/// `StreamingPayload` and `StreamingFeedback`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 #[non_exhaustive]
@@ -93,6 +96,9 @@ impl MessageType {
 const CREDENTIALS_EXT_FIELD: u32 = 110;
 
 /// Builds the `TRequestHeader` for one call.
+///
+/// Outside this crate, build it with [`RequestHeaderBuilder::new`]; the fields
+/// stay public to read and set.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RequestHeaderBuilder {

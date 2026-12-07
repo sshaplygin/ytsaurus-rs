@@ -19,6 +19,8 @@ const DEFAULT_BUFFER_BYTES: usize = 1024 * 1024;
 const DEFAULT_MAX_RECORD_BYTES: usize = 256 * 1024 * 1024;
 
 /// One item from the input stream.
+///
+/// A `match` on it needs a `_` arm: YTsaurus can add control records.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Event<'a> {

@@ -53,7 +53,8 @@ pub const MAX_ROWSET_SIZE: usize = crate::bus::packet::MAX_PART_SIZE as usize;
 /// `EValueType` — `yt/yt/client/table_client/row_base.h`.
 ///
 /// The numbering is not dense: the scalar types are 0x02..0x06 and the
-/// string-like ones start again at 0x10.
+/// string-like ones start again at 0x10. A `match` on it needs a `_` arm:
+/// upstream also has `Min`, `TheBottom` and `Max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 #[non_exhaustive]
@@ -97,6 +98,8 @@ impl ValueType {
 }
 
 /// One value of a row.
+///
+/// A `match` on it needs a `_` arm: it has one variant per [`ValueType`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
@@ -158,6 +161,9 @@ impl Value {
 }
 
 /// A value together with the column it belongs to.
+///
+/// Outside this crate, build it with [`UnversionedValue::new`]; the fields stay
+/// public to read and set, and a pattern on it needs `..`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct UnversionedValue {

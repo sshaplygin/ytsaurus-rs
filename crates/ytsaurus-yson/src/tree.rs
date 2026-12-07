@@ -13,6 +13,8 @@ use crate::{
 };
 
 /// One YSON value read by [`parse_value`], and what the input said beyond it.
+///
+/// Only [`parse_value`] builds it. Read its fields; a pattern on it needs `..`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ParsedValue {
@@ -27,6 +29,9 @@ pub struct ParsedValue {
 }
 
 /// A key that one map or one attribute map repeats.
+///
+/// Only [`parse_value`] builds it, in [`ParsedValue::repeated_key`]. Read its
+/// fields; a pattern on it needs `..`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RepeatedKey {
