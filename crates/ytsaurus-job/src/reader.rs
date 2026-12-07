@@ -385,7 +385,7 @@ impl<R: Read> JobReader<R> {
             // Control records are attributed entities; data rows are maps. Only
             // a leading `<` can be a control record, so rows are never decoded
             // here and cost nothing to route.
-            let classified = if first_significant_byte(record, self.format) == Some(b'<') {
+            let classified = if first_significant_byte(record, self.format)? == Some(b'<') {
                 classify_attributed(record, self.format, offset)?
             } else {
                 Classified::Row
@@ -525,13 +525,14 @@ enum Classified {
 }
 
 /// First byte that is not insignificant whitespace.
-fn first_significant_byte(record: &[u8], format: YsonFormat) -> Option<u8> {
+fn first_significant_byte(record: &[u8], format: YsonFormat) -> Result<Option<u8>> {
     match format {
-        YsonFormat::Binary => record.first().copied(),
-        YsonFormat::Text => record
+        YsonFormat::Binary => Ok(record.first().copied()),
+        YsonFormat::Text => Ok(record
             .iter()
             .find(|&&b| !ytsaurus_yson::is_space(b))
-            .copied(),
+            .copied()),
+        _ => Err(JobError::UnsupportedDataFormat),
     }
 }
 

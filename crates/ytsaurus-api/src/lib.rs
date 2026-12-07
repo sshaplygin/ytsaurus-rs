@@ -381,8 +381,12 @@ pub trait TableTransaction: Send {
     fn abort(self: Box<Self>) -> Result<()>;
 }
 
-/// Which wire a client speaks.
+/// Which wire a client speaks, as [`TableClient::transport`] and
+/// [`Error::Unsupported`] report it.
+///
+/// A `match` on it needs a `_` arm: a later version may speak another wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Transport {
     /// HTTP API v4.
     Http,

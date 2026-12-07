@@ -111,6 +111,7 @@ fn encode(text: &str, format: YsonFormat) -> Vec<u8> {
     match format {
         YsonFormat::Text => text.as_bytes().to_vec(),
         YsonFormat::Binary => to_binary(text),
+        _ => unreachable!("the tests run text and binary"),
     }
 }
 

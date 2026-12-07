@@ -41,13 +41,11 @@ fn a_row_parses_newtype_columns_and_attributed_optional_columns() {
                 YsonFormat::Binary => {
                     input.extend(to_vec(&reference(row), format).expect("serialises"));
                 }
+                _ => unreachable!("the loop runs text and binary"),
             }
             input.push(b';');
         }
-        let mut reader = match format {
-            YsonFormat::Text => JobReader::text(&input[..]),
-            YsonFormat::Binary => JobReader::binary(&input[..]),
-        };
+        let mut reader = JobReader::with_format(&input[..], format);
         for want in &expected {
             let Some(Event::Row(row)) = reader.next_event().expect("reads") else {
                 panic!("{format:?}: the record is a row");

@@ -39,10 +39,7 @@ fn fragment(records: &[&str], format: YsonFormat) -> Vec<u8> {
 }
 
 fn reader(input: &[u8], format: YsonFormat) -> JobReader<&[u8]> {
-    match format {
-        YsonFormat::Binary => JobReader::binary(input),
-        YsonFormat::Text => JobReader::text(input),
-    }
+    JobReader::with_format(input, format)
 }
 
 fn reference(text: &str) -> YsonValue {

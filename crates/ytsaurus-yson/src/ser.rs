@@ -2,7 +2,12 @@ use crate::error::YsonError;
 use serde::{Serialize, ser};
 
 /// Supported format for YSON data representation
+///
+/// YTsaurus's `EYsonFormat` (`library/cpp/yt/yson_string/public.h`) also has
+/// `Pretty`, a text layout this crate does not write. A `match` on it needs a
+/// `_` arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum YsonFormat {
     /// Binary format.
     ///
@@ -11,6 +16,21 @@ pub enum YsonFormat {
     Binary,
     /// Text format (human readable)
     Text,
+}
+
+impl YsonFormat {
+    /// The value of the `format` attribute that selects this encoding in a
+    /// YTsaurus format declaration: `<format=binary>yson`, `<format=text>yson`.
+    ///
+    /// ```
+    /// assert_eq!(ytsaurus_yson::YsonFormat::Binary.name(), "binary");
+    /// ```
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Binary => "binary",
+            Self::Text => "text",
+        }
+    }
 }
 
 /// A structure for serializing Rust types into YSON byte sequences.

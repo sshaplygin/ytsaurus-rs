@@ -2,7 +2,11 @@
 //!
 //! `#[non_exhaustive]` and the thread bounds only bite outside the defining
 //! crate, so these are an integration test: inside the crate a struct literal
-//! compiles whatever the attribute says.
+//! compiles whatever the attribute says. A `match` that names every variant of
+//! an enum has an unreachable `_` arm without the attribute, which
+//! `deny(unreachable_patterns)` makes a compile error.
+
+#![deny(unreachable_patterns)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -315,6 +319,20 @@ fn a_match_on_a_value_needs_a_wildcard_arm() {
         [Value::Null, Value::Int64(1), Value::Any(b"[]".to_vec())].map(|value| kind(&value)),
         ["null", "number", "any"]
     );
+}
+
+/// A `match` on `Transport` here needs the `_` arm: a later version may speak
+/// another wire.
+#[test]
+fn a_match_on_a_transport_needs_a_wildcard_arm() {
+    fn name(transport: Transport) -> &'static str {
+        match transport {
+            Transport::Http => "http",
+            Transport::Rpc => "rpc",
+            _ => "unknown",
+        }
+    }
+    assert_eq!([Transport::Http, Transport::Rpc].map(name), ["http", "rpc"]);
 }
 
 /// The values are upstream's, `yt/yt/client/tablet_client/public.h:64-65` at

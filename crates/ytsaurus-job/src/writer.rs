@@ -360,7 +360,7 @@ impl JobWriter {
         let sink = &mut self.tables[sink_index];
 
         if let Some(index) = switch {
-            let record = encode_table_switch(index, format);
+            let record = encode_table_switch(index, format)?;
             sink.write_all(&record)
                 .map_err(|source| JobError::Write { table, source })?;
         }
@@ -415,9 +415,9 @@ impl Drop for JobWriter {
 }
 
 /// `<table_index=N>#;`
-fn encode_table_switch(index: i64, format: YsonFormat) -> Vec<u8> {
+fn encode_table_switch(index: i64, format: YsonFormat) -> Result<Vec<u8>> {
     match format {
-        YsonFormat::Text => format!("<table_index={index}>#;").into_bytes(),
+        YsonFormat::Text => Ok(format!("<table_index={index}>#;").into_bytes()),
         YsonFormat::Binary => {
             let mut out = vec![b'<', 0x01];
             write_zigzag(b"table_index".len() as i64, &mut out);
@@ -428,8 +428,9 @@ fn encode_table_switch(index: i64, format: YsonFormat) -> Vec<u8> {
             out.push(b'>');
             out.push(b'#');
             out.push(b';');
-            out
+            Ok(out)
         }
+        _ => Err(JobError::UnsupportedDataFormat),
     }
 }
 

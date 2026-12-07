@@ -136,7 +136,8 @@ pub enum JobError {
     },
 
     /// This version of the worker runtime does not know a future
-    /// [`ytsaurus_format::DataFormat`] variant yet.
+    /// [`ytsaurus_format::DataFormat`] or [`ytsaurus_yson::YsonFormat`] variant
+    /// yet.
     #[error("this ytsaurus-job version does not support the selected data format")]
     UnsupportedDataFormat,
 

@@ -32,6 +32,23 @@ fn a_match_on_a_yson_error_needs_a_wildcard_arm() {
     assert_eq!(kind(&error), "known");
 }
 
+/// A `match` on `YsonFormat` here needs the `_` arm: YTsaurus's `EYsonFormat`
+/// also has `Pretty`.
+#[test]
+fn a_match_on_a_yson_format_needs_a_wildcard_arm() {
+    fn binary(format: YsonFormat) -> Option<bool> {
+        match format {
+            YsonFormat::Binary => Some(true),
+            YsonFormat::Text => Some(false),
+            _ => None,
+        }
+    }
+    assert_eq!(
+        [YsonFormat::Binary, YsonFormat::Text].map(binary),
+        [Some(true), Some(false)]
+    );
+}
+
 /// `ParsedValue` and `RepeatedKey` can report more of what the input said, so
 /// a pattern on them needs `..` even when it names every field.
 #[test]

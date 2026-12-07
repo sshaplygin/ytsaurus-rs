@@ -10,6 +10,8 @@ settled, the version is 0.x, and the API may change in a patch release.
 
 ## Unreleased
 
+- `Transport` is `#[non_exhaustive]`: a `match` on what `TableClient::transport`
+  or `Error::Unsupported` reports needs a `_` arm.
 - **`TableClient` requires `Send + Sync` and `TableTransaction` requires
   `Send`**, so the box either constructor returns can be shared across threads;
   an implementation that is not `Send` no longer compiles.
