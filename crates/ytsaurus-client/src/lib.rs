@@ -154,6 +154,8 @@ mod http;
 mod jobs;
 /// Cypress locks.
 pub mod lock;
+#[cfg(doctest)]
+mod non_exhaustive_variants;
 mod observe;
 /// The operation handle, and what its commands take and answer.
 pub mod operation;

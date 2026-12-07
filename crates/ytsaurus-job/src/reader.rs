@@ -19,7 +19,10 @@ const DEFAULT_BUFFER_BYTES: usize = 1024 * 1024;
 const DEFAULT_MAX_RECORD_BYTES: usize = 256 * 1024 * 1024;
 
 /// One item from the input stream.
+///
+/// A `match` on it needs a `_` arm: YTsaurus can add control records.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Event<'a> {
     /// A data row.
     Row(Row<'a>),
@@ -117,6 +120,7 @@ enum Pending {
 ///             let _bytes = row.raw();
 ///         }
 ///         Event::KeySwitch => {}
+///         other => panic!("an event this job does not handle: {other:?}"),
 ///     }
 /// }
 /// # Ok::<(), ytsaurus_job::JobError>(())
@@ -383,7 +387,7 @@ impl<R: Read> JobReader<R> {
             // Control records are attributed entities; data rows are maps. Only
             // a leading `<` can be a control record, so rows are never decoded
             // here and cost nothing to route.
-            let classified = if first_significant_byte(record, self.format) == Some(b'<') {
+            let classified = if first_significant_byte(record, self.format)? == Some(b'<') {
                 classify_attributed(record, self.format, offset)?
             } else {
                 Classified::Row
@@ -523,13 +527,14 @@ enum Classified {
 }
 
 /// First byte that is not insignificant whitespace.
-fn first_significant_byte(record: &[u8], format: YsonFormat) -> Option<u8> {
+fn first_significant_byte(record: &[u8], format: YsonFormat) -> Result<Option<u8>> {
     match format {
-        YsonFormat::Binary => record.first().copied(),
-        YsonFormat::Text => record
+        YsonFormat::Binary => Ok(record.first().copied()),
+        YsonFormat::Text => Ok(record
             .iter()
             .find(|&&b| !ytsaurus_yson::is_space(b))
-            .copied(),
+            .copied()),
+        _ => Err(JobError::UnsupportedDataFormat),
     }
 }
 

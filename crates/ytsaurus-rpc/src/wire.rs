@@ -53,9 +53,11 @@ pub const MAX_ROWSET_SIZE: usize = crate::bus::packet::MAX_PART_SIZE as usize;
 /// `EValueType` — `yt/yt/client/table_client/row_base.h`.
 ///
 /// The numbering is not dense: the scalar types are 0x02..0x06 and the
-/// string-like ones start again at 0x10.
+/// string-like ones start again at 0x10. A `match` on it needs a `_` arm:
+/// upstream also has `Min`, `TheBottom` and `Max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
+#[non_exhaustive]
 pub enum ValueType {
     Null = 0x02,
     Int64 = 0x03,
@@ -96,7 +98,10 @@ impl ValueType {
 }
 
 /// One value of a row.
+///
+/// A `match` on it needs a `_` arm: it has one variant per [`ValueType`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
     Null,
     Int64(i64),
@@ -156,7 +161,11 @@ impl Value {
 }
 
 /// A value together with the column it belongs to.
+///
+/// Outside this crate, build it with [`UnversionedValue::new`]; the fields stay
+/// public to read and set, and a pattern on it needs `..`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct UnversionedValue {
     /// An index into the rowset descriptor's name table, not a column name.
     pub id: u16,
@@ -189,21 +198,28 @@ pub type MaybeRow = Option<Row>;
 
 /// What went wrong reading or writing a rowset.
 ///
-/// A `match` on it needs a `_` arm: variants may be added.
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WireError {
     #[error("rowset is truncated: need {needed} more bytes at offset {offset}")]
+    #[non_exhaustive]
     Truncated { offset: usize, needed: usize },
     #[error("rowset declares {count} rows, more than the {MAX_ROWS_PER_ROWSET} allowed")]
+    #[non_exhaustive]
     TooManyRows { count: u64 },
     #[error("row {row} declares {count} values, more than the {MAX_VALUES_PER_ROW} allowed")]
+    #[non_exhaustive]
     TooManyValues { row: usize, count: u64 },
     #[error("value is {length} bytes, more than the {MAX_VALUE_LENGTH} allowed")]
+    #[non_exhaustive]
     ValueTooLong { length: u32 },
     #[error("rowset is {size} bytes, more than the {MAX_ROWSET_SIZE}-byte RPC attachment limit")]
+    #[non_exhaustive]
     RowsetTooLarge { size: usize },
     #[error("could not reserve {size} bytes for a rowset")]
+    #[non_exhaustive]
     AllocationFailed { size: usize },
     #[error("unknown value type {0:#04x}")]
     UnknownValueType(u8),

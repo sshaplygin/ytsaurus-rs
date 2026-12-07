@@ -12,6 +12,9 @@ pub type Result<T, E = JobError> = std::result::Result<T, E>;
 /// Every variant is fatal to the job. YTsaurus judges a job by its exit code,
 /// so the right response is to report the error on stderr — where the operation
 /// UI shows it — and exit non-zero. [`crate::run`] does that for you.
+///
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum JobError {
@@ -25,6 +28,7 @@ pub enum JobError {
     /// missing rows, and silently producing a truncated table is worse than
     /// failing the job.
     #[error("writing to output table {table}: {source}")]
+    #[non_exhaustive]
     Write {
         /// Index of the output table that failed.
         table: usize,
@@ -35,6 +39,7 @@ pub enum JobError {
 
     /// The input was not valid YSON.
     #[error("invalid YSON at byte {offset} of the input stream: {source}")]
+    #[non_exhaustive]
     Yson {
         /// Offset of the failing record from the start of the stream.
         offset: u64,
@@ -48,6 +53,7 @@ pub enum JobError {
         "input stream ended {buffered} bytes into an incomplete record at byte {offset}; \
          the job was most likely killed or the upstream writer failed"
     )]
+    #[non_exhaustive]
     TruncatedRecord {
         /// Offset of the incomplete record from the start of the stream.
         offset: u64,
@@ -64,6 +70,7 @@ pub enum JobError {
         "record at byte {offset} needs more than the {limit} byte buffer limit; \
          raise it with JobReader::with_max_record_bytes if the data is genuinely this wide"
     )]
+    #[non_exhaustive]
     RecordTooLarge {
         /// Offset of the oversized record from the start of the stream.
         offset: u64,
@@ -73,6 +80,7 @@ pub enum JobError {
 
     /// A control record carried an attribute value of the wrong type.
     #[error("malformed control record at byte {offset}: {reason}")]
+    #[non_exhaustive]
     BadControlRecord {
         /// Offset of the control record from the start of the stream.
         offset: u64,
@@ -86,6 +94,7 @@ pub enum JobError {
 
     /// The operation's Skiff schema put system fields in an invalid layout.
     #[error("invalid Skiff system schema for table {table}: {reason}")]
+    #[non_exhaustive]
     BadSkiffSchema {
         /// The input-table schema that is malformed.
         table: usize,
@@ -95,6 +104,7 @@ pub enum JobError {
 
     /// A Skiff system field carried a value that does not have its prescribed shape.
     #[error("malformed Skiff {column} field for table {table}: {reason}")]
+    #[non_exhaustive]
     BadSkiffControl {
         /// The input table that supplied the bad row.
         table: usize,
@@ -106,6 +116,7 @@ pub enum JobError {
 
     /// The number of Skiff output descriptors did not match the format's table schemas.
     #[error("Skiff output has {sinks} descriptor(s), but its format has {schemas} table schema(s)")]
+    #[non_exhaustive]
     SkiffOutputSchemaCount {
         /// Number of output descriptors supplied by the caller.
         sinks: usize,
@@ -115,6 +126,7 @@ pub enum JobError {
 
     /// Writing or flushing a Skiff output table failed.
     #[error("writing Skiff output table {table}: {source}")]
+    #[non_exhaustive]
     SkiffWrite {
         /// The output table that failed.
         table: usize,
@@ -124,12 +136,14 @@ pub enum JobError {
     },
 
     /// This version of the worker runtime does not know a future
-    /// [`ytsaurus_format::DataFormat`] variant yet.
+    /// [`ytsaurus_format::DataFormat`] or [`ytsaurus_yson::YsonFormat`] variant
+    /// yet.
     #[error("this ytsaurus-job version does not support the selected data format")]
     UnsupportedDataFormat,
 
     /// A row's representation did not match the writer's selected format.
     #[error("cannot write a {row} row through a {writer} output")]
+    #[non_exhaustive]
     WorkerRowFormatMismatch {
         /// Format selected by the writer.
         writer: &'static str,
@@ -142,6 +156,7 @@ pub enum JobError {
         "output table {index} does not exist; this job has {count} output table(s){}",
         known_tables(.names)
     )]
+    #[non_exhaustive]
     UnknownTable {
         /// The index that was asked for.
         index: usize,
@@ -155,6 +170,7 @@ pub enum JobError {
 
     /// Serializing a row failed.
     #[error("serializing a row for output table {table}: {source}")]
+    #[non_exhaustive]
     Serialize {
         /// Index of the destination output table.
         table: usize,
@@ -171,6 +187,7 @@ pub enum JobError {
         "this job already reports {limit} custom statistics, which is the limit; \
          {name:?} would be one too many"
     )]
+    #[non_exhaustive]
     TooManyStatistics {
         /// The cluster's limit.
         limit: usize,
@@ -184,6 +201,7 @@ pub enum JobError {
     /// table, and reporting it as "output table 5" would send the reader
     /// looking for a table that does not exist.
     #[error("sending custom job statistics: {reason}")]
+    #[non_exhaustive]
     Statistics {
         /// What went wrong.
         reason: String,
@@ -199,6 +217,7 @@ pub enum JobError {
         "row for output table {table} written after finish(); \
          finish() must be the last thing a job does with its writer"
     )]
+    #[non_exhaustive]
     WriteAfterFinish {
         /// Index of the output table the late row was meant for.
         table: usize,

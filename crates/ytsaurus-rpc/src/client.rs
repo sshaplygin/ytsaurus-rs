@@ -33,11 +33,15 @@ pub enum TransactionType {
 
 pub use ytsaurus_api::Atomicity;
 
-/// `ERowModificationType` — `api_service.proto`.
+/// `ERowModificationType` — `api_service.proto`, which has `RMT_WRITE = 0`,
+/// `RMT_DELETE = 1` and `RMT_MODIFY = 3`, all three modelled here.
 ///
-/// The numbering has a gap: there is no 2.
+/// The C++ `ERowModificationType` (`yt/yt/client/api/public.h`) also has
+/// `VersionedWrite = 2`, which the proto may gain, so a `match` on it needs a
+/// `_` arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum RowModificationType {
     Write = 0,
     Delete = 1,

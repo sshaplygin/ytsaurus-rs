@@ -76,9 +76,11 @@ fn supported_features(client: &Client) -> Result<(), ClientError> {
     // caller's job. The envelope is keyed by what the command returns:
     // `exists` answers `{value=…}` and this one `{features=…}`.
     let answer = decode(&body, "get_supported_features")?;
-    let features = field(&answer, "features").ok_or_else(|| ClientError::Decode {
-        command: "get_supported_features".to_owned(),
-        reason: format!("no \"features\" key in {}", String::from_utf8_lossy(&body)),
+    let features = field(&answer, "features").ok_or_else(|| {
+        ClientError::decode(
+            "get_supported_features",
+            format!("no \"features\" key in {}", String::from_utf8_lossy(&body)),
+        )
     })?;
 
     let named = match &features.node {
@@ -265,9 +267,11 @@ fn what_it_refuses(client: &Client) -> Result<(), ClientError> {
 }
 
 fn decode(body: &[u8], command: &str) -> Result<ytsaurus_yson::YsonValue, ClientError> {
-    from_slice(body, YsonFormat::Text).map_err(|e| ClientError::Decode {
-        command: command.to_owned(),
-        reason: format!("{e}; body was {}", String::from_utf8_lossy(body)),
+    from_slice(body, YsonFormat::Text).map_err(|e| {
+        ClientError::decode(
+            command,
+            format!("{e}; body was {}", String::from_utf8_lossy(body)),
+        )
     })
 }
 

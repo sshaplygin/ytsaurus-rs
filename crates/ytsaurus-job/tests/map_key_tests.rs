@@ -39,10 +39,7 @@ fn fragment(records: &[&str], format: YsonFormat) -> Vec<u8> {
 }
 
 fn reader(input: &[u8], format: YsonFormat) -> JobReader<&[u8]> {
-    match format {
-        YsonFormat::Binary => JobReader::binary(input),
-        YsonFormat::Text => JobReader::text(input),
-    }
+    JobReader::with_format(input, format)
 }
 
 fn reference(text: &str) -> YsonValue {
@@ -123,6 +120,7 @@ fn an_attributed_row_whose_map_has_a_value_key_is_still_a_row() {
         let event = match reader.next_event() {
             Ok(Some(Event::Row(read))) => format!("a row of {} bytes", read.raw().len()),
             Ok(Some(Event::KeySwitch)) => "a key switch".to_owned(),
+            Ok(Some(other)) => format!("an unknown event {other:?}"),
             Ok(None) => "nothing".to_owned(),
             Err(e) => format!("an error: {e}"),
         };
@@ -148,6 +146,7 @@ fn an_attributed_row_with_a_key_switch_key_is_a_row_and_not_a_boundary() {
         let event = match reader.next_event() {
             Ok(Some(Event::Row(read))) => format!("a row of {} bytes", read.raw().len()),
             Ok(Some(Event::KeySwitch)) => "a key switch".to_owned(),
+            Ok(Some(other)) => format!("an unknown event {other:?}"),
             Ok(None) => "nothing".to_owned(),
             Err(e) => format!("an error: {e}"),
         };

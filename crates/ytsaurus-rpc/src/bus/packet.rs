@@ -76,8 +76,12 @@ pub const DEFAULT_MAX_PART_COUNT: u32 = 1 << 16;
 pub const NULL_CHECKSUM: u64 = 0;
 
 /// `EPacketType` — `yt/yt/core/bus/tcp/packet.h`.
+///
+/// A `match` on it needs a `_` arm: the server sends it, so a new type can
+/// arrive unasked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum PacketType {
     Message = 0,
     Ack = 1,
@@ -146,7 +150,8 @@ impl Packet {
 
 /// What went wrong while decoding bytes off the wire.
 ///
-/// A `match` on it needs a `_` arm: variants may be added.
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PacketError {
@@ -155,26 +160,32 @@ pub enum PacketError {
     #[error("unknown packet type {0}")]
     UnknownType(u16),
     #[error("packet declares {count} parts, more than the {MAX_PART_COUNT} allowed")]
+    #[non_exhaustive]
     TooManyParts { count: u32 },
     #[error("part {index} is {size} bytes, more than the {MAX_PART_SIZE} allowed")]
+    #[non_exhaustive]
     PartTooLarge { index: usize, size: u32 },
     #[error(
         "fixed header checksum mismatch: header says {expected:#018x}, bytes give {actual:#018x}"
     )]
+    #[non_exhaustive]
     FixedHeaderChecksum { expected: u64, actual: u64 },
     #[error(
         "variable header checksum mismatch: header says {expected:#018x}, bytes give {actual:#018x}"
     )]
+    #[non_exhaustive]
     VariableHeaderChecksum { expected: u64, actual: u64 },
     #[error(
         "part {index} checksum mismatch: header says {expected:#018x}, bytes give {actual:#018x}"
     )]
+    #[non_exhaustive]
     PartChecksum {
         index: usize,
         expected: u64,
         actual: u64,
     },
     #[error("packet is {size} bytes, more than the {limit} this connection accepts")]
+    #[non_exhaustive]
     MessageTooLarge { size: u64, limit: u64 },
 }
 

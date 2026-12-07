@@ -500,13 +500,18 @@ impl SchemaRef {
 }
 
 /// A schema or format declaration the codec refuses before reading a stream.
+///
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SchemaError {
     /// A `wire_type` value is not part of the Skiff protocol.
     #[error("unknown Skiff wire type {0:?}")]
     UnknownWireType(String),
     /// A leaf type declared child schemas.
     #[error("Skiff {wire_type} cannot have {count} child schema node(s)")]
+    #[non_exhaustive]
     UnexpectedChildren {
         /// The leaf type that was given children.
         wire_type: WireType,
@@ -515,6 +520,7 @@ pub enum SchemaError {
     },
     /// A variant has more children than its tag can name.
     #[error("Skiff {wire_type} has {count} children, exceeding its {maximum} child limit")]
+    #[non_exhaustive]
     TooManyChildren {
         /// The variant type.
         wire_type: WireType,
@@ -531,6 +537,7 @@ pub enum SchemaError {
     UnknownRegistryReference(String),
     /// A table index was not included in a format.
     #[error("Skiff format has no schema for table index {index}")]
+    #[non_exhaustive]
     MissingTableSchema {
         /// The requested table index.
         index: usize,
@@ -549,24 +556,28 @@ pub enum SchemaError {
     InvalidSchemaReference,
     /// A YSON value had attributes where the schema grammar forbids them.
     #[error("Skiff {context} must not carry YSON attributes")]
+    #[non_exhaustive]
     UnexpectedAttributes {
         /// The grammar item that had attributes.
         context: &'static str,
     },
     /// A YSON value did not have the expected map shape.
     #[error("Skiff {context} must be a YSON map")]
+    #[non_exhaustive]
     ExpectedMap {
         /// The grammar item that was not a map.
         context: &'static str,
     },
     /// A YSON value did not have the expected list shape.
     #[error("Skiff {context} must be a YSON list")]
+    #[non_exhaustive]
     ExpectedList {
         /// The grammar item that was not a list.
         context: &'static str,
     },
     /// A required map field was absent.
     #[error("Skiff {context} is missing required field {field:?}")]
+    #[non_exhaustive]
     MissingField {
         /// The enclosing schema object.
         context: &'static str,
@@ -575,6 +586,7 @@ pub enum SchemaError {
     },
     /// A map field did not contain a YSON string.
     #[error("Skiff {context}.{field} must be a YSON string")]
+    #[non_exhaustive]
     ExpectedString {
         /// The enclosing schema object.
         context: &'static str,
@@ -583,12 +595,14 @@ pub enum SchemaError {
     },
     /// A field that must be text contained invalid UTF-8 bytes.
     #[error("Skiff {field} must be valid UTF-8")]
+    #[non_exhaustive]
     InvalidUtf8 {
         /// The malformed field.
         field: &'static str,
     },
     /// A schema map carried an unsupported field.
     #[error("Skiff {context} has unsupported field {field:?}")]
+    #[non_exhaustive]
     UnknownField {
         /// The enclosing schema object.
         context: &'static str,
@@ -597,12 +611,14 @@ pub enum SchemaError {
     },
     /// A table schema's root node was not a tuple.
     #[error("Skiff table schema root must be tuple, got {found}")]
+    #[non_exhaustive]
     TableSchemaRootMustBeTuple {
         /// The supplied root type.
         found: WireType,
     },
     /// A direct child of the table-root tuple had no name.
     #[error("Skiff table schema child {index} must have a non-empty name")]
+    #[non_exhaustive]
     TableSchemaChildMissingName {
         /// The child position in the root tuple.
         index: usize,

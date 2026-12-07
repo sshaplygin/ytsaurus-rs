@@ -138,12 +138,8 @@ fn run() -> Result<(), ytsaurus_client::ClientError> {
     let first = first_record(&after).ok_or_else(|| {
         ytsaurus_client::ClientError::Config("the output table has no first row".to_owned())
     })?;
-    let value: YsonValue = from_slice(first, YsonFormat::Binary).map_err(|e| {
-        ytsaurus_client::ClientError::Decode {
-            command: "read_table".to_owned(),
-            reason: e.to_string(),
-        }
-    })?;
+    let value: YsonValue = from_slice(first, YsonFormat::Binary)
+        .map_err(|e| ytsaurus_client::ClientError::decode("read_table", e.to_string()))?;
     let YsonNode::Map(m) = &value.node else {
         return Err(ytsaurus_client::ClientError::Config(
             "the first record of the output is not a row".to_owned(),

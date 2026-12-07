@@ -118,7 +118,11 @@ impl std::str::FromStr for Guid {
 }
 
 /// A GUID that is not four hexadecimal words separated by dashes.
+///
+/// Returned by [`Guid`]'s `FromStr`; only this crate builds it, and a pattern
+/// on it needs `..`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParseGuidError;
 
 impl fmt::Display for ParseGuidError {

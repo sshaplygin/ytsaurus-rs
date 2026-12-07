@@ -13,7 +13,10 @@ use crate::{
 };
 
 /// One YSON value read by [`parse_value`], and what the input said beyond it.
+///
+/// Only [`parse_value`] builds it. Read its fields; a pattern on it needs `..`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ParsedValue {
     /// The value. A repeated key keeps its last value; an empty attribute
     /// block (`<>`) is `attributes: None`.
@@ -26,7 +29,11 @@ pub struct ParsedValue {
 }
 
 /// A key that one map or one attribute map repeats.
+///
+/// Only [`parse_value`] builds it, in [`ParsedValue::repeated_key`]. Read its
+/// fields; a pattern on it needs `..`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RepeatedKey {
     /// The key, as bytes.
     pub key: Vec<u8>,
@@ -66,12 +73,16 @@ pub fn parse_value(input: &[u8], format: YsonFormat) -> Result<ParsedValue, Yson
 }
 
 /// One YSON value read by [`parse_entries`].
+///
+/// A `match` on it needs a `_` arm, and a pattern on `Map` needs `..`:
+/// variants and fields may be added.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Entries {
     /// The value is a map: its entries in input order. A repeated key is kept
     /// once, where it first appears, with its last value. Maps inside the
     /// values are [`YsonNode::Map`], sorted.
+    #[non_exhaustive]
     Map {
         /// The map's own attributes; an empty block (`<>`) is `None`.
         attributes: Option<BTreeMap<Vec<u8>, YsonValue>>,

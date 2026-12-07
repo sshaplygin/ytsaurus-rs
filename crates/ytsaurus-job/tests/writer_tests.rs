@@ -489,3 +489,52 @@ fn a_bare_index_still_addresses_a_table() {
     writer.finish().expect("flushes");
     assert!(!buffers[1].contents().is_empty());
 }
+
+/// A sink that refuses the first write starting with `<`, a table switch
+/// record, and accepts everything else.
+struct RefuseFirstSwitch {
+    buffer: SharedBuffer,
+    refused: bool,
+}
+
+impl std::io::Write for RefuseFirstSwitch {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if !self.refused && buf.first() == Some(&b'<') {
+            self.refused = true;
+            return Err(std::io::Error::other("refused"));
+        }
+        self.buffer.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A table switch that the sink refuses leaves the writer on its old table,
+/// so the retried row is preceded by the switch it still needs.
+#[test]
+fn a_refused_table_switch_is_written_again_on_retry() {
+    let buffer = SharedBuffer::new();
+    let sink = RefuseFirstSwitch {
+        buffer: buffer.clone(),
+        refused: false,
+    };
+    let mut writer = JobWriter::from_writer_with_switches(Box::new(sink), 2, YsonFormat::Text);
+    let row = Row {
+        key: "r".to_owned(),
+        count: 1,
+    };
+
+    assert!(matches!(
+        writer.write(1, &row),
+        Err(JobError::Write { table: 1, .. })
+    ));
+    writer.write(1, &row).expect("the retry writes");
+    writer.finish().expect("flushes");
+
+    assert_eq!(
+        String::from_utf8(buffer.contents()).expect("UTF-8"),
+        "<table_index=1>#;{key=r;count=1};",
+    );
+}

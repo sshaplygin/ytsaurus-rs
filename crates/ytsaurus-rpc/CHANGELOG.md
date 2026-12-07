@@ -13,6 +13,14 @@ in a patch release. The scope is deliberately narrow: transactions,
 
 ## Unreleased
 
+- `RowModificationType`, `Value`, `ValueType`, `rpc::MessageType` and
+  `bus::packet::PacketType` are `#[non_exhaustive]`: a `match` on one needs a
+  `_` arm. So is each struct variant of `WireError` and `PacketError`: a pattern
+  on one needs `..`, and only this crate builds one.
+- `UnversionedValue`, `RequestHeaderBuilder`, `bus::Bus` and
+  `guid::ParseGuidError` are `#[non_exhaustive]`: a pattern on one needs `..`.
+  Build the first two with `new`. `ParseGuidError` can no longer be built
+  outside this crate.
 - **`Transaction` has no lifetime: it owns a clone of the `Client` that started
   it**, so it can move into a spawned task. `Client` is `Clone`; clones share
   the connection.

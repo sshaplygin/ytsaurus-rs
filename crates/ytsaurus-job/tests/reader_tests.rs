@@ -30,6 +30,7 @@ fn drain<R: std::io::Read>(reader: &mut JobReader<R>) -> Result<Vec<Seen>, JobEr
                 raw: row.raw().to_vec(),
             },
             Event::KeySwitch => Seen::KeySwitch,
+            other => panic!("an event this test does not know: {other:?}"),
         });
     }
     Ok(seen)
@@ -880,10 +881,15 @@ fn errors_classify_themselves_without_formatting() {
 /// `kind()` must not allocate or change shape — it goes in an output column.
 #[test]
 fn error_kinds_are_stable_identifiers() {
-    let err = JobError::RecordTooLarge {
-        offset: 0,
-        limit: 1,
-    };
+    let mut input = vec![b'{', 0x01];
+    uvarint(zigzag(1024), &mut input);
+    input.extend(std::iter::repeat_n(b'x', 1024));
+    let err = JobReader::binary(ChunkedReader::new(input, 64))
+        .with_buffer_size(64)
+        .with_max_record_bytes(256)
+        .next_event()
+        .expect_err("the record is over the limit");
+    assert!(matches!(err, JobError::RecordTooLarge { .. }), "{err:?}");
     assert_eq!(err.kind(), "record_too_large");
     assert!(
         err.kind()

@@ -205,10 +205,7 @@ fn expected_total(count: u64) -> i64 {
 }
 
 fn decoding(e: ytsaurus_job::JobError) -> ClientError {
-    ClientError::Decode {
-        command: "read_table".to_owned(),
-        reason: e.to_string(),
-    }
+    ClientError::decode("read_table", e.to_string())
 }
 
 fn megabytes(bytes: u64) -> String {

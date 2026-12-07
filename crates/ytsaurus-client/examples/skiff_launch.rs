@@ -52,38 +52,33 @@ fn main() -> Result<(), ytsaurus_client::ClientError> {
     let output = client.read_table_with_format(format!("{BASE}/output"), &data_format)?;
     let mut decoder = Decoder::new(output.as_slice(), format);
     for row in &rows {
-        let Some((table, decoded)) =
-            decoder
-                .next_row()
-                .map_err(|error| ytsaurus_client::ClientError::Decode {
-                    command: "read_skiff_table".to_owned(),
-                    reason: error.to_string(),
-                })?
+        let Some((table, decoded)) = decoder.next_row().map_err(|error| {
+            ytsaurus_client::ClientError::decode("read_skiff_table", error.to_string())
+        })?
         else {
-            return Err(ytsaurus_client::ClientError::Decode {
-                command: "read_skiff_table".to_owned(),
-                reason: "Skiff output ended before all rows arrived".to_owned(),
-            });
+            return Err(ytsaurus_client::ClientError::decode(
+                "read_skiff_table",
+                "Skiff output ended before all rows arrived",
+            ));
         };
         if table != 0 || decoded != *row {
-            return Err(ytsaurus_client::ClientError::Decode {
-                command: "read_skiff_table".to_owned(),
-                reason: format!("unexpected Skiff output row for table {table}: {decoded:?}"),
-            });
+            return Err(ytsaurus_client::ClientError::decode(
+                "read_skiff_table",
+                format!("unexpected Skiff output row for table {table}: {decoded:?}"),
+            ));
         }
     }
     if decoder
         .next_row()
-        .map_err(|error| ytsaurus_client::ClientError::Decode {
-            command: "read_skiff_table".to_owned(),
-            reason: error.to_string(),
+        .map_err(|error| {
+            ytsaurus_client::ClientError::decode("read_skiff_table", error.to_string())
         })?
         .is_some()
     {
-        return Err(ytsaurus_client::ClientError::Decode {
-            command: "read_skiff_table".to_owned(),
-            reason: "Skiff output contains unexpected extra rows".to_owned(),
-        });
+        return Err(ytsaurus_client::ClientError::decode(
+            "read_skiff_table",
+            "Skiff output contains unexpected extra rows",
+        ));
     }
 
     println!("Skiff map succeeded: {} rows", rows.len());

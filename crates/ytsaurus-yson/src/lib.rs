@@ -15,6 +15,8 @@ pub mod error;
 pub(crate) mod lexer;
 /// Abstract Syntax Tree (AST) representation of YSON values.
 pub mod node;
+#[cfg(doctest)]
+mod non_exhaustive_variants;
 /// Locating record boundaries in a partially-read buffer.
 pub mod scan;
 /// Serialization logic and types.

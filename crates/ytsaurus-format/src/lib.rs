@@ -89,10 +89,7 @@ impl DataFormat {
 }
 
 fn yson_format(format: YsonFormat) -> YsonValue {
-    let spelling = match format {
-        YsonFormat::Binary => b"binary".as_slice(),
-        YsonFormat::Text => b"text".as_slice(),
-    };
+    let spelling = format.name().as_bytes();
     let mut attributes = BTreeMap::new();
     attributes.insert(
         b"format".to_vec(),

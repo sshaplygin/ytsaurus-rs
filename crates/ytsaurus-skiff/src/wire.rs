@@ -272,31 +272,39 @@ impl<R: Read> Decoder<R> {
 }
 
 /// A wire or I/O failure while encoding or decoding Skiff.
+///
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum CodecError {
     /// A schema was invalid before a stream was touched.
     #[error("invalid Skiff schema: {0}")]
     InvalidSchema(#[source] crate::SchemaError),
     /// A table format schema did not have the required tuple root.
     #[error("Skiff table schema root must be tuple, got {found}")]
+    #[non_exhaustive]
     TableSchemaMustBeTuple {
         /// The root wire type that was supplied.
         found: WireType,
     },
     /// The stream ended after a row had started.
     #[error("Skiff stream ended while reading {context}")]
+    #[non_exhaustive]
     Truncated {
         /// The incomplete portion of the stream.
         context: &'static str,
     },
     /// One row would decode into more memory than the configured limit.
     #[error("Skiff row does not fit in the {limit}-byte decode limit")]
+    #[non_exhaustive]
     RowTooLarge {
         /// The configured maximum decoded footprint of one row.
         limit: usize,
     },
     /// A declared blob size would exceed the configured resource limit.
     #[error("Skiff {wire_type} payload is {length} bytes, exceeding the {limit}-byte limit")]
+    #[non_exhaustive]
     BlobTooLarge {
         /// The schema type that carried the length.
         wire_type: WireType,
@@ -307,6 +315,7 @@ pub enum CodecError {
     },
     /// An encoded value did not match its schema node.
     #[error("Skiff {expected} node cannot encode {actual}")]
+    #[non_exhaustive]
     ValueDoesNotMatchSchema {
         /// The schema's requested wire type.
         expected: WireType,
@@ -315,6 +324,7 @@ pub enum CodecError {
     },
     /// A tuple carried a different number of values than its schema children.
     #[error("Skiff tuple has {actual} values, but its schema has {expected}")]
+    #[non_exhaustive]
     TupleLength {
         /// The schema child count.
         expected: usize,
@@ -323,6 +333,7 @@ pub enum CodecError {
     },
     /// A variant tag did not select a child in its schema.
     #[error("Skiff {wire_type} tag {tag} has no matching child in a {children}-child schema")]
+    #[non_exhaustive]
     InvalidVariantTag {
         /// The variant wire type.
         wire_type: WireType,
@@ -333,6 +344,7 @@ pub enum CodecError {
     },
     /// A repeated-variant value carried a tag wider than the variant supports.
     #[error("Skiff {wire_type} tag {tag} cannot fit in its tag width")]
+    #[non_exhaustive]
     VariantTagTooWide {
         /// The repeated-variant wire type.
         wire_type: WireType,
@@ -341,6 +353,7 @@ pub enum CodecError {
     },
     /// A caller supplied a payload that cannot fit into its `u32` length prefix.
     #[error("Skiff {wire_type} payload is {length} bytes, which cannot fit in u32")]
+    #[non_exhaustive]
     BlobLengthOverflowsU32 {
         /// The affected wire type.
         wire_type: WireType,

@@ -8,6 +8,10 @@ list below is that record: everything that differs from upstream `ba2044c`.
 
 ## Unreleased
 
+- `#[non_exhaustive]`: `YsonError` and its `UnexpectedToken` (`src/error.rs`), `ParsedValue`,
+  `RepeatedKey`, `Entries::Map` (`src/tree.rs`), `YsonFormat` (`src/ser.rs`; new `name`). A `match`
+  needs `_`, a pattern `..`. Tests: `tests/{outside_the_crate,option_and_newtype_tests}.rs`;
+  doctests in the new `src/non_exhaustive_variants.rs`, declared in `src/lib.rs`.
 - A newtype struct reads its inner value, as it is serialized: `struct Id(i64)` reads
   `5` and round-trips, `struct W(YsonValue)` reads at all. `[5]` no longer reads into
   `Id`; into `W(YsonValue)` it is now the list `[5]`, not `5`.
