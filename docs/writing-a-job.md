@@ -241,9 +241,9 @@ was a miss.
 read-only to an ordinary user, the upload into it is answered `Access denied`;
 the client warns, uploads the worker under `//tmp` instead and goes on.
 `cached` is false there, and true both for a hit and for an upload the cache
-accepted. **Check `cached`, not `uploaded`, before removing the node
-afterwards**: on an ordinary cluster that node is the shared cache entry, and
-deleting it evicts the binary for everybody. `Client::with_file_cache` points
+accepted. Before you remove the node, examine `cached`, not `uploaded`. On an
+ordinary cluster, that node is the shared cache entry. If you delete it, the
+binary goes out of the cache for all users. `Client::with_file_cache` points
 the cache somewhere writable.
 
 ### What the cluster puts in a job's environment
@@ -414,8 +414,9 @@ are `None`.
 ## 8. Reduce
 
 A reducer's input is grouped by the `--reduce-by` columns, with a
-`<key_switch=%true>#` record between groups. **Enable it, or the whole input
-arrives as one group and every key is silently summed together:**
+`<key_switch=%true>#` record between groups. Enable it. If you do not enable
+it, all the input comes as one group. Then the reducer adds all the keys into
+one row with no error:
 
 ```sh
 # `reduce` operation: one job type, so the section is `job_io`
