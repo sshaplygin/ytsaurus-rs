@@ -1,7 +1,9 @@
 //! Outside this crate, a struct expression of a `#[non_exhaustive]` struct
 //! variant does not compile. Each case is a `compile_fail` doctest, which
 //! rustdoc compiles as another crate, so a case that compiles fails the test.
-//! Each names every field, so the attribute is all that stops it.
+//! Each names every field, so the attribute is all that stops it. A case
+//! whose field list no longer matches the variant fails for that reason
+//! instead, so the lists are kept in step with the source.
 
 macro_rules! cannot_build {
     ($($variant:ident: $expression:literal;)*) => {$(

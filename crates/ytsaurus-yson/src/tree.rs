@@ -73,12 +73,16 @@ pub fn parse_value(input: &[u8], format: YsonFormat) -> Result<ParsedValue, Yson
 }
 
 /// One YSON value read by [`parse_entries`].
+///
+/// A `match` on it needs a `_` arm, and a pattern on `Map` needs `..`:
+/// variants and fields may be added.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Entries {
     /// The value is a map: its entries in input order. A repeated key is kept
     /// once, where it first appears, with its last value. Maps inside the
     /// values are [`YsonNode::Map`], sorted.
+    #[non_exhaustive]
     Map {
         /// The map's own attributes; an empty block (`<>`) is `None`.
         attributes: Option<BTreeMap<Vec<u8>, YsonValue>>,
