@@ -67,6 +67,8 @@ pub mod connection;
 pub mod crc64;
 pub mod error;
 pub mod guid;
+#[cfg(doctest)]
+mod non_exhaustive_variants;
 pub mod proto;
 pub mod rpc;
 pub mod wire;

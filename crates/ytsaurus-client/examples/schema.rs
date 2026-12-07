@@ -76,10 +76,8 @@ fn run() -> Result<(), ClientError> {
     step("The schema is a promise the cluster keeps");
     // A row missing a required column must be refused.
     let incomplete = yson_build::map([("host", yson_build::string("example.com"))]);
-    let mut rows = to_vec(&incomplete, YsonFormat::Binary).map_err(|e| ClientError::Decode {
-        command: "write_table".to_owned(),
-        reason: e.to_string(),
-    })?;
+    let mut rows = to_vec(&incomplete, YsonFormat::Binary)
+        .map_err(|e| ClientError::decode("write_table", e.to_string()))?;
     rows.push(b';');
 
     match client.write_table(format!("{BASE}/visits"), &rows) {
@@ -202,12 +200,10 @@ fn two_visits() -> Result<Vec<u8>, ClientError> {
             ("host", yson_build::string(host)),
             ("size", yson_build::int(size)),
         ]);
-        rows.extend_from_slice(&to_vec(&row, YsonFormat::Binary).map_err(|e| {
-            ClientError::Decode {
-                command: "write_table".to_owned(),
-                reason: e.to_string(),
-            }
-        })?);
+        rows.extend_from_slice(
+            &to_vec(&row, YsonFormat::Binary)
+                .map_err(|e| ClientError::decode("write_table", e.to_string()))?,
+        );
         rows.push(b';');
     }
     Ok(rows)

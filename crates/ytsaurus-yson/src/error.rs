@@ -4,6 +4,9 @@ use serde::de;
 use thiserror::Error;
 
 /// Errors that can occur during YSON serialization or deserialization.
+///
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Error, Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum YsonError {
@@ -33,6 +36,7 @@ pub enum YsonError {
 
     /// Found a token that does not match the expected YSON structure.
     #[error("Expected {expected}, found {found} at position {pos}")]
+    #[non_exhaustive]
     UnexpectedToken {
         /// A description of what the parser was looking for.
         expected: &'static str,

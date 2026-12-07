@@ -5,6 +5,8 @@
 //! its `_` arm is unreachable, which `deny(unreachable_patterns)` makes a
 //! compile error; the struct patterns need `..`, which
 //! `clippy::rest_pat_in_fully_bound_structs` rejects on a struct without it.
+//! That lint does not look at enum variants, so the struct variants are checked
+//! by the `compile_fail` doctests in `src/non_exhaustive_variants.rs`.
 
 #![deny(unreachable_patterns)]
 #![deny(clippy::rest_pat_in_fully_bound_structs)]

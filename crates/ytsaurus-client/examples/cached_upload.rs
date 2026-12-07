@@ -208,10 +208,7 @@ fn nothing_to_clear(cache: &str, entry: &str, refused: &ClientError) -> ClientEr
 
 /// The same digest the client computes, so the example can clear the entry.
 fn md5_of(path: &str) -> Result<String, ClientError> {
-    let bytes = std::fs::read(path).map_err(|source| ClientError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
+    let bytes = std::fs::read(path).map_err(|source| ClientError::io(path, source))?;
     Ok(format!("{:x}", md5::compute(&bytes)))
 }
 

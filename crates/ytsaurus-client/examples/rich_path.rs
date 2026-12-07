@@ -366,10 +366,7 @@ fn skiff_rows(stream: &[u8]) -> Result<usize, ClientError> {
     let mut rows = 0;
     while decoder
         .skip_row()
-        .map_err(|error| ClientError::Decode {
-            command: "read_skiff_table".to_owned(),
-            reason: error.to_string(),
-        })?
+        .map_err(|error| ClientError::decode("read_skiff_table", error.to_string()))?
         .is_some()
     {
         rows += 1;

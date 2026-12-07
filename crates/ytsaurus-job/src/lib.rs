@@ -64,6 +64,8 @@
 
 /// Errors a job can fail with.
 pub mod error;
+#[cfg(doctest)]
+mod non_exhaustive_variants;
 /// Reading the input stream.
 pub mod reader;
 /// Reading Skiff input streams.

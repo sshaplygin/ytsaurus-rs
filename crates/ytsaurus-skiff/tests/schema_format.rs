@@ -66,13 +66,14 @@ fn rejects_children_on_a_leaf() {
         children: vec![Schema::leaf(WireType::Nothing)],
     };
 
-    assert_eq!(
+    assert!(matches!(
         schema.validate(),
         Err(SchemaError::UnexpectedChildren {
             wire_type: WireType::Uint64,
             count: 1,
+            ..
         })
-    );
+    ));
 }
 
 #[test]
@@ -81,6 +82,7 @@ fn table_schemas_are_named_tuples() {
         Format::new(vec![SchemaRef::Inline(Schema::leaf(WireType::Uint64))]),
         Err(SchemaError::TableSchemaRootMustBeTuple {
             found: WireType::Uint64,
+            ..
         })
     ));
 
@@ -88,7 +90,7 @@ fn table_schemas_are_named_tuples() {
         Format::new(vec![SchemaRef::Inline(Schema::tuple([Schema::leaf(
             WireType::Uint64
         )]))]),
-        Err(SchemaError::TableSchemaChildMissingName { index: 0 })
+        Err(SchemaError::TableSchemaChildMissingName { index: 0, .. })
     ));
 }
 

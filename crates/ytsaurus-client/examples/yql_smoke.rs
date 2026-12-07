@@ -348,9 +348,11 @@ fn run_query(client: &Client, query: &str, verbose: bool) -> Result<Outcome, Cli
     let id = field(&started, "query_id")
         .as_ref()
         .and_then(text_of)
-        .ok_or_else(|| ClientError::Decode {
-            command: "start_query".to_owned(),
-            reason: format!("no query_id in {}", clip(&started, 400)),
+        .ok_or_else(|| {
+            ClientError::decode(
+                "start_query",
+                format!("no query_id in {}", clip(&started, 400)),
+            )
         })?;
     println!("   query_id = {id}");
 
@@ -578,9 +580,11 @@ fn walk(value: &YsonValue, path: String, needle: &str, found: &mut Vec<(String, 
 }
 
 fn decode(body: &[u8], command: &str) -> Result<YsonValue, ClientError> {
-    from_slice(body, YsonFormat::Text).map_err(|e| ClientError::Decode {
-        command: command.to_owned(),
-        reason: format!("{e}; body was {}", String::from_utf8_lossy(body)),
+    from_slice(body, YsonFormat::Text).map_err(|e| {
+        ClientError::decode(
+            command,
+            format!("{e}; body was {}", String::from_utf8_lossy(body)),
+        )
     })
 }
 

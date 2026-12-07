@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- `OperationType` is `#[non_exhaustive]`: a `match` on it needs a `_` arm.
+- `OperationType` is `#[non_exhaustive]`: a `match` on it needs a `_` arm. So is
+  each struct variant of `ClientError`: a pattern on one needs `..`, and unlike in
+  0.2.5 a struct expression cannot build one outside this crate. Added
+  `ClientError::decode` and `ClientError::io` for callers that build those two.
 - **`insert_rows_dynamic` and `delete_rows_dynamic` take `&InsertOptions` and
   `&DeleteOptions`**, sending `update` and `atomicity` when set.
   `Error::Cluster` from `TableClient` carries every code of the nested error.

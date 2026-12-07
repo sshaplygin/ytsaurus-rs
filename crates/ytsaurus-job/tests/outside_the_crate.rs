@@ -4,6 +4,10 @@
 //! integration test: inside the crate a `match` without a `_` arm compiles
 //! whatever the attribute says. Without the attribute each `_` arm below is
 //! unreachable, which `deny(unreachable_patterns)` makes a compile error.
+//!
+//! The struct variants of `JobError` are checked by the `compile_fail` doctests
+//! in `src/non_exhaustive_variants.rs` instead: no lint, rustc's or clippy's,
+//! flags a `..` that a variant pattern does not need.
 
 #![deny(unreachable_patterns)]
 

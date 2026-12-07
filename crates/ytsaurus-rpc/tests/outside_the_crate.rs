@@ -6,6 +6,11 @@
 //! makes a compile error; each struct pattern names every field and still
 //! needs `..`, which `clippy::rest_pat_in_fully_bound_structs` rejects on a
 //! struct without it.
+//!
+//! The struct variants of `WireError` and `PacketError` are checked by the
+//! `compile_fail` doctests in `src/non_exhaustive_variants.rs` instead: no
+//! lint, rustc's or clippy's, flags a `..` that a variant pattern does not
+//! need.
 
 #![deny(unreachable_patterns)]
 #![deny(clippy::rest_pat_in_fully_bound_structs)]

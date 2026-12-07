@@ -678,10 +678,7 @@ fn run_query(client: &Client, query: &str) -> Result<Measure, ClientError> {
     let id = field(&decode(&body, "start_query")?, "query_id")
         .as_ref()
         .and_then(text_of)
-        .ok_or_else(|| ClientError::Decode {
-            command: "start_query".to_owned(),
-            reason: "no query_id in the answer".to_owned(),
-        })?;
+        .ok_or_else(|| ClientError::decode("start_query", "no query_id in the answer"))?;
 
     let deadline = Instant::now() + QUERY_TIMEOUT;
     loop {
@@ -1369,9 +1366,11 @@ fn canonical_rows(rows: Vec<YsonValue>) -> Result<Vec<Vec<u8>>, ClientError> {
     let mut canonical = rows
         .into_iter()
         .map(|row| {
-            to_vec(&row, YsonFormat::Binary).map_err(|e| ClientError::Decode {
-                command: "read_table".to_owned(),
-                reason: format!("could not canonicalize a comparison row: {e}"),
+            to_vec(&row, YsonFormat::Binary).map_err(|e| {
+                ClientError::decode(
+                    "read_table",
+                    format!("could not canonicalize a comparison row: {e}"),
+                )
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1409,9 +1408,11 @@ fn disagreement(left: &BTreeMap<String, i64>, right: &BTreeMap<String, i64>) -> 
 }
 
 fn decode(body: &[u8], command: &str) -> Result<YsonValue, ClientError> {
-    from_slice(body, YsonFormat::Text).map_err(|e| ClientError::Decode {
-        command: command.to_owned(),
-        reason: format!("{e}; body was {}", String::from_utf8_lossy(body)),
+    from_slice(body, YsonFormat::Text).map_err(|e| {
+        ClientError::decode(
+            command,
+            format!("{e}; body was {}", String::from_utf8_lossy(body)),
+        )
     })
 }
 

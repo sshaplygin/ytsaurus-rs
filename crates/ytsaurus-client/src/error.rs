@@ -10,13 +10,17 @@ pub type Result<T, E = ClientError> = std::result::Result<T, E>;
 /// Something went wrong talking to the cluster. Each variant says when it is
 /// returned.
 ///
-/// Non-exhaustive: a `match` needs a `_` arm, since the ways a cluster can
-/// refuse are the cluster's to add.
+/// Non-exhaustive, and so is each struct variant: a `match` needs a `_` arm and
+/// a struct-variant pattern needs `..`, since the ways a cluster can refuse,
+/// and what they report, are the cluster's to add. Outside this crate, build
+/// one with [`ClientError::decode`], [`ClientError::io`] or
+/// [`ClientError::Config`].
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ClientError {
     /// The request could not be made, or the connection failed.
     #[error("{command}: transport error: {source}{}", certificate_advice(.source))]
+    #[non_exhaustive]
     Transport {
         /// The API command being attempted.
         command: String,
@@ -30,6 +34,7 @@ pub enum ClientError {
     /// the message joined with the innermost of `inner_errors`; `raw` keeps it
     /// whole.
     #[error("{command}: cluster error {code}: {message}")]
+    #[non_exhaustive]
     Cluster {
         /// The API command that failed.
         command: String,
@@ -43,6 +48,7 @@ pub enum ClientError {
 
     /// The cluster answered with an unexpected HTTP status and no usable error.
     #[error("{command}: unexpected HTTP {status}{}", body_hint(.body))]
+    #[non_exhaustive]
     Http {
         /// The API command that failed.
         command: String,
@@ -66,6 +72,7 @@ pub enum ClientError {
          which this client did not follow: {refusal}{}",
         redirect_advice(.heavy)
     )]
+    #[non_exhaustive]
     Redirected {
         /// The API command that was redirected.
         command: String,
@@ -86,6 +93,7 @@ pub enum ClientError {
     /// encoded into the request, such as a `Value::Any` that is not one YSON
     /// value or a Skiff stream that ends mid-row.
     #[error("{command}: refused before sending: {reason}")]
+    #[non_exhaustive]
     Encode {
         /// The API command the value was meant for.
         command: String,
@@ -95,6 +103,7 @@ pub enum ClientError {
 
     /// A response could not be decoded.
     #[error("{command}: could not decode the response: {reason}")]
+    #[non_exhaustive]
     Decode {
         /// The API command whose response was unreadable.
         command: String,
@@ -117,6 +126,7 @@ pub enum ClientError {
         cap_size(.limit),
         streaming_advice(.command)
     )]
+    #[non_exhaustive]
     ResponseTooLarge {
         /// The API command whose response was too large.
         command: String,
@@ -146,6 +156,7 @@ pub enum ClientError {
          still ran its parts, and an Err among the answers applied nothing: {cause}",
         .answered.len()
     )]
+    #[non_exhaustive]
     BatchInterrupted {
         /// The parts already answered, in part order — every part of every
         /// request that completed, `Ok` and `Err` alike.
@@ -159,6 +170,7 @@ pub enum ClientError {
 
     /// Reading a local file failed.
     #[error("reading {path}: {source}")]
+    #[non_exhaustive]
     Io {
         /// The path that could not be read.
         path: String,
@@ -169,6 +181,7 @@ pub enum ClientError {
 
     /// An operation finished in a state other than `completed`.
     #[error("operation {id} finished as {state}{}{}", failure_hint(.error), jobs_hint(.jobs))]
+    #[non_exhaustive]
     OperationFailed {
         /// The operation's ID.
         id: String,
@@ -184,6 +197,7 @@ pub enum ClientError {
 
     /// A binary that a cluster node could not run was about to be uploaded.
     #[error("{path} cannot run on a cluster node: {reason}")]
+    #[non_exhaustive]
     NotAWorker {
         /// The binary that was refused.
         path: String,
@@ -212,6 +226,7 @@ pub enum ClientError {
          its own tablet transaction, or use the RPC transport for a tablet \
          transaction."
     )]
+    #[non_exhaustive]
     BoundTransaction {
         /// The API command that was refused.
         command: String,
@@ -375,6 +390,33 @@ fn jobs_hint(jobs: &[JobFailure]) -> String {
 }
 
 impl ClientError {
+    /// Builds a [`ClientError::Decode`]: for a caller that decodes a body this
+    /// client handed back undecoded, such as the answer of
+    /// [`Client::raw_command`](crate::Client::raw_command).
+    ///
+    /// ```
+    /// use ytsaurus_client::ClientError;
+    ///
+    /// let error = ClientError::decode("get_supported_features", "no \"features\" key");
+    /// assert!(matches!(error, ClientError::Decode { .. }));
+    /// ```
+    pub fn decode(command: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self::Decode {
+            command: command.into(),
+            reason: reason.into(),
+        }
+    }
+
+    /// Builds a [`ClientError::Io`]: for a caller that reads a local file on
+    /// the way to a call, such as the MD5 that
+    /// [`Client::file_from_cache`](crate::Client::file_from_cache) takes.
+    pub fn io(path: impl Into<String>, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.into(),
+            source,
+        }
+    }
+
     /// Builds a [`ClientError::Cluster`] from an `X-YT-Error` document, or a
     /// [`ClientError::Http`] if it is not the documented shape.
     pub(crate) fn from_yt_error(command: &str, status: u16, raw: &str) -> Self {

@@ -151,6 +151,7 @@ fn run() -> Result<(), ClientError> {
         answered,
         parts,
         cause,
+        ..
     } = &stopped
     else {
         return Err(ClientError::Config(format!(

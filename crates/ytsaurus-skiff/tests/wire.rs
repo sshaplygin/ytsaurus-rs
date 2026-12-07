@@ -277,6 +277,7 @@ fn rejects_a_blob_before_allocating_it() {
             wire_type: WireType::String32,
             length: 5,
             limit: 4,
+            ..
         })
     ));
 }
@@ -298,7 +299,7 @@ fn refuses_a_row_that_decodes_into_far_more_memory_than_its_wire_size() {
 
     assert!(matches!(
         decoder.next_row(),
-        Err(CodecError::RowTooLarge { limit: 1024 })
+        Err(CodecError::RowTooLarge { limit: 1024, .. })
     ));
     let consumed = decoder.into_inner().position();
     assert!(
@@ -327,7 +328,7 @@ fn charges_blobs_against_the_row_limit_as_well_as_the_blob_limit() {
         .with_max_row_bytes(1024);
     assert!(matches!(
         decoder.next_row(),
-        Err(CodecError::RowTooLarge { limit: 1024 })
+        Err(CodecError::RowTooLarge { limit: 1024, .. })
     ));
 
     let mut decoder = Decoder::new(Cursor::new(bytes), format(schema)).with_max_row_bytes(4096);
@@ -343,7 +344,7 @@ fn an_encoder_accepts_exactly_what_a_format_can_declare() {
     assert!(matches!(
         Encoder::new(Vec::new(), unnamed.clone()),
         Err(CodecError::InvalidSchema(
-            SchemaError::TableSchemaChildMissingName { index: 0 }
+            SchemaError::TableSchemaChildMissingName { index: 0, .. }
         ))
     ));
     assert!(
@@ -438,6 +439,7 @@ fn rejects_an_unknown_variant_tag() {
             wire_type: WireType::Variant8,
             tag: 1,
             children: 1,
+            ..
         })
     ));
 }

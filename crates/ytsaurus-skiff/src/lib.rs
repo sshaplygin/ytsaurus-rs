@@ -8,6 +8,8 @@
 
 #![warn(missing_docs)]
 
+#[cfg(doctest)]
+mod non_exhaustive_variants;
 /// Skiff schema and format types.
 pub mod schema;
 /// Bounded Skiff stream encoding and decoding.

@@ -192,21 +192,28 @@ pub type MaybeRow = Option<Row>;
 
 /// What went wrong reading or writing a rowset.
 ///
-/// A `match` on it needs a `_` arm: variants may be added.
+/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
+/// `..`: variants and fields may be added.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WireError {
     #[error("rowset is truncated: need {needed} more bytes at offset {offset}")]
+    #[non_exhaustive]
     Truncated { offset: usize, needed: usize },
     #[error("rowset declares {count} rows, more than the {MAX_ROWS_PER_ROWSET} allowed")]
+    #[non_exhaustive]
     TooManyRows { count: u64 },
     #[error("row {row} declares {count} values, more than the {MAX_VALUES_PER_ROW} allowed")]
+    #[non_exhaustive]
     TooManyValues { row: usize, count: u64 },
     #[error("value is {length} bytes, more than the {MAX_VALUE_LENGTH} allowed")]
+    #[non_exhaustive]
     ValueTooLong { length: u32 },
     #[error("rowset is {size} bytes, more than the {MAX_ROWSET_SIZE}-byte RPC attachment limit")]
+    #[non_exhaustive]
     RowsetTooLarge { size: usize },
     #[error("could not reserve {size} bytes for a rowset")]
+    #[non_exhaustive]
     AllocationFailed { size: usize },
     #[error("unknown value type {0:#04x}")]
     UnknownValueType(u8),

@@ -620,6 +620,7 @@ fn a_split_batch_that_stops_hands_back_the_parts_that_already_applied() {
         answered,
         parts,
         cause,
+        ..
     } = &error
     else {
         panic!("a stopped split batch must carry its prefix: {error:?}");

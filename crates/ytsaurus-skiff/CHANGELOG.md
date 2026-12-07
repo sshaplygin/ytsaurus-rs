@@ -12,8 +12,9 @@ all green, and the API may change in a patch release.
 
 ## Unreleased
 
-- `SchemaError` and `CodecError` are `#[non_exhaustive]`: a `match` on either
-  needs a `_` arm.
+- `SchemaError` and `CodecError` are `#[non_exhaustive]`, and so is each of
+  their struct variants: a `match` on either needs a `_` arm, a pattern on a
+  struct variant needs `..`, and only this crate builds one.
 - **`WireType` and `Value` are `#[non_exhaustive]`: a `match` on either needs a
   `_` arm.**
 

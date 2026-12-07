@@ -3,8 +3,8 @@
 ## Unreleased
 
 - `Event`, `WorkerReader`, `WorkerEvent`, `WorkerRow` and `WorkerWriter` are
-  `#[non_exhaustive]`: a `match` on any of them outside this crate needs a `_`
-  arm.
+  `#[non_exhaustive]`, and so is each struct variant of `JobError`: a `match`
+  needs a `_` arm, a variant pattern `..`, and only this crate builds a variant.
 - **`SkiffRow::row_index` and `range_index` are `Option<i64>`, and `JobError`
   is `#[non_exhaustive]`.** An index is `None` when the schema has no such
   column, and `row_index` stays `None` until the stream sends one for the row's

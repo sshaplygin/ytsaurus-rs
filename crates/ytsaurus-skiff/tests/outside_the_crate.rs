@@ -4,6 +4,11 @@
 //! integration test. Each `match` names every variant, so without the
 //! attribute its `_` arm is unreachable, which `deny(unreachable_patterns)`
 //! makes a compile error.
+//!
+//! The struct variants of `SchemaError` and `CodecError` are checked by the
+//! `compile_fail` doctests in `src/non_exhaustive_variants.rs` instead: no
+//! lint, rustc's or clippy's, flags a `..` that a variant pattern does not
+//! need.
 
 #![deny(unreachable_patterns)]
 
