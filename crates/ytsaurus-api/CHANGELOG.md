@@ -28,7 +28,7 @@ settled, the version is 0.x, and the API may change in a patch release.
   name `output_row_limit`. If the output has more rows than this limit, the
   query gives error 1710, not only the rows up to the limit.
 - `Error::codes` and `Error::has_code` are new, and they examine all levels of
-  the nested error. Each variant of `Error` has a new constructor and is
+  the nested error. Each variant of `Error` has a constructor and is
   `#[non_exhaustive]`. `Conversion` is a struct variant with the fields
   `operation`, `message` and `source`.
 - `Error::cluster` and `Error::cluster_from` get the codes as
@@ -40,7 +40,8 @@ settled, the version is 0.x, and the API may change in a patch release.
   `_` arm.
 - `Error::Local` and `Error::local_from` are new. `Error::Local` is an error in
   the process of the caller that occurs again if the caller tries again. `Error`
-  is `#[non_exhaustive]`, and a `match` on it must have a `_` arm.
+  is also `#[non_exhaustive]`, with the same result for a `match` as for
+  `Transport`.
 
 ### Other changes
 

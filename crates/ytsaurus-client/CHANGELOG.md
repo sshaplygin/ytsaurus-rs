@@ -5,9 +5,11 @@
 ### Breaking changes
 
 - `OperationType` is `#[non_exhaustive]`, and a `match` on it must have a `_`
-  arm. The struct variants of `ClientError` are also `#[non_exhaustive]`. A
-  pattern on one must have `..`. Only this crate can make one, and in 0.2.5 all
-  crates could. The new `ClientError::decode` and `io` make `Decode` and `Io`.
+  arm.
+- The struct variants of `ClientError` are `#[non_exhaustive]`, and a pattern on
+  one must have `..`. A struct expression in a different crate does not make
+  one, as it did in 0.2.5. The new `ClientError::decode` and `io` make `Decode`
+  and `Io`.
 - `insert_rows_dynamic` and `delete_rows_dynamic` have one more parameter,
   `&InsertOptions` or `&DeleteOptions`. They send `update` and `atomicity` when
   you set them. `Error::Cluster` from `TableClient` has all the codes of the
@@ -22,10 +24,10 @@
   name. A column that occurs again keeps its first position and its last value.
 - `BatchRequest::raw` does not accept an `insert_rows` or a `delete_rows` part.
   As before, it does not accept a `write_table` part.
-- A client that is bound to a transaction does not send dynamic-table and queue
-  commands, from the `*_rows_dynamic` methods and from `raw_command`. It gives
-  the new `ClientError::BoundTransaction` (`Error::Unsupported` through
-  `TableClient`). The HTTP proxy answers 11000 to each of these commands.
+- A client that is bound to a transaction does not send a dynamic-table or queue
+  command from the `*_rows_dynamic` methods or `raw_command`. It gives the new
+  `ClientError::BoundTransaction` (`Error::Unsupported` through `TableClient`).
+  Before, the HTTP proxy answered 11000 to each of these commands.
 - Through `TableClient`, an error is retryable only if this client tries again
   after it. `Decode` is `Error::Conversion`, and a timeout is `Error::Timeout`.
   `Config`, `Redirected`, `ResponseTooLarge` and a certificate error are
@@ -40,6 +42,14 @@
   and the client does not send a value that the mapping does not accept.
 - `get_as` and `read_table_rows` read a newtype struct and an `Option` with the
   new rules of [`ytsaurus-yson`](../ytsaurus-yson/CHANGELOG.md).
+- Lookups and selects read an `any` map key `@x` or `$value` as a key, as
+  [`ytsaurus-yson`](../ytsaurus-yson/CHANGELOG.md) does. Before, `{"@type"=x}`
+  was `#` with an attribute. Between rows, `\v` is whitespace, as for the lexer
+  of `ytsaurus-yson`.
+- `get`, `get_as`, `execute_batch`, `read_table_rows`, and the lock, operation
+  and job readers read a map key `@x` or `$value` into a `YsonValue` as a key.
+  The change is the same as for lookups and selects. Before, `$value` with a
+  different key gave `Decode`.
 
 ### Other changes
 
@@ -66,16 +76,8 @@
 - For a body that is not UTF-8, an `Http` error gives the length in bytes.
   Before, it gave the length of the text after the client changed the incorrect
   bytes to U+FFFD.
-- Lookups and selects read an `any` map key `@x` or `$value` as a key, as
-  [`ytsaurus-yson`](../ytsaurus-yson/CHANGELOG.md) does. Before, `{"@type"=x}`
-  was `#` with an attribute. Between rows, `\v` is whitespace, as for the lexer
-  of `ytsaurus-yson`.
 - A `Decode` error from `select_rows_dynamic` names `select_rows`. Before, it
   named `lookup_rows`.
-- `get`, `get_as`, `execute_batch`, `read_table_rows`, and the lock, operation
-  and job readers read a map key `@x` or `$value` into a `YsonValue` as a key
-  (as in `ytsaurus-yson`). Before, `{"@type"=x}` was `#` with an attribute, and
-  `$value` with a different key gave `Decode`.
 
 ## 0.3.1 - 2026-08-16
 

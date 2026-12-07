@@ -20,8 +20,8 @@ list below is that record: everything that differs from upstream `ba2044c`.
   reads it as the list `[5]`. Tests: `tests/option_and_newtype_tests.rs`.
 - `Option<T>` gives attributes to `T` (`src/de.rs`). `Option<YsonValue>` (before, `Some(5)`),
   `Option<WithAttributes<..>>` and an `Option` of a struct with `@` fields keep `a=1` from
-  `<a=1>5`. If `T` uses `deserialize_any` (an untagged enum or other), `<a=1>5`, `<>5` or a second
-  `<...>` is an error of `T`. `#` and `<...>#` are `None` for each `T`, `YsonValue` included.
+  `<a=1>5`. If `T` uses `deserialize_any` (for example, an untagged enum), `<a=1>5`, `<>5` or a
+  second `<...>` is an error of `T`. `#` and `<...>#` are `None` for each `T`, also `YsonValue`.
 - When the `Deserializer` of this crate reads a `YsonValue`, it uses the parser of `parse_value`
   and gets attributes only from `<...>` (`src/{de,node,tree}.rs`). A map key `@x` or `$value` stays
   a key, and `<>#` is `#`. A second `<...>`, no `;` between two items, or a `;` without an item
@@ -30,6 +30,13 @@ list below is that record: everything that differs from upstream `ba2044c`.
   `%` continues an unquoted string, and the lexer reads `%+inf`. In quoted strings, it unescapes
   `\a \b \f \v \u \U` (before, the letter after `\`) and a `\x` with one digit, and reads `\x`
   alone as `x`. In `tests/coverage_tests.rs`, `"\x4"` must give `\x04`, not an error.
+- A text number (`src/lexer.rs`) that does not parse and has no `u` gives `UnexpectedEof`, not a
+  parse error, if the input ends with it (`-`, `1e`, `-.`, `18446744073709551615`). An incomplete
+  `%` literal (`%tr`) and a text input that ends in `/` also give `UnexpectedEof`. Thus,
+  `scan_value` reports `Incomplete` for these inputs, also if the input stops in a comment.
+- `from_slice` does a check of an attribute block that it does not decode, as `scan_value` does
+  (`src/de.rs`). Thus, an incorrect block gives an error. Tests: `tests/coverage_tests.rs` has the
+  256 limit, and makes sure that serde decodes 256 levels on a 16 MiB stack.
 
 ### Other changes
 
@@ -47,12 +54,7 @@ list below is that record: everything that differs from upstream `ba2044c`.
   included, as upstream does (`yt/yt/core/yson/parser_detail.h:171-177`, b335ac7), in
   `src/{lib,access,de,scan,tree}.rs`. Before, the limit was 128 containers. An attribute value is a
   level deeper than its node.
-- `is_space` (`src/lexer.rs`) is new. It tells if a byte is whitespace for the lexer. A text input
-  that ends in `/` gives `UnexpectedEof`. Thus, if the input stops in a comment, `scan_value`
-  reports `Incomplete`.
-- `from_slice` does a check of an attribute block that it does not decode, as `scan_value` does
-  (`src/de.rs`). Thus, an incorrect block gives an error. Tests: `tests/coverage_tests.rs` has the
-  256 limit, and makes sure that serde decodes 256 levels on a 16 MiB stack.
+- `is_space` (`src/lexer.rs`) is new. It tells if a byte is whitespace for the lexer.
 - The comments in `src/{de,lib,scan,varint}.rs` and
   `tests/{attribute,coverage,ytsaurus_protocol}_tests.rs` tell what the code does, not its history.
   The doc of `scan_value` is shorter. This change has no effect on the code.
@@ -60,10 +62,6 @@ list below is that record: everything that differs from upstream `ba2044c`.
   YTsaurus does (`yt/yt/core/yson/lexer_detail.h`, ytsaurus/ytsaurus@b335ac7), in `src/lexer.rs`.
   If an `any` value is stored as text, the HTTP proxy returns it in binary output without a change.
   Input that is only binary decodes as before. Tests: `tests/{mixed_stream,fuzz_smoke}_tests.rs`.
-- A text number (`src/lexer.rs`) that does not parse and has no `u` gives `UnexpectedEof`, not a
-  parse error, if the input ends with it (`-`, `1e`, `-.`, `18446744073709551615`). An incomplete
-  `%` literal (`%tr`) also gives `UnexpectedEof`. Thus, `scan_value` reports `Incomplete` for the
-  two.
 
 ## 0.3.1 - 2026-08-16
 

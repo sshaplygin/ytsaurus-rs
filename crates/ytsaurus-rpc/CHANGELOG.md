@@ -61,8 +61,8 @@ in a patch release. The scope is deliberately narrow: transactions,
 
 - `client::SelectOptions::fail_on_incomplete_result` is new, operates as in
   [`ytsaurus-api`](../ytsaurus-api/CHANGELOG.md) and goes in `TReqSelectRows`.
-  `codes` has new constants for the two error codes. `blocking::Client` sends
-  the value from `ytsaurus_api::SelectOptions`.
+  `codes` has new constants for 1709 and 1710. `blocking::Client` sends the
+  value from `ytsaurus_api::SelectOptions`.
 - Through `TableClient`, an error names the method that the caller called, as
   with HTTP. Before, if the commit of a write that is not in a transaction gave
   an error, the error named `commit_transaction`. If the client cannot send a

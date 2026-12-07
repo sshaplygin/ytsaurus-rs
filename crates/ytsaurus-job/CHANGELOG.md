@@ -7,19 +7,13 @@
 - `Event`, `WorkerReader`, `WorkerEvent`, `WorkerRow`, `WorkerWriter`,
   `JobError` and its struct variants are `#[non_exhaustive]`. A `match` must
   have a `_` arm. Only this crate can make a struct variant, and a pattern on
-  one must have `..`. `UnsupportedDataFormat` is for an unknown `YsonFormat`.
+  one must have `..`.
 - `SkiffRow::row_index` and `range_index` are `Option<i64>`. An index is `None`
   if the schema has no column for it. `row_index` stays `None` until the stream
   sends one for the table of the row. Before, the crate counted the rows itself
   for a schema without system columns.
 - `Row::parse` reads a newtype struct and an `Option` with the new rules of
   [`ytsaurus-yson`](../ytsaurus-yson/CHANGELOG.md).
-
-### Other changes
-
-- If the sink does not accept the table switch of a row, and the job writes the
-  row again, the switch comes before the row. Before, the row went without the
-  switch into the previous table.
 - Between records, `\v` (0x0B) is whitespace, as for the lexer of
   [`ytsaurus-yson`](../ytsaurus-yson/CHANGELOG.md). Before, the job got a
   control record after a `\v` as a row.
@@ -27,6 +21,13 @@
   `ytsaurus-yson`. The reader gives `<x=1>{"$value"=#}` and
   `<x=1>{"@key_switch"=%true}` to the job as rows. Before, the reader discarded
   this type of row as a control record, or read it as a key switch.
+
+### Other changes
+
+- If the sink does not accept the table switch of a row, and the job writes the
+  row again, the switch comes before the row. Before, the row went without the
+  switch into the previous table.
+- A `YsonFormat` that this version does not know gives `UnsupportedDataFormat`.
 
 ## 0.3.1 - 2026-08-16
 
