@@ -62,7 +62,17 @@ fn a_cluster_refusal_names_the_operation_once() {
         "the message must keep the cluster's text: {message}"
     );
 
+    assert_eq!(
+        message,
+        r#"cluster error 1: Cannot use "update" mode for ordered tables"#
+    );
+
     let source = error.source().expect("the transport's error is kept");
+    assert_eq!(
+        source.to_string().strip_prefix("insert_rows: "),
+        Some(message.as_str()),
+        "the message is the source's text without the command"
+    );
     let Some(ClientError::Cluster {
         command,
         code,
@@ -116,10 +126,17 @@ fn a_nested_cluster_refusal_keeps_every_code_and_names_the_operation_once() {
         error.has_code(ytsaurus_api::error::codes::RESOLVE_ERROR),
         "{error:?}"
     );
-    assert!(message.contains("cluster error 1"), "{message}");
-    assert!(message.contains("Error getting mount info"), "{message}");
+    assert_eq!(
+        message,
+        "cluster error 1: Error getting mount info: Node //tmp/missing has no child"
+    );
 
     let source = error.source().expect("the transport's error is kept");
+    assert_eq!(
+        source.to_string().strip_prefix("lookup_rows: "),
+        Some(message.as_str()),
+        "the message is the source's text without the command"
+    );
     assert!(
         matches!(
             source.downcast_ref::<ClientError>(),
@@ -165,13 +182,14 @@ fn an_http_refusal_without_an_error_document_names_the_operation_once() {
         !message.contains("select_rows"),
         "the message must not repeat the operation: {message}"
     );
-    assert!(message.contains("400"), "the status is kept: {message}");
-    assert!(
-        message.contains("<html>bad request</html>"),
-        "the body is kept: {message}"
-    );
+    assert_eq!(message, "unexpected HTTP 400: <html>bad request</html>");
 
     let source = error.source().expect("the transport's error is kept");
+    assert_eq!(
+        source.to_string().strip_prefix("select_rows: "),
+        Some(message.as_str()),
+        "the message is the source's text without the command"
+    );
     assert!(
         matches!(
             source.downcast_ref::<ClientError>(),
