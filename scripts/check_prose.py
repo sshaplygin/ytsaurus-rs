@@ -47,7 +47,8 @@ HISTORY = re.compile(
     r"(?<!\bis )(?<!\bare )(?<!\bbe )(?<!\bbeen )(?<!\bbeing )\bused to\b|\bwhat it did until\b",
     re.I,
 )
-BOLD = re.compile(r"\*\*[^*\n]+\*\*")
+# A bold span may wrap a line, but a blank line ends a paragraph and so a span.
+BOLD = re.compile(r"\*\*(?:[^*\n]|\n(?![ \t]*\n))+\*\*")
 
 PER_KW = 5  # em-dashes or bold spans per 1000 words, for a file with no entry
 FLOOR = {"em_dash": 3, "bold": 3, "longest_doc": 25}  # everything else: 0
@@ -159,6 +160,9 @@ def self_test() -> list[str]:
     bad_md = {"a.md": markdown_counts("**a** **b** **c** **d** — — — —. Learned the hard way.")}
     expect("bad markdown", flagged(bad_md, {}), {"em_dash", "bold", "banned"})
     expect("clean markdown", flagged({"a.md": markdown_counts("One — dash.")}, {}), set())
+    expect("wrapped bold", markdown_counts("a **b\n  c** d")["bold"], 1)
+    expect("bold ends at a blank line", markdown_counts("a **b\n\nc** d")["bold"], 0)
+    expect("a line of spaces is blank", markdown_counts("a **b\n \t\nc** d")["bold"], 0)
 
     bad_rs = (
         "/// This used to be a String (#40), see [#30].\n"

@@ -252,8 +252,9 @@ cut; these changes reached crates.io in 0.3.0. This crate had none of its own.
 ### The 512 MiB cap on a buffered response
 
 - Fixed the cap counting wire bytes instead of decoded ones; responses are
-  gzip, so it bounded almost nothing. **A buffered response that decodes to
-  more than 512 MiB now fails**; a body of exactly 512 MiB now passes.
+  gzip, so it bounded almost nothing. If the decoded size of a buffered
+  response is more than 512 MiB, the client returns an error. The client
+  accepts a body of 512 MiB.
 - `read_table_streaming`, `read_file_streaming` and `write_table` are
   unaffected by the cap. Nor are the non-2xx branch of a streaming open and the
   `/hosts` lookup, which keep `ureq`'s wire-only default.
@@ -343,8 +344,9 @@ cut; these changes reached crates.io in 0.3.0. This crate had none of its own.
   batch that stops partway: `answered` holds the per-part results of every
   request that completed. A one-request batch returns the underlying error as
   before.
-- `answered` is what came back, not what was applied: **a request that failed
-  while executing may have run all of its parts.**
+- `answered` holds the results that came back, not the parts that the cluster
+  applied. If a request returns an error during execution, it is possible that
+  the cluster applied all of its parts.
 - Added `Client::execute_batch_with`, taking a caller's `MutationId`, so a
   batch replayed after a crash under `id.as_retry()` is deduplicated part by
   part. A batch that would be split is refused with `ClientError::Config` when
