@@ -8,6 +8,14 @@ this crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This crate is **pre-release**: the interface both transports implement has not
 settled, the version is 0.x, and the API may change in a patch release.
 
+## Unreleased
+
+### Other changes
+
+- `Error::with_source` is new. It sets the source of an error and does not
+  change the message. Use it with a constructor that gets a message, when the
+  text of the source starts with the operation name.
+
 ## 0.4.0 - 2026-12-07
 
 ### Breaking changes

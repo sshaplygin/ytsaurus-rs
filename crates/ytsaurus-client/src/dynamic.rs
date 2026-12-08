@@ -346,6 +346,10 @@ fn atomicity_name(atomicity: Atomicity) -> &'static str {
 ///   certificate.
 fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
     let retriable = crate::retry::is_retriable(&error);
+    // The interface's Display shows the operation, and the Display of most
+    // `ClientError`s starts with `command: `. Thus each arm that keeps the
+    // `ClientError` as its source removes that prefix from the message, and
+    // the operation shows one time.
     match &error {
         // Callers of the interface match YTsaurus codes whatever the transport;
         // HTTP's i64 narrows to RPC's int32, which holds the same codes.
@@ -358,18 +362,18 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
                 (Some(outer), Some(first)) if outer == *first => codes,
                 _ => outer.into_iter().collect(),
             };
-            ytsaurus_api::Error::cluster_from(operation, codes, error)
+            let message = without_operation(operation, &error);
+            ytsaurus_api::Error::cluster(operation, message, codes).with_source(error)
         }
         ClientError::Http { .. } if !retriable => {
-            ytsaurus_api::Error::cluster_from(operation, None, error)
+            let message = without_operation(operation, &error);
+            ytsaurus_api::Error::cluster(operation, message, None).with_source(error)
         }
         ClientError::BoundTransaction { .. } => ytsaurus_api::Error::unsupported(
             ytsaurus_api::Transport::Http,
             "dynamic-table calls from a client bound to a transaction; \
              use a client with none bound",
         ),
-        // The interface's Display names the operation, so the message drops
-        // this crate's `command: ` prefix rather than show it twice.
         ClientError::Encode { reason, .. } => {
             ytsaurus_api::Error::conversion(operation, format!("refused before sending: {reason}"))
         }
@@ -380,8 +384,31 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
         ClientError::Transport { source, .. } if matches!(**source, ureq::Error::Timeout(_)) => {
             ytsaurus_api::Error::timeout(operation)
         }
-        _ if retriable => ytsaurus_api::Error::transport_from(operation, error),
-        _ => ytsaurus_api::Error::local_from(operation, error),
+        _ if retriable => {
+            let message = without_operation(operation, &error);
+            ytsaurus_api::Error::transport(operation, message).with_source(error)
+        }
+        _ => {
+            let message = without_operation(operation, &error);
+            ytsaurus_api::Error::local(operation, message).with_source(error)
+        }
+    }
+}
+
+/// The `Display` text of `error`. If the text starts with `{operation}: `,
+/// this function removes that prefix.
+///
+/// This function does not read the command in `error`. It is correct only
+/// when the command and `operation` have the same name. Each `TableClient`
+/// method in this file sends the command that has the name of its operation.
+fn without_operation(operation: &str, error: &ClientError) -> String {
+    let text = error.to_string();
+    match text
+        .strip_prefix(operation)
+        .and_then(|rest| rest.strip_prefix(": "))
+    {
+        Some(rest) => rest.to_owned(),
+        None => text,
     }
 }
 
@@ -958,6 +985,17 @@ mod tests {
                 false,
             ),
             (
+                ClientError::Redirected {
+                    command: "lookup_rows".to_owned(),
+                    status: 307,
+                    location: "http://elsewhere.invalid/".to_owned(),
+                    refusal: crate::error::RedirectRefusal::Credentials,
+                    heavy: false,
+                },
+                "Local",
+                false,
+            ),
+            (
                 ClientError::BoundTransaction {
                     command: "lookup_rows".to_owned(),
                     transaction: "1-2-3-4".to_owned(),
@@ -980,6 +1018,10 @@ mod tests {
             };
             assert_eq!(variant, expected, "{shown} -> {mapped:?}");
             assert_eq!(mapped.is_retryable(), retryable, "{shown} -> {mapped:?}");
+            if expected != "Unsupported" {
+                let text = mapped.to_string();
+                assert_eq!(text.matches("lookup_rows").count(), 1, "{shown} -> {text}");
+            }
         }
     }
 
