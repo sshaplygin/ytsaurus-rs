@@ -1,15 +1,18 @@
 # Changelog
 
-All notable changes to `ytsaurus-rpc` are recorded here.
+This file records each important change to `ytsaurus-rpc`.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
-this crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+From 0.4.0, the subsections of a release section are `### Breaking changes`
+and `### Other changes` ([AGENTS.md](../../AGENTS.md#writing), rule 8). The
+0.3.0 section has different subsection names. `### Fixed` and `### Added` are
+names from [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This crate
+obeys [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-This crate is **pre-release**. The ship gates in
-[docs/rpc-compatibility.md](../../docs/rpc-compatibility.md) are not all green
-(gate D, the HTTP `discover_proxies` bootstrap, is open), and the API may change
-in a patch release. The scope is deliberately narrow: transactions,
-`lookup_rows`, `select_rows` and `modify_rows`, not the other 150 request types.
+This crate is **pre-release**. Not all the ship gates in
+[docs/rpc-compatibility.md](../../docs/rpc-compatibility.md) are green (gate D,
+the HTTP `discover_proxies` bootstrap, is open). The API can change in a patch
+release. The scope is small by decision: transactions, `lookup_rows`,
+`select_rows` and `modify_rows`, and not the other 150 request types.
 
 ## 0.4.0 - 2026-12-07
 
@@ -74,103 +77,111 @@ in a patch release. The scope is deliberately narrow: transactions,
 
 ## 0.3.1 - 2026-08-16
 
-No changes to this crate beyond the version, which tracks the workspace.
+This crate has no changes of its own. Its version is the version of the
+workspace.
 
 ## 0.3.0 - 2026-08-16
 
-First release, as pre-release.
+This is the first release, and it is a pre-release.
 
 ### Fixed
 
-- Rowset encoding checks every row limit and the 1 GiB RPC attachment limit
-  before reserving memory, and returns an allocation failure as an error
-  instead of aborting.
-- Connection backpressure counts requests already sent: at most 256 calls in
-  flight per connection, and a cancellation keeps its call's slot until the
-  writer handles it, so later cancellations are not lost.
-- The end-to-end examples have distinct Cargo target names: `rpc_e2e` for the
-  RPC client, `client_e2e` for the HTTP client.
+- Before the rowset encoder allocates memory, it does a check of each row limit
+  and of the 1 GiB limit of an RPC attachment. If it cannot allocate the memory,
+  it returns an error, and the process does not abort.
+- The backpressure of a connection includes the requests that the connection
+  sent: each connection has a maximum of 256 calls in flight. A cancellation
+  keeps the slot of its call until the writer processes it, thus the connection
+  does not discard subsequent cancellations.
+- The end-to-end examples have different Cargo target names: `rpc_e2e` for the
+  RPC client and `client_e2e` for the HTTP client.
 
 ### Added
 
-A client for the YTsaurus RPC proxy, covering all four protocol layers from the
-TCP framing up.
+This release adds a client for the YTsaurus RPC proxy. The client has all four
+protocol layers, and the TCP framing is the lowest.
 
-- Bus (layer 1): packet encode and decode with CRC-64 verification, the
-  handshake, and sans-io incremental decoding that consumes nothing until a
-  whole packet has arrived.
-- YTsaurus's CRC-64, which is none of the named variants: polynomial
-  `0xE543279765927881`, table derived at compile time and checked against the
-  Go SDK's table and canonical vectors.
-- RPC envelope (layer 2): request and response messages, `TError` with nesting
-  and attributes preserved, per-request timeouts sent to the server and applied
-  locally, protocol-level cancellation, and token authentication through
-  `TCredentialsExt`.
-- Row wire format (layer 4): unversioned rowsets, every value type, the 8-byte
-  alignment and padding rule, and the null row a lookup returns for a missing
-  key.
-- A connection actor multiplexing concurrent requests, with a bounded writer
-  channel and a reader task routing each response to its caller.
-- The API subset: `start_transaction`, `ping`, `commit`, `abort`,
-  `lookup_rows`, `select_rows`, `modify_rows` and `DiscoverProxies`. Any other
-  method is reachable through `Connection::invoke_raw`.
-- Golden vectors from `tests/rpc-go-interop/`, a Go program pinned to yt/go
-  v0.0.33, consumed by the Rust tests in both directions.
-- An end-to-end example that writes, looks up, selects and deletes on a real
+- Bus (layer 1): the crate encodes and decodes packets, makes sure that the
+  CRC-64 is correct, and does the handshake. The incremental decoding is
+  sans-io, and it reads nothing from the buffer until a full packet is there.
+- The crate has the CRC-64 of YTsaurus, which is not one of the CRC-64
+  algorithms that have a name. Its polynomial is `0xE543279765927881`. The crate
+  calculates the table at compile time. A check compares it with the table and
+  the canonical vectors of the Go SDK.
+- RPC envelope (layer 2): request messages and response messages. `TError` keeps
+  its nested errors and its attributes. The client sends the timeout of each
+  request to the server and also applies it locally. The layer has cancellation
+  at the protocol level, and token authentication through `TCredentialsExt`.
+- Row wire format (layer 4): unversioned rowsets and each value type. It also
+  has the rule for 8-byte alignment and padding. It has the null row that a
+  lookup returns for a key that is not in the table.
+- A connection actor multiplexes concurrent requests. It has a bounded writer
+  channel, and a reader task that sends each response to its caller.
+- The API subset is `start_transaction`, `ping`, `commit`, `abort`,
+  `lookup_rows`, `select_rows`, `modify_rows` and `DiscoverProxies`. A caller
+  can call each other method through `Connection::invoke_raw`.
+- The golden vectors come from `tests/rpc-go-interop/`, a Go program with yt/go
+  at the fixed version v0.0.33. The Rust tests use the vectors in the two
+  directions.
+- An end-to-end example writes, does a lookup, selects and deletes on a live
   cluster: `cargo run -p ytsaurus-rpc --example rpc_e2e`.
 
 ### Deliberate divergences from the reference clients
 
-Recorded in [docs/rpc-compatibility.md](../../docs/rpc-compatibility.md).
+[docs/rpc-compatibility.md](../../docs/rpc-compatibility.md) records these
+divergences.
 
-- Composite values keep their payload, as in the C++; the Go SDK's writer
-  omits it. A test in the Go harness pins the Go defect.
-- A zero checksum (`NullChecksum`) means "do not verify", as in the C++; the
-  Go SDK verifies every checksum.
-- The major protocol version is per service: `ApiService` is at 1 and
-  `DiscoveryService` at 0, and a real proxy refuses a call to the latter that
-  announces 1.
+- Composite values keep their payload, as in the C++ code. The writer of the Go
+  SDK does not write the payload. A test in the Go harness makes sure that the
+  Go defect is there.
+- A zero checksum (`NullChecksum`) means "do not verify", as in the C++ code.
+  The Go SDK does a check of each checksum.
+- Each service has its own major protocol version: `ApiService` has 1 and
+  `DiscoveryService` has 0. A live proxy does not accept a call to
+  `DiscoveryService` that sends version 1.
 
 ### Found by independent review, before any of this shipped
 
-- A call's deadline covers queuing the request, and a call made after the
-  reader task died fails instead of waiting for ever. Both are tested in
-  `connection_failure_modes.rs`.
-- The rowset encoder enforces the three rowset limits the decoder checks, so an
-  oversized value is refused instead of wrapping its length word into a
-  corrupt stream.
-- Connect and handshake have a deadline.
-- Four tests that could not fail now can.
-- The four core methods have request coverage: request building is separate
-  from calling, and each field is asserted.
+- The deadline of a call includes the time that the request is in the queue. A
+  call that starts after the reader task stopped gives an error, and does not
+  wait with no limit. `connection_failure_modes.rs` has tests for the two.
+- The rowset encoder applies the three rowset limits that the decoder applies.
+  Thus, the encoder does not accept a value that is too large. The length word
+  of the value does not overflow into a corrupt stream.
+- The client connects and does the handshake with a deadline.
+- Four tests that could not fail can fail.
+- The four primary methods have tests for their requests. The step that makes a
+  request is not the step that calls, and the tests do a check of each field.
 
 ### Found by a second review, at the final state
 
-- Dropping a `Connection` outside a runtime no longer panics, and it releases
-  its reader task and socket even when the peer does not close first.
-- The packet encoder refuses a part above the part-size limit instead of
-  truncating its size to `u32`.
-- Part counts have their own ceiling, much lower than the packet size ceiling,
-  so a packet of many empty parts cannot exhaust memory.
-- Cancellations have their own channel, drained by the writer first, so a full
-  request queue no longer swallows them.
-- `init-protos.sh` checks the working tree, not only the fetched commit, before
-  reporting success.
-- The async `Client` is tested outside the live-cluster example, and the
-  wire-visible constants (packet signature, credentials field number) are
-  asserted against fixed values.
+- When a caller that is not in a runtime drops a `Connection`, there is no
+  panic. The `Connection` releases its reader task and its socket, also when the
+  peer does not close first.
+- The packet encoder does not accept a part that is larger than the part-size
+  limit. It does not truncate the size of the part to `u32`.
+- The number of parts has its own limit, which is much lower than the limit of
+  the packet size. Thus, a packet of many empty parts cannot use all the memory.
+- Cancellations have their own channel, and the writer reads that channel first.
+  Thus, the client does not discard a cancellation when the request queue is
+  full.
+- Before `init-protos.sh` reports success, it does a check of the working tree,
+  not only of the fetched commit.
+- The async `Client` has tests that are not in the live-cluster example. Tests
+  compare the wire-visible constants (the packet signature, the field number of
+  the credentials) with fixed values.
 
 ### Added later in the same cycle
 
-- `ytsaurus_rpc::blocking`, a facade in the shape of `reqwest::blocking`: a
-  private current-thread runtime, one call at a time, implementing
-  `ytsaurus_api::TableClient`, the interface `create_rpc_client` and
-  `create_client` both return. The multiplexing async `Client` is unchanged.
-- `lookup_rows_with_columns` and the transaction's `select_rows_with_columns`,
-  which also return the reply's column names.
+- `ytsaurus_rpc::blocking` is a new facade with the shape of
+  `reqwest::blocking`: a private current-thread runtime and one call at a time.
+  It implements `ytsaurus_api::TableClient`, which `create_rpc_client` and
+  `create_client` return. The async `Client`, which multiplexes, did not change.
+- `lookup_rows_with_columns` and `select_rows_with_columns` of the transaction
+  are new. They also return the column names of the response.
 
 ### Not implemented
 
-TLS, compression codecs, versioned rowsets, streaming reads and writes, retry
-policies, connection pooling, and HTTP bootstrap discovery. The open gates are
-listed in the compatibility document.
+The crate does not have TLS, compression codecs, versioned rowsets, streaming
+reads and writes, retry policies, connection pooling, or HTTP bootstrap
+discovery. The compatibility document lists the open gates.

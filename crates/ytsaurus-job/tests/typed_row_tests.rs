@@ -1,5 +1,5 @@
-//! `Row::parse` takes a newtype struct from its inner value, and an
-//! `Option<YsonValue>` column with the value's own attributes.
+//! `Row::parse` reads a newtype struct from its inner value. It reads an
+//! `Option<YsonValue>` column with the attributes of that value.
 
 use serde::Deserialize;
 use ytsaurus_job::{Event, JobReader};

@@ -1,9 +1,10 @@
 //! Skiff codec throughput on the same seven-column rows as the job benchmark.
 //!
-//! `decode_dynamic` reflects the public `Value` API. `validate_and_skip` is
-//! intentionally separate: it parses exactly the same framing and schema, but
-//! does not construct a value tree. The difference is the cost of dynamic-row
-//! allocation, not an imaginary zero-cost Skiff decoder.
+//! `decode_dynamic` shows the public `Value` API. `validate_and_skip` is a
+//! different benchmark by design. It parses the same framing and the same
+//! schema, but it does not make a value tree. The difference is the cost of
+//! the allocation of dynamic rows. It is not the result of a Skiff decoder
+//! that has no cost, because there is no such decoder.
 
 use std::hint::black_box;
 

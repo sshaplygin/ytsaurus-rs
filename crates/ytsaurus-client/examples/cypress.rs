@@ -1,8 +1,9 @@
-//! `cypress`: the rest of the tree (list, copy, move, link and lock).
+//! `cypress`: the other tree commands (list, copy, move, link and lock).
 //!
-//! A pipeline's results kept side by side in Cypress: dated runs, a `latest`
-//! link to the newest, and locks so two launchers do not publish over each
-//! other. Each step is checked.
+//! The example keeps the results of a pipeline together in Cypress: runs with
+//! dates, a `latest` link to the newest run, and locks. Because of the locks,
+//! one launcher does not publish on top of the other. The example does a
+//! check of each step.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -15,13 +16,13 @@ use std::time::Duration;
 use serde::Serialize;
 use ytsaurus_client::{Client, ClientError, LockMode};
 
-/// Where the demo keeps its tree.
+/// The location where the example keeps its tree.
 const BASE: &str = "//tmp/ytsaurus_rs_cypress";
 
-/// The three runs the demo pretends have already happened.
+/// The three runs. For the example, these runs occurred before it started.
 const RUNS: [&str; 3] = ["2026-08-01", "2026-08-02", "2026-08-03"];
 
-/// How long the lock demo lets the first transaction hold the node.
+/// The time for which the lock step lets the first transaction hold the node.
 const HELD_FOR: Duration = Duration::from_secs(3);
 
 fn main() -> ExitCode {
@@ -51,7 +52,8 @@ fn run() -> Result<(), ClientError> {
     step("Listing what is there");
     let listed = client.list(&runs)?;
     println!("   as the cluster gives them: {listed:?}");
-    // Sorted before comparing: the cluster lists children in its own order.
+    // The code sorts the list before the comparison: the cluster lists
+    // children in its own sequence.
     let mut sorted = listed.clone();
     sorted.sort();
     check(
@@ -64,7 +66,7 @@ fn run() -> Result<(), ClientError> {
                 "listing a table answered with {names:?} instead of failing"
             )));
         }
-        // Not an empty list: listing a table's children is an error.
+        // Not an empty list: a list of the children of a table is an error.
         Err(e) => done(&format!("and listing a table is an error: {e}")),
     }
 
@@ -101,8 +103,8 @@ fn run() -> Result<(), ClientError> {
         client.row_count(&latest)? == 1,
     )?;
 
-    // `&` asks about the link; without it the question goes through to the
-    // target and is answered as if the link were not there.
+    // `&` asks about the link. Without `&`, the question goes through to the
+    // target, and the answer is the same as with no link.
     let target = client.get(&format!("{latest}&/@target_path"))?;
     let followed = client.get(&format!("{latest}/@type"))?;
     check(
@@ -149,8 +151,8 @@ fn run() -> Result<(), ClientError> {
                     .to_owned(),
             ));
         }
-        // Refused here, without a round trip: there is nothing for a lock
-        // outside a transaction to belong to.
+        // The client gives the error here, without a round trip: a lock that
+        // is not in a transaction has no owner.
         Err(e) => done(&format!("outside a transaction: {e}")),
     }
 
@@ -172,15 +174,15 @@ fn run() -> Result<(), ClientError> {
         Err(e) => done(&format!("the second is refused, and told who won: {e}")),
     }
 
-    // A snapshot lock means "let me keep reading what I see now", not "nobody
-    // may write".
+    // A snapshot lock means "let me continue to read what I get at this
+    // time", not "no one can write".
     second.lock(&live, LockMode::Snapshot)?;
     done("but it can pin the version it is reading");
 
     step("Waiting for a lock");
-    // This one can never be granted: the transaction queues behind its own
-    // snapshot lock, which ends only with the transaction. The cluster leaves
-    // it pending, so only the deadline ends the wait.
+    // The cluster cannot grant this lock: the transaction is in the queue
+    // behind its own snapshot lock, which ends only with the transaction. The
+    // cluster keeps the lock `pending`, thus only the deadline ends the wait.
     match second.lock_waiting(&live, LockMode::Exclusive, Duration::from_secs(2)) {
         Ok(_) => {
             return Err(ClientError::Config(
@@ -193,11 +195,12 @@ fn run() -> Result<(), ClientError> {
 
     let releasing = std::thread::spawn(move || {
         std::thread::sleep(HELD_FOR);
-        drop(first); // the abort, and with it the lock
+        drop(first); // the abort, which also releases the lock
     });
 
-    // A waitable lock comes back `pending` and is granted later. This returns
-    // when the cluster says `acquired`, not when it says it has queued.
+    // A waitable lock comes back as `pending`, and the cluster grants it
+    // after some time. This call returns when the cluster says `acquired`,
+    // not when the cluster says that the lock is in the queue.
     let third = client.start_transaction()?;
     let waited = third.lock_waiting(&live, LockMode::Exclusive, Duration::from_secs(60))?;
     releasing.join().expect("the holder thread finished");
@@ -211,15 +214,15 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// A row with nothing in it but its number.
+/// A row that contains only its number.
 #[derive(Serialize)]
 struct Row {
     n: i64,
 }
 
-/// `count` rows, so a table can be told apart by its size.
+/// `count` rows, thus the size identifies a table.
 ///
-/// An iterator: the client serialises rows as the connection asks for them.
+/// An iterator: the client serializes rows as the connection asks for them.
 fn rows(count: usize) -> impl Iterator<Item = Row> {
     (0..count as i64).map(|n| Row { n })
 }

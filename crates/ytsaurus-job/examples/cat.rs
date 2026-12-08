@@ -1,13 +1,15 @@
 //! `cat` — an identity map.
 //!
-//! Copies every input row to an output table without decoding it, so the output
-//! table should be byte-for-byte identical to the input. That makes it the
-//! sharpest end-to-end check available: any discrepancy is a bug in the protocol
-//! handling, not in the job's logic.
+//! It copies each input row to an output table and does not decode the row.
+//! Thus the output table must be the same as the input, byte for byte. As a
+//! result, it is the most accurate end-to-end check that is available. Each
+//! difference is a defect in the protocol code, and not in the logic of the
+//! job.
 //!
-//! Rows are routed by input table index, so with several input and output tables
-//! it also exercises table switching. Run it with `--tables N` to declare N
-//! output tables; rows from input table `i` go to output table `min(i, N-1)`.
+//! The input table index of a row sets its output table. Thus, with more than
+//! one input table and output table, it also does a test of table switches.
+//! `--tables N` declares N output tables. Rows from input table `i` go to
+//! output table `min(i, N-1)`.
 //!
 //! ```sh
 //! scripts/build-worker.sh cat
@@ -27,18 +29,20 @@ fn main() {
 
         while let Some(event) = reader.next_event()? {
             let Event::Row(row) = event else {
-                // A key switch carries no data, so an identity map drops it.
+                // A key switch has no data, thus an identity map discards it.
                 continue;
             };
 
-            // Route by input table, clamped so a job configured with fewer
-            // output tables than inputs still runs instead of failing.
+            // The input table sets the output table. The index has a maximum
+            // of `tables - 1`. Thus a job with fewer output tables than input
+            // tables continues and does not fail.
             let table = usize::try_from(row.table_index.max(0))
                 .unwrap_or(0)
                 .min(tables - 1);
 
-            // `raw()` forwards the original bytes. Decoding and re-encoding
-            // would reorder map keys and so would not be byte-exact.
+            // `raw()` sends the initial bytes. A decode and a subsequent
+            // encode change the sequence of the map keys, and then the bytes
+            // are not the same.
             writer.write_raw(table, row.raw())?;
         }
 
@@ -46,7 +50,7 @@ fn main() {
     })
 }
 
-/// Reads `--tables N` from the command line, defaulting to a single table.
+/// Reads `--tables N` from the command line. The default is one table.
 fn output_table_count() -> usize {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {

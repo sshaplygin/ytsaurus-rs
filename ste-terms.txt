@@ -1,0 +1,324 @@
+# Term list of ytsaurus-rs for ASD-STE100 Simplified Technical English, Issue 9.
+#
+# The documentation of this project uses the names that the YTsaurus
+# documentation uses (https://ytsaurus.tech/docs/en). The source of the names
+# is yt/docs/en in https://github.com/ytsaurus/ytsaurus at revision 6a62eb91
+# (2026-12-09). Where that documentation has two names for one item, [avoid]
+# gives the one name that this project uses.
+#
+#   [nouns]   one term on each line; a term can have more than one word
+#   [verbs]   one verb on each line, in its base form
+#   [avoid]   term = the term to use (rule 1.11: one name for one item)
+
+[nouns]
+# Products and formats
+YTsaurus
+Cypress
+YPath
+rich YPath
+YSON
+binary YSON
+text YSON
+Skiff
+YQL
+Query Tracker
+
+# Cypress and storage
+Cypress node
+map node
+attribute
+entity
+chunk
+erasure
+medium
+account
+ACL
+lock
+snapshot lock
+exclusive lock
+shared lock
+file cache
+
+# Tables
+static table
+dynamic table
+sorted table
+ordered table
+table schema
+strict schema
+key column
+system column
+primitive type
+composite type
+row
+column
+rowset
+row index
+range index
+table index
+tablet
+tablet index
+replica
+consumer
+
+# Transactions
+transaction
+master transaction
+tablet transaction
+ping
+atomicity
+durability
+lookup
+
+# Cluster components
+cluster
+master
+scheduler
+controller agent
+cluster node
+exec node
+data node
+tablet node
+job proxy
+HTTP proxy
+RPC proxy
+heavy proxy
+control proxy
+OAuth token
+
+# Operations and jobs
+operation
+job
+user job
+MapReduce
+map operation
+reduce operation
+vanilla operation
+mapper
+reducer
+reduce key
+sandbox
+stderr
+pool
+pool tree
+control attribute
+control record
+key switch
+table switch
+job statistics
+custom statistics
+
+# More names of the YTsaurus documentation
+failed job
+failed operation
+required column
+sort order
+speculative job
+job cookie
+mutation ID
+retry
+redirect
+trailer
+file descriptor
+sticky transaction
+heavy command
+light command
+partial row
+shuffle
+combiner
+stage
+schematized table
+schemaless table
+pragma
+UDF
+optimizer
+planner
+repeated variant
+append
+real installation
+failure mode
+
+# Terms of this project, of Rust and of measurement that the YTsaurus
+# documentation does not give
+crate
+rustdoc
+handle
+mapping
+decoding
+encoding
+reading
+breaking change
+streaming read
+wire format
+worker
+fixture
+fork
+upstream
+lexer
+newtype struct
+variant
+pre-release
+feature
+issue
+issue tracker
+notice
+launcher
+framing
+padding
+pooling
+multiplexing
+parsing
+tracing
+logging
+fuzzing
+nesting
+comparison
+baseline
+throughput
+codec
+harness
+leg
+round
+workload
+wall time
+hot path
+regression
+artifact
+spread
+gate
+attempt
+fallback
+refresh
+staging node
+envelope
+varint
+visitor
+scalar
+backpressure
+facade
+golden vector
+golden fixture
+derive
+bindings
+submodule
+toolchain
+round trip
+quick start
+mutating command
+rolling restart
+operating system
+hosting platform
+substring
+routing
+origin
+balancer
+hop
+stub
+handshake
+keep-alive thread
+span
+trace
+subscriber
+sampling
+scheduling
+blocking facade
+name table
+pending record
+list fragment
+marker
+whitespace
+tokenizer
+serializer
+deserializer
+scanner
+invariant
+doctest
+lint
+shard
+sink
+backtrace
+lifetime
+YSON map
+selector
+replay
+discovery
+refusal
+time limit
+
+[verbs]
+# The YTsaurus documentation uses these verbs for commands of the same name.
+mount
+unmount
+remount
+freeze
+unfreeze
+reshard
+ping
+decompress
+
+# Verbs of Rust, of tools and of this project
+fail
+insert
+expire
+detach
+vendor
+pin
+borrow
+re-export
+panic
+unwind
+cross-compile
+truncate
+multiplex
+overflow
+drain
+interleave
+revert
+suspend
+resume
+combine
+dereference
+assert
+match
+mutate
+abort
+attach
+route
+resolve
+normalize
+downgrade
+clamp
+escape
+poll
+scan
+consume
+recurse
+reject
+drop
+leak
+mute
+deduplicate
+roll back
+trim
+overwrite
+
+[avoid]
+# The YTsaurus documentation has two pairs of names. The HTTP proxy reference
+# has "heavy proxy" and "light proxy". The administrator guide has "data proxy"
+# and "control proxy". The code and the documents of this project use "heavy
+# proxy" and "control proxy".
+data proxy = heavy proxy
+data proxies = heavy proxies
+light proxy = control proxy
+light proxies = control proxies
+# "MapReduce operation" occurs 92 times there, "map-reduce operation" 8 times.
+map-reduce = MapReduce
+dyntable = dynamic table
+dyntables = dynamic tables
+# The section of the YPath reference has the title "Rich YPath".
+rich path = rich YPath
+rich paths = rich YPaths
+rpc-proxy = RPC proxy
+http-proxy = HTTP proxy
+user statistics = custom statistics
+metainformation tree = Cypress

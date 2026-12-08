@@ -18,7 +18,8 @@ impl<'a> YsonIterator<'a> {
         }
     }
 
-    /// Byte offset of the cursor, i.e. how much of `input` has been consumed.
+    /// The byte offset of the cursor, that is, the number of bytes of `input`
+    /// that the lexer read.
     pub(crate) fn pos(&self) -> usize {
         self.pos
     }
@@ -29,7 +30,7 @@ impl<'a> YsonIterator<'a> {
     }
 
     pub(crate) fn peek_byte(&mut self) -> Result<u8, YsonError> {
-        // Most cursors sit on a token already; skip nothing then.
+        // Most cursors are on a token. Then there is nothing to ignore.
         if let Some(&byte) = self.input.get(self.pos)
             && !is_space(byte)
             && byte != b'/'
@@ -45,16 +46,17 @@ impl<'a> YsonIterator<'a> {
 
     /// Reads the next token.
     ///
-    /// Binary mode reads text tokens too. YSON is one grammar with two
-    /// spellings per scalar, and YTsaurus's own lexer reads both in one
-    /// stream: `TLexer::ParseToken` in `yt/yt/core/yson/lexer_detail.h`
-    /// dispatches every byte through one table holding the binary markers
-    /// next to the text starts. Servers do emit mixed streams: the HTTP proxy
-    /// copies stored `any` bytes into a binary response unchanged, and those
-    /// bytes may have been written as text. Text mode reads text only.
+    /// Binary mode also reads text tokens. YSON is one grammar with two forms
+    /// for each scalar, and the lexer of YTsaurus reads the two forms in one
+    /// stream. `TLexer::ParseToken` in `yt/yt/core/yson/lexer_detail.h` sends
+    /// each byte through one table that has the binary markers and the text
+    /// starts. Servers send mixed streams: the HTTP proxy copies stored `any`
+    /// bytes into a binary response with no change, and those bytes can be
+    /// text. Text mode reads only text.
     pub(crate) fn next_token(&mut self) -> Result<Token<'a>, YsonError> {
-        // Binary input is markers and structural bytes, read here directly;
-        // whitespace and text tokens take the general path.
+        // Binary input is markers and structural bytes, and this branch reads
+        // them directly. Whitespace and text tokens go through the general
+        // path.
         if self.is_binary
             && let Some(&byte) = self.input.get(self.pos)
         {
@@ -81,8 +83,8 @@ impl<'a> YsonIterator<'a> {
         self.parse_text_token()
     }
 
-    /// Binary mode, cursor on whitespace or a text token: skips the
-    /// whitespace and reads whichever token follows.
+    /// Binary mode, with the cursor on whitespace or a text token: ignores
+    /// the whitespace and reads the token that comes after it.
     #[inline(never)]
     fn next_mixed_token(&mut self) -> Result<Token<'a>, YsonError> {
         self.skip_ignored();
@@ -95,7 +97,7 @@ impl<'a> YsonIterator<'a> {
         }
     }
 
-    /// Reads a binary scalar; the byte at the cursor is one of `0x01..=0x06`.
+    /// Reads a binary scalar. The byte at the cursor is one of `0x01..=0x06`.
     fn parse_binary_token(&mut self) -> Result<Token<'a>, YsonError> {
         let byte = self.input[self.pos];
         self.pos += 1;
@@ -203,8 +205,9 @@ impl<'a> YsonIterator<'a> {
 
             _ if byte.is_ascii_alphabetic() || byte == b'_' => self.parse_text_unquoted_string(),
 
-            // A `/` that ends the input may open a comment once more bytes
-            // arrive: truncated, not malformed. Binary mode reads no comments.
+            // A `/` at the end of the input can start a comment when more
+            // bytes come: the input is truncated, not incorrect. Binary mode
+            // reads no comments.
             b'/' if !self.is_binary && self.pos + 1 == self.input.len() => {
                 Err(YsonError::UnexpectedEof(self.input.len()))
             }
@@ -213,16 +216,16 @@ impl<'a> YsonIterator<'a> {
         }
     }
 
-    /// Skips whitespace in both modes, and comments in text mode only.
+    /// Ignores whitespace in the two modes, and comments in text mode only.
     ///
-    /// Whitespace is upstream's set, `\t`, `\n`, `\v`, `\f`, `\r` and space
-    /// (`IsSpace` in `yt/yt/core/misc/parser_helpers.cpp`). No binary token
-    /// starts with one of those bytes, so skipping them leaves pure binary
-    /// input decoding as before. Comments are not YSON: upstream skips
-    /// whitespace alone (`SkipSpaceAndGetChar` in `yt/yt/core/yson/detail.h`)
-    /// and reads `/` as a token. Text mode keeps the comments this crate
-    /// inherited; binary mode reads what a server sends, which has none, so
-    /// there a `/` is an invalid marker.
+    /// Whitespace is the set of upstream: `\t`, `\n`, `\v`, `\f`, `\r` and
+    /// space (`IsSpace` in `yt/yt/core/misc/parser_helpers.cpp`). No binary
+    /// token starts with one of those bytes, so input that is only binary
+    /// decodes with no change. Comments are not YSON: upstream ignores only
+    /// whitespace (`SkipSpaceAndGetChar` in `yt/yt/core/yson/detail.h`) and
+    /// reads `/` as a token. Text mode keeps the comments that this crate got
+    /// with the code of its fork. Binary mode reads what a server sends,
+    /// which has no comments, so `/` is an incorrect marker there.
     fn skip_ignored(&mut self) {
         while self.pos < self.input.len() {
             let byte = self.input[self.pos];
@@ -253,16 +256,18 @@ impl<'a> YsonIterator<'a> {
                             self.pos += 1;
                         }
                         if !terminated {
-                            // Unterminated block comment: consume to EOF rather
-                            // than leaving a stray byte for the tokenizer.
+                            // A block comment with no end. The lexer reads to
+                            // EOF, so that no stray byte stays for the
+                            // tokenizer.
                             self.pos = self.input.len();
                         }
                         continue;
                     }
-                    // A `/` that opens neither a line nor a block comment is not
-                    // ignorable. Falling through to `continue` here would spin
-                    // forever, because neither branch advanced `pos`; break
-                    // instead and let the tokenizer reject the byte.
+                    // A `/` that starts no line comment and no block comment
+                    // is not text to ignore. `continue` here makes an endless
+                    // loop, because not one of the branches moved `pos`. Thus
+                    // the code breaks out of the loop, and the tokenizer
+                    // rejects the byte.
                     _ => break,
                 }
             }
@@ -311,9 +316,10 @@ impl<'a> YsonIterator<'a> {
                     return Err(YsonError::UnexpectedEof(self.pos));
                 }
 
-                // Upstream's escape set, `UnescapeC` in `util/string/escape.cpp`.
-                // The closing quote is known to exist, and no hex digit is a
-                // quote, so the digit runs below end inside the string.
+                // The escape set of upstream, `UnescapeC` in
+                // `util/string/escape.cpp`. The quote that ends the string
+                // is there, and no hex digit is a quote, so the digit
+                // sequences below end in the string.
                 let rest = &self.input[self.pos + 1..];
                 match self.input[self.pos] {
                     b'a' => buf.push(0x07),
@@ -323,7 +329,8 @@ impl<'a> YsonIterator<'a> {
                     b'r' => buf.push(b'\r'),
                     b't' => buf.push(b'\t'),
                     b'v' => buf.push(0x0B),
-                    // One or two hex digits; with none, the `x` itself.
+                    // One or two hex digits. With no digit, the result is the
+                    // `x`.
                     b'x' => match hex_digits(rest, 2) {
                         0 => buf.push(b'x'),
                         digits => {
@@ -331,8 +338,8 @@ impl<'a> YsonIterator<'a> {
                             self.pos += digits;
                         }
                     },
-                    // Four hex digits, a surrogate pair as two `\u` escapes;
-                    // fewer digits leave the `u` itself.
+                    // Four hex digits. A surrogate pair is two `\u` escapes.
+                    // With less than four digits, the result is the `u`.
                     b'u' if hex_digits(rest, 4) == 4 => {
                         let lead = hex_value(&rest[..4]);
                         let trail = rest
@@ -416,11 +423,12 @@ impl<'a> YsonIterator<'a> {
 
         let slice = &self.input[start..self.pos];
 
-        // A number that does not parse and runs into the end of the input,
-        // with no `u` read, is truncated, not malformed: more bytes can still
-        // make it valid (`-` + `1`, `-.` + `5`, `18446744073709551615` + `u`).
-        // Report it as such so that `scan_value` asks for more bytes instead
-        // of failing; a whole document ending there is an error either way.
+        // A number that does not parse and goes to the end of the input, with
+        // no `u` read, is truncated, not incorrect. More bytes can make it
+        // correct (`-` + `1`, `-.` + `5`, `18446744073709551615` + `u`). The
+        // lexer reports it as truncated, so that `scan_value` asks for more
+        // bytes and returns no error. A full document that ends there is an
+        // error in the two cases.
         let truncated = self.pos == self.input.len() && !is_unsigned;
         let invalid = |kind: &str, s: &str| {
             if truncated {
@@ -495,7 +503,8 @@ impl<'a> YsonIterator<'a> {
             .iter()
             .any(|literal| literal.starts_with(remaining))
         {
-            // The input ends inside a literal (`%tr`): truncated, not malformed.
+            // The input ends in a literal (`%tr`): it is truncated, not
+            // incorrect.
             Err(YsonError::UnexpectedEof(self.input.len()))
         } else {
             Err(YsonError::Custom(
@@ -507,11 +516,12 @@ impl<'a> YsonIterator<'a> {
     }
 }
 
-/// Whether `byte` is YSON whitespace: `\t`, `\n`, `\v`, `\f`, `\r` or space,
-/// upstream's set (`IsSpace` in `yt/yt/core/misc/parser_helpers.cpp`).
+/// Returns `true` if `byte` is YSON whitespace: `\t`, `\n`, `\v`, `\f`, `\r`
+/// or space. This is the set of upstream (`IsSpace` in
+/// `yt/yt/core/misc/parser_helpers.cpp`).
 ///
-/// Both formats skip these bytes between tokens. Code that finds record
-/// boundaries by hand should skip the same set.
+/// The two formats ignore these bytes between tokens. Code that finds record
+/// boundaries without this crate must ignore the same set.
 ///
 /// ```
 /// assert!(ytsaurus_yson::is_space(0x0B));
@@ -523,7 +533,8 @@ pub fn is_space(byte: u8) -> bool {
     matches!(byte, b'\t'..=b'\r' | b' ')
 }
 
-/// How many of the first `max` bytes of `bytes` are hex digits, in a row.
+/// The number of hex digits in a row at the start of `bytes`, to a maximum of
+/// `max`.
 fn hex_digits(bytes: &[u8], max: usize) -> usize {
     bytes
         .iter()
@@ -532,17 +543,18 @@ fn hex_digits(bytes: &[u8], max: usize) -> usize {
         .count()
 }
 
-/// The value of at most eight hex digits.
+/// The value of a maximum of eight hex digits.
 fn hex_value(digits: &[u8]) -> u32 {
     digits.iter().fold(0, |value, &digit| {
-        // `hex_digits` has checked every byte.
+        // `hex_digits` did a check of each byte.
         value * 16 + char::from(digit).to_digit(16).unwrap_or(0)
     })
 }
 
-/// Appends `rune` as UTF-8 the way upstream's `WriteUTF8Char`
-/// (`util/charset/utf8.h`) does: surrogates are encoded like any other code
-/// point, and a value above U+FFFF takes four bytes, its top bits masked.
+/// Adds `rune` to `buf` as UTF-8, as `WriteUTF8Char` of upstream
+/// (`util/charset/utf8.h`) does. It encodes a surrogate as it encodes each
+/// other code point. A value larger than U+FFFF has four bytes, and the
+/// function masks its top bits.
 fn push_utf8(buf: &mut Vec<u8>, rune: u32) {
     if rune < 0x80 {
         buf.push(rune as u8);

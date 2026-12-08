@@ -1,6 +1,6 @@
-//! A typed read through `get_as` and `read_table_rows` takes a newtype struct
-//! from its inner value, and an `Option<YsonValue>` with the value's own
-//! attributes. Each test serves one answer in-process.
+//! A typed read through `get_as` and `read_table_rows` makes a newtype struct
+//! from its inner value. It makes an `Option<YsonValue>` that has the
+//! attributes of the value itself. Each test serves one answer in-process.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -18,7 +18,7 @@ struct Row {
     note: Option<YsonValue>,
 }
 
-/// Serves `body` with status 200 to every request, and returns the address.
+/// Serves `body` with status 200 to each request, and returns the address.
 fn serving(body: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
     let address = listener.local_addr().expect("has an address");
@@ -32,8 +32,8 @@ fn serving(body: Vec<u8>) -> String {
     format!("http://{address}")
 }
 
-/// Answers requests on one connection until the client hangs up. The whole
-/// request is read before the answer goes out.
+/// Answers requests on one connection until the client closes it. Reads the
+/// full request before it sends the answer.
 fn serve(mut stream: TcpStream, body: &[u8]) {
     let mut reader = BufReader::new(stream.try_clone().expect("clones"));
     loop {

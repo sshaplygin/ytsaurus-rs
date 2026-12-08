@@ -1,72 +1,76 @@
-//! Errors the client can fail with.
+//! The errors that the client returns.
 
 use thiserror::Error;
 
 use crate::jobs::JobFailure;
 
-/// Shorthand for a client result.
+/// The short form of a client result.
 pub type Result<T, E = ClientError> = std::result::Result<T, E>;
 
-/// Something went wrong talking to the cluster. Each variant says when it is
-/// returned.
+/// A problem in the communication with the cluster. Each variant says when
+/// the client returns it.
 ///
-/// Non-exhaustive, and so is each struct variant: a `match` needs a `_` arm and
-/// a struct-variant pattern needs `..`, since the ways a cluster can refuse,
-/// and what they report, are the cluster's to add. Outside this crate, build
-/// one with [`ClientError::decode`], [`ClientError::io`] or
-/// [`ClientError::Config`].
+/// The enum is non-exhaustive, and so is each struct variant. A `match` must
+/// have a `_` arm, and a pattern of a struct variant must have `..`. The
+/// cause is that the cluster can add refusals and the data that they give.
+/// In a different crate, [`ClientError::decode`], [`ClientError::io`] and
+/// [`ClientError::Config`] make an error.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ClientError {
-    /// The request could not be made, or the connection failed.
+    /// The client cannot make the request, or the connection gave an error.
     #[error("{command}: transport error: {source}{}", certificate_advice(.source))]
     #[non_exhaustive]
     Transport {
-        /// The API command being attempted.
+        /// The API command that the client tried.
         command: String,
-        /// The underlying HTTP error.
+        /// The HTTP error that caused this error.
         #[source]
         source: Box<ureq::Error>,
     },
 
     /// The cluster answered with an error document: the `X-YT-Error` header,
-    /// or a batch part's `error`. `code` and `message` are lifted out of it,
-    /// the message joined with the innermost of `inner_errors`; `raw` keeps it
-    /// whole.
+    /// or the `error` of a batch part. `code` and `message` come from the
+    /// document. The message also has the innermost message of
+    /// `inner_errors`. `raw` keeps the full document.
     #[error("{command}: cluster error {code}: {message}")]
     #[non_exhaustive]
     Cluster {
-        /// The API command that failed.
+        /// The API command that gave the error.
         command: String,
         /// YTsaurus error code.
         code: i64,
         /// Top-level error message.
         message: String,
-        /// The full error document, as returned.
+        /// The full error document, as the cluster returned it.
         raw: String,
     },
 
-    /// The cluster answered with an unexpected HTTP status and no usable error.
+    /// The cluster answered with an unexpected HTTP status and with no error
+    /// that the client can use.
     #[error("{command}: unexpected HTTP {status}{}", body_hint(.body))]
     #[non_exhaustive]
     Http {
-        /// The API command that failed.
+        /// The API command that gave the error.
         command: String,
-        /// The HTTP status returned.
+        /// The HTTP status of the answer.
         status: u16,
-        /// Whatever body came back, truncated.
+        /// The body of the answer, truncated.
         body: String,
     },
 
-    /// A redirect was refused rather than followed; `refusal` says which rule
-    /// it met.
+    /// The client did not accept a redirect. `refusal` says which rule
+    /// applied.
     ///
-    /// A control proxy answers a heavy read with a cross-host `307` to a data
-    /// proxy ([HTTP proxy reference](https://ytsaurus.tech/docs/en/user-guide/proxy/http-reference#return_codes)).
-    /// Followed without `Authorization`, it ends in `Client is missing
-    /// credentials` about a token that may be fine, so this client goes nowhere
-    /// and says where the proxy pointed. A redirect that stays on the request's
-    /// origin is followed, credentials and all. See [Redirects](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#redirects).
+    /// A control proxy answers a heavy read with a `307` to a heavy proxy on
+    /// a different host
+    /// ([HTTP proxy reference](https://ytsaurus.tech/docs/en/user-guide/proxy/http-reference#return_codes)).
+    /// Without `Authorization`, the result of that redirect is `Client is
+    /// missing credentials` for a token that is possibly good. Thus this
+    /// client goes to no host and gives the address from the proxy. The
+    /// client accepts a redirect that stays on the origin of the request,
+    /// and sends the credentials (refer to
+    /// [Redirects](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#redirects)).
     #[error(
         "{command}: the proxy answered HTTP {status} and redirected to {location}, \
          which this client did not follow: {refusal}{}",
@@ -74,51 +78,55 @@ pub enum ClientError {
     )]
     #[non_exhaustive]
     Redirected {
-        /// The API command that was redirected.
+        /// The API command that got the redirect.
         command: String,
-        /// The redirect status the proxy answered with — `307` in practice.
+        /// The redirect status of the proxy answer: `307` in practice.
         status: u16,
-        /// Where it pointed, resolved against the address the request went to,
-        /// so a relative `Location` still names a host. Usually a data proxy on
-        /// a different one.
+        /// The address of the redirect, resolved against the address of the
+        /// request, so a relative `Location` also names a host. Usually a
+        /// heavy proxy on a different host.
         location: String,
-        /// Which rule the redirect met.
+        /// The rule that applied to the redirect.
         refusal: RedirectRefusal,
-        /// Whether the command reads or writes a data stream; only then does the
-        /// message advise a heavy proxy.
+        /// Tells if the command reads or writes a data stream. Only then
+        /// does the message recommend a heavy proxy.
         heavy: bool,
     },
 
-    /// A caller's value was refused before anything was sent: it cannot be
-    /// encoded into the request, such as a `Value::Any` that is not one YSON
-    /// value or a Skiff stream that ends mid-row.
+    /// The client refused a value of the caller before it sent a request,
+    /// because it cannot encode the value into the request. Examples are a
+    /// `Value::Any` that is not one YSON value, and a Skiff stream that ends
+    /// in the middle of a row.
     #[error("{command}: refused before sending: {reason}")]
     #[non_exhaustive]
     Encode {
-        /// The API command the value was meant for.
+        /// The API command that the value was for.
         command: String,
-        /// What is wrong with the value.
+        /// The problem with the value.
         reason: String,
     },
 
-    /// A response could not be decoded.
+    /// The client cannot decode a response.
     #[error("{command}: could not decode the response: {reason}")]
     #[non_exhaustive]
     Decode {
-        /// The API command whose response was unreadable.
+        /// The API command with the response that the client cannot read.
         command: String,
-        /// What went wrong.
+        /// The cause of the error.
         reason: String,
     },
 
-    /// A buffered response ran past what this client will hold in memory,
-    /// `limit` bytes after decompression. Refused rather than truncated, and
-    /// never retried or blamed on the host; the message names the streaming
-    /// method where the command has one.
+    /// A buffered response was larger than the quantity that this client
+    /// holds in memory: `limit` bytes after decompression. The client
+    /// refuses the response and does not truncate it. The client does not
+    /// try again and does not put the cause on the host. The message names
+    /// the streaming method where the command has one.
     ///
-    /// Not a [`ClientError::Decode`], which means bytes were read and had the
-    /// wrong shape. `limit` is what is held, not what the process needs: the
-    /// buffer grows by doubling, so peak residency runs above it
+    /// This is not a [`ClientError::Decode`], which means that the client
+    /// read bytes and they had an incorrect structure. `limit` is the
+    /// quantity that the client holds, not the memory that the process
+    /// uses. The buffer doubles as it grows, so the peak memory is more than
+    /// `limit`
     /// ([Response size limits](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#response-size-limits)).
     #[error(
         "{command}: the response ran past the {} this client will hold in \
@@ -128,28 +136,29 @@ pub enum ClientError {
     )]
     #[non_exhaustive]
     ResponseTooLarge {
-        /// The API command whose response was too large.
+        /// The API command with the response that was too large.
         command: String,
-        /// The ceiling it ran past, in decoded bytes.
+        /// The limit that the response was larger than, in decoded bytes.
         limit: u64,
     },
 
-    /// A split batch stopped part of the way through, and the requests before
-    /// the failure have already run on the cluster.
+    /// A split batch stopped before its end, and the requests before the
+    /// error ran on the cluster.
     ///
     /// Returned only when [`Client::execute_batch`](crate::Client::execute_batch)
-    /// split a batch larger than
+    /// split a batch that was larger than
     /// [`BatchRequest::with_max_part_size`](crate::BatchRequest::with_max_part_size)
-    /// and a later request failed wholesale; an unsplit batch fails with the
-    /// underlying error. There is no rollback, and re-running the
-    /// [`BatchRequest`](crate::BatchRequest) applies the landed parts again
-    /// under fresh mutation ids.
+    /// and a subsequent request gave an error for all its parts. A batch
+    /// that is not split gives the error that caused this one. There is no
+    /// rollback. A second run of the [`BatchRequest`](crate::BatchRequest)
+    /// applies the completed parts again with new mutation IDs.
     ///
-    /// `answered` holds the per-part results of every completed request, in
-    /// part order, so the parts never attempted are `batch[answered.len()..]`.
-    /// That is where the answers stop, not the effects: the failed request
-    /// still ran its parts, and an `Err` among the answers applied nothing. Use
-    /// a transaction, or one request, where partial application matters.
+    /// `answered` holds the result of each part of each completed request,
+    /// in part order. Thus the parts that the client did not try are
+    /// `batch[answered.len()..]`. The answers stop there, but the effects do
+    /// not: the request with the error ran its parts, and an `Err` in the
+    /// answers applied nothing. Where partial application is important, a
+    /// transaction or one request is the correct tool.
     #[error(
         "execute_batch: {} of {parts} parts were answered for before the batch stopped — \
          that is where the answers stop, not where the effects do: the request that failed \
@@ -158,66 +167,71 @@ pub enum ClientError {
     )]
     #[non_exhaustive]
     BatchInterrupted {
-        /// The parts already answered, in part order — every part of every
-        /// request that completed, `Ok` and `Err` alike.
+        /// The parts that have an answer, in part order: each part of each
+        /// completed request, `Ok` and `Err` the same.
         answered: Vec<Result<ytsaurus_yson::YsonValue>>,
-        /// How many parts the batch held in all.
+        /// The total number of parts in the batch.
         parts: usize,
-        /// Why the rest never went.
+        /// The cause that the other parts did not go.
         #[source]
         cause: Box<ClientError>,
     },
 
-    /// Reading a local file failed.
+    /// A read of a local file gave an error.
     #[error("reading {path}: {source}")]
     #[non_exhaustive]
     Io {
-        /// The path that could not be read.
+        /// The path that the client cannot read.
         path: String,
-        /// The underlying I/O error.
+        /// The I/O error that caused this error.
         #[source]
         source: std::io::Error,
     },
 
-    /// An operation finished in a state other than `completed`.
+    /// An operation ended in a state that is not `completed`.
     #[error("operation {id} finished as {state}{}{}", failure_hint(.error), jobs_hint(.jobs))]
     #[non_exhaustive]
     OperationFailed {
-        /// The operation's ID.
+        /// The ID of the operation.
         id: String,
-        /// Its terminal state — `failed`, `aborted`, …
+        /// Its last state: `failed`, `aborted`, …
         state: String,
-        /// The operation's error document, when it has one.
+        /// The error document of the operation, when it has one.
         error: Option<String>,
-        /// The failed jobs, with what they printed. Empty if none were reported,
-        /// if [`Client::with_job_diagnostics`](crate::Client::with_job_diagnostics)
-        /// is off, or if fetching them failed.
+        /// The failed jobs, with the text that they wrote. Empty if the
+        /// cluster gave none, if
+        /// [`Client::with_job_diagnostics`](crate::Client::with_job_diagnostics)
+        /// is off, or if the client did not get them because of an error.
         jobs: Vec<JobFailure>,
     },
 
-    /// A binary that a cluster node could not run was about to be uploaded.
+    /// The client stopped the upload of a binary that a cluster node cannot
+    /// run.
     #[error("{path} cannot run on a cluster node: {reason}")]
     #[non_exhaustive]
     NotAWorker {
-        /// The binary that was refused.
+        /// The binary that the client refused.
         path: String,
-        /// What is wrong with it, and what to do instead.
+        /// The problem with the binary, and the alternative.
         reason: String,
     },
 
-    /// Refused by this client before anything was sent: the client is bound to
-    /// a transaction ([`Client::with_transaction`](crate::Client::with_transaction),
-    /// a [`Transaction`](crate::Transaction)'s client), and the command is a
-    /// dynamic-table or queue command, which cannot run inside it over HTTP.
+    /// This client refused the command before it sent a request. The client
+    /// is bound to a transaction
+    /// ([`Client::with_transaction`](crate::Client::with_transaction), the
+    /// client of a [`Transaction`](crate::Transaction)). The command is a
+    /// dynamic-table or queue command, which cannot run in that transaction
+    /// through HTTP.
     ///
-    /// The proxy looks such a command's `transaction_id` up only among its
-    /// sticky transactions, which a master transaction from
-    /// [`Client::start_transaction`](crate::Client::start_transaction) is never
-    /// in, and answers 11000
-    /// ([dynamic tables over HTTP](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#dynamic-tables-over-http)).
-    /// Send it from a client with no transaction bound, where each call is its
-    /// own tablet transaction, or name a transaction in the parameters of
-    /// [`Client::raw_command`](crate::Client::raw_command).
+    /// The proxy finds the `transaction_id` of such a command only in its
+    /// sticky transactions. A master transaction from
+    /// [`Client::start_transaction`](crate::Client::start_transaction) is
+    /// not in them, and the proxy answers 11000
+    /// ([dynamic tables through HTTP](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#dynamic-tables-over-http)).
+    /// A client with no bound transaction can send the command, and each
+    /// call is then its own tablet transaction. As an alternative, the
+    /// parameters of [`Client::raw_command`](crate::Client::raw_command) can
+    /// name a transaction.
     #[error(
         "{command}: this client is bound to transaction {transaction}, and over \
          HTTP a dynamic-table or queue command cannot run inside it: the proxy \
@@ -228,26 +242,28 @@ pub enum ClientError {
     )]
     #[non_exhaustive]
     BoundTransaction {
-        /// The API command that was refused.
+        /// The API command that the client refused.
         command: String,
-        /// The transaction the client is bound to.
+        /// The transaction that the client is bound to.
         transaction: String,
     },
 
-    /// Refused by this client: the environment did not describe a cluster, a
-    /// call or its arguments failed a local check before the request was sent,
-    /// or [`Client::lock_waiting`](crate::Client::lock_waiting) ran out of time.
+    /// This client refused the call. There are three causes. The environment
+    /// did not give a cluster. A call or its arguments did not pass a local
+    /// check before the client sent the request.
+    /// [`Client::lock_waiting`](crate::Client::lock_waiting) had no time
+    /// left.
     #[error("{0}")]
     Config(String),
 }
 
-/// Why a redirect was refused. Each variant renders the clause the error
-/// message carries.
+/// The cause of a redirect refusal. Each variant gives the clause that is in
+/// the error message.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RedirectRefusal {
-    /// The request carries credentials, and the redirect leaves the origin they
-    /// were addressed to.
+    /// The request has credentials, and the redirect goes away from the
+    /// origin that the credentials were for.
     #[error(
         "the request carries credentials and the redirect leaves the host they \
          were addressed to. Following it drops the `Authorization` header — \
@@ -258,9 +274,10 @@ pub enum RedirectRefusal {
     )]
     Credentials,
 
-    /// The request body is a stream already partly sent (`write_table` from an
-    /// iterator, `raw_command_upload`), so it cannot be sent again, wherever the
-    /// redirect points. A body held in memory is resent.
+    /// The request body is a stream, and the client sent a part of it
+    /// (`write_table` from an iterator, `raw_command_upload`). Thus the
+    /// client cannot send it again, to each address of a redirect. The
+    /// client sends a body that is in memory again.
     #[error(
         "the request body is read as it is sent, so this client cannot send it \
          to the address the redirect named — a reader that has already begun \
@@ -270,8 +287,9 @@ pub enum RedirectRefusal {
     )]
     Body,
 
-    /// The request carries data, and the redirect leaves the origin it was
-    /// addressed to, token or not. A zero-length body is not data.
+    /// The request has data, and the redirect goes away from the origin that
+    /// the data was for, with or without a token. A body of zero length is
+    /// not data.
     #[error(
         "the request carries data and the redirect leaves the host it was \
          addressed to. Sending it on would hand the body to a host the caller \
@@ -282,7 +300,7 @@ pub enum RedirectRefusal {
     )]
     Payload,
 
-    /// The redirects did not end: past a bounded number of hops it is a loop.
+    /// The redirects did not end: more than a set number of hops is a loop.
     #[error(
         "the redirects did not end. This client follows a bounded number of \
          them and that bound was reached, which is a loop rather than a route."
@@ -290,14 +308,14 @@ pub enum RedirectRefusal {
     TooMany,
 }
 
-/// The advice an `UnknownIssuer` rejection needs: this client trusts the
-/// compiled-in Mozilla bundle, not the machine's store, so it names
-/// `YT_CA_BUNDLE` and the `platform-verifier` feature.
+/// The advice for an `UnknownIssuer` rejection. This client trusts the
+/// Mozilla bundle that is compiled in, not the store of the machine. Thus
+/// the advice names `YT_CA_BUNDLE` and the `platform-verifier` feature.
 ///
-/// Classified by [`crate::retry::settled_certificate_verdict`], not by a
-/// substring: `rustls-platform-verifier` can report a retriable
-/// `Other(… "UnknownIssuer …")`. `NotValidForName` gets no advice, since no
-/// root store mends a certificate for another host.
+/// [`crate::retry::settled_certificate_verdict`] finds the class, not a
+/// substring: `rustls-platform-verifier` can give a retriable
+/// `Other(… "UnknownIssuer …")`. `NotValidForName` gets no advice, because
+/// no root store corrects a certificate for a different host.
 fn certificate_advice(source: &ureq::Error) -> &'static str {
     if crate::retry::settled_certificate_verdict(source) == Some("UnknownIssuer") {
         " The chain does not end in a root this client trusts, which is the \
@@ -312,7 +330,8 @@ fn certificate_advice(source: &ureq::Error) -> &'static str {
     }
 }
 
-/// The sentence only a heavy command can act on. See [`ClientError::Redirected`].
+/// The sentence that only a heavy command can use (refer to
+/// [`ClientError::Redirected`]).
 fn redirect_advice(heavy: &bool) -> &'static str {
     if *heavy {
         " Heavy commands belong on a heavy proxy: ask the cluster for one \
@@ -322,8 +341,8 @@ fn redirect_advice(heavy: &bool) -> &'static str {
     }
 }
 
-/// The cap as `512 MiB (536870912 bytes)` when it is a whole number of
-/// mebibytes, else in bytes.
+/// The limit as `512 MiB (536870912 bytes)` when it is an integer number of
+/// mebibytes. If not, the limit in bytes.
 fn cap_size(limit: &u64) -> String {
     const MIB: u64 = 1024 * 1024;
 
@@ -334,11 +353,11 @@ fn cap_size(limit: &u64) -> String {
     }
 }
 
-/// The streaming method that avoids the cap, for a command that has one. See
-/// [`ClientError::ResponseTooLarge`].
+/// The streaming method that has no limit, for a command that has such a
+/// method (refer to [`ClientError::ResponseTooLarge`]).
 fn streaming_advice(command: &str) -> &'static str {
     match command {
-        // Every `read_table` variant sends this command name.
+        // Each variant of `read_table` sends this command name.
         "read_table" => " — Client::read_table_streaming moves the same bytes without holding them",
         "read_file" => " — Client::read_file_streaming moves the same bytes without holding them",
         _ => "",
@@ -360,8 +379,8 @@ fn failure_hint(error: &Option<String>) -> String {
     }
 }
 
-/// Renders the failed jobs under the operation's line, multi-line so that a
-/// job's stderr stays readable.
+/// Gives the failed jobs below the line of the operation. The text has more
+/// than one line, so that the stderr of a job stays easy to read.
 fn jobs_hint(jobs: &[JobFailure]) -> String {
     let mut out = String::new();
 
@@ -390,9 +409,9 @@ fn jobs_hint(jobs: &[JobFailure]) -> String {
 }
 
 impl ClientError {
-    /// Builds a [`ClientError::Decode`]: for a caller that decodes a body this
-    /// client handed back undecoded, such as the answer of
-    /// [`Client::raw_command`](crate::Client::raw_command).
+    /// Makes a [`ClientError::Decode`]. It is for a caller that decodes a
+    /// body which this client returned without decoding (for example, the
+    /// answer of [`Client::raw_command`](crate::Client::raw_command)).
     ///
     /// ```
     /// use ytsaurus_client::ClientError;
@@ -407,9 +426,9 @@ impl ClientError {
         }
     }
 
-    /// Builds a [`ClientError::Io`]: for a caller that reads a local file on
-    /// the way to a call, such as the MD5 that
-    /// [`Client::file_from_cache`](crate::Client::file_from_cache) takes.
+    /// Makes a [`ClientError::Io`]. It is for a caller that reads a local
+    /// file before a call (for example, for the MD5 that
+    /// [`Client::file_from_cache`](crate::Client::file_from_cache) gets).
     pub fn io(path: impl Into<String>, source: std::io::Error) -> Self {
         Self::Io {
             path: path.into(),
@@ -417,8 +436,9 @@ impl ClientError {
         }
     }
 
-    /// Builds a [`ClientError::Cluster`] from an `X-YT-Error` document, or a
-    /// [`ClientError::Http`] if it is not the documented shape.
+    /// Makes a [`ClientError::Cluster`] from an `X-YT-Error` document, or a
+    /// [`ClientError::Http`] if the document does not have the documented
+    /// structure.
     pub(crate) fn from_yt_error(command: &str, status: u16, raw: &str) -> Self {
         let parsed: Option<serde_json::Value> = serde_json::from_str(raw).ok();
 
@@ -434,7 +454,7 @@ impl ClientError {
                     .unwrap_or("(no message)")
                     .to_owned();
 
-                // The useful detail is usually one level down.
+                // The useful data is usually one level down.
                 let message = match innermost_message(&value) {
                     Some(inner) if inner != message => format!("{message}: {inner}"),
                     _ => message,
@@ -456,8 +476,8 @@ impl ClientError {
     }
 }
 
-/// Walks `inner_errors` to the deepest message, which is where YTsaurus tends
-/// to put the actual cause.
+/// Goes through `inner_errors` to the deepest message. YTsaurus usually puts
+/// the real cause there.
 fn innermost_message(value: &serde_json::Value) -> Option<String> {
     let inner = value.get("inner_errors")?.as_array()?;
     let first = inner.first()?;
@@ -476,12 +496,13 @@ pub(crate) fn truncate(s: &str, limit: usize) -> String {
     format!("{}… ({} bytes total)", prefix(s, limit), s.len())
 }
 
-/// [`truncate`] for a body that may not be UTF-8: the total quoted is
-/// `bytes.len()`, not the length of its text.
+/// [`truncate`] for a body that is possibly not UTF-8. The total in the text
+/// is `bytes.len()`, not the length of its text.
 ///
-/// Only the bytes that can be shown are converted ([`head`]), so a large body
-/// is not copied into a `String` to show 400 bytes of it, and an invalid byte,
-/// which becomes the three bytes of U+FFFD, does not inflate the total.
+/// The function changes to text only the bytes that it can show ([`head`]).
+/// Thus it does not copy a large body into a `String` to show 400 bytes of
+/// it. A byte that is not UTF-8 becomes the three bytes of U+FFFD and does
+/// not increase the total.
 pub(crate) fn truncate_bytes(bytes: &[u8], limit: usize) -> String {
     let shown = head(bytes, limit);
     if shown.whole {
@@ -490,19 +511,20 @@ pub(crate) fn truncate_bytes(bytes: &[u8], limit: usize) -> String {
     format!("{}… ({} bytes total)", shown.text, bytes.len())
 }
 
-/// The start of a body as text, at most `limit` bytes of it.
+/// The start of a body as text, with a maximum of `limit` bytes.
 pub(crate) struct Head {
     pub(crate) text: String,
-    /// Whether `text` is all of the body.
+    /// Tells if `text` is all of the body.
     pub(crate) whole: bool,
 }
 
-/// The start of `bytes` as text, at most `limit` bytes of it: invalid UTF-8
-/// becomes U+FFFD and the cut falls on a character boundary. Only the start of
-/// `bytes` is converted.
+/// The start of `bytes` as text, with a maximum of `limit` bytes. A sequence
+/// that is not UTF-8 becomes U+FFFD, and the cut is on a character boundary.
+/// The function changes only the start of `bytes` to text.
 pub(crate) fn head(bytes: &[u8], limit: usize) -> Head {
-    // A character is at most four bytes, so one that starts before `limit`
-    // ends within three more and is cut whole, not turned into U+FFFD.
+    // A character has a maximum of four bytes. Thus a character that starts
+    // before `limit` ends in three more bytes. The function removes it fully
+    // and does not change it into U+FFFD.
     let window = &bytes[..bytes.len().min(limit.saturating_add(3))];
     let text = String::from_utf8_lossy(window);
     let shown = prefix(&text, limit);
@@ -513,8 +535,8 @@ pub(crate) fn head(bytes: &[u8], limit: usize) -> Head {
     }
 }
 
-/// The longest start of `s` that is at most `limit` bytes and ends on a
-/// character boundary.
+/// The longest start of `s` that has a maximum of `limit` bytes and ends on
+/// a character boundary.
 fn prefix(s: &str, limit: usize) -> &str {
     let mut end = limit.min(s.len());
     while end > 0 && !s.is_char_boundary(end) {
@@ -523,8 +545,8 @@ fn prefix(s: &str, limit: usize) -> &str {
     &s[..end]
 }
 
-/// Keeps the last `limit` bytes of `s`, saying what was dropped: a job's
-/// stderr puts the reason last.
+/// Keeps the last `limit` bytes of `s` and says what it removed. The stderr
+/// of a job puts the cause last.
 pub(crate) fn tail(s: &str, limit: usize) -> String {
     if s.len() <= limit {
         return s.to_owned();
@@ -576,7 +598,8 @@ mod tests {
             message.contains("Process exited with code 101"),
             "{message}"
         );
-        // The point of the whole feature: the job's own words, indented under it.
+        // The function of the full feature: the text of the job itself,
+        // indented below it.
         assert!(
             message.contains("\n    thread 'main' panicked"),
             "{message}"
@@ -620,13 +643,15 @@ mod tests {
 
     #[test]
     fn tail_does_not_cut_a_character_in_half() {
-        // Cut at every byte offset, so multi-byte characters are crossed
-        // mid-character. A job's stderr is arbitrary bytes; this must not
-        // panic, and what it keeps must still be the end of the text.
+        // The test cuts at each byte offset, so the cut goes through the
+        // middle of multi-byte characters. The stderr of a job can contain
+        // all byte values. This must not panic, and the kept text must be
+        // the end of the text.
         let text = "ошибка в джобе";
         for limit in 0..=text.len() {
             let kept = tail(text, limit);
-            // Everything after the "…" header, or the whole thing if it fits.
+            // All the text after the "…" header, or the full text if it
+            // fits.
             let suffix = kept.rsplit_once('\n').map_or(kept.as_str(), |(_, s)| s);
 
             assert!(text.ends_with(suffix), "limit {limit}: {kept:?}");
@@ -636,7 +661,8 @@ mod tests {
 
     #[test]
     fn truncate_bytes_converts_only_what_it_shows_and_quotes_the_bytes() {
-        // 0xFF is never UTF-8: each one becomes U+FFFD, three bytes of text.
+        // 0xFF is not UTF-8. Each one becomes U+FFFD, which is three bytes
+        // of text.
         let invalid = vec![0xFF; 4096];
         let quoted = truncate_bytes(&invalid, 400);
         let (shown, note) = quoted.split_once('…').unwrap();
@@ -644,16 +670,17 @@ mod tests {
         assert_eq!(shown, "\u{FFFD}".repeat(133), "{quoted}");
         assert_eq!(note, " (4096 bytes total)");
 
-        // A body that fits is quoted whole, with no note.
+        // The function quotes in full a body that fits, with no note.
         assert_eq!(truncate_bytes(b"short", 400), "short");
         assert_eq!(truncate_bytes(&[b'a', 0xFF], 400), "a\u{FFFD}");
-        // Fits as bytes but not as text: 200 invalid bytes are 600 of text.
+        // The body fits as bytes but not as text: 200 bytes that are not
+        // UTF-8 are 600 bytes of text.
         assert!(truncate_bytes(&[0xFF; 200], 400).ends_with("… (200 bytes total)"));
     }
 
     #[test]
     fn head_cuts_a_character_whole_rather_than_replacing_it() {
-        // A four-byte character at every offset across the cut.
+        // A four-byte character at each offset across the cut.
         for pad in 0..8 {
             let mut bytes = vec![b'a'; 396 + pad];
             bytes.extend_from_slice("🦀".as_bytes());
@@ -668,7 +695,7 @@ mod tests {
         }
     }
 
-    /// A transport failure carrying the `io::Error` `ureq` would have carried.
+    /// A transport error that contains the `io::Error` that `ureq` gives.
     fn transport(message: &str) -> ClientError {
         ClientError::Transport {
             command: "get".to_owned(),
@@ -681,10 +708,11 @@ mod tests {
 
     #[test]
     fn an_untrusted_root_names_the_two_things_that_change_it() {
-        // Verbatim what a cluster behind a private CA answers on the very first
-        // request, before any YTsaurus logic runs. On its own it says nothing
-        // about whose roots were consulted or how to change them, and the
-        // machine it fails on is usually one where `curl` works.
+        // The accurate text that a cluster behind a private CA answers on
+        // the first request, before YTsaurus logic runs. Alone, the text
+        // does not say which roots the client used or how to change them.
+        // The machine on which it occurs is usually one where `curl`
+        // operates.
         let message = transport("invalid peer certificate: UnknownIssuer").to_string();
 
         assert!(message.contains("UnknownIssuer"), "{message}");
@@ -694,27 +722,29 @@ mod tests {
 
     #[test]
     fn other_transport_failures_are_left_alone() {
-        // A certificate that does not cover the host asked for is not a root
-        // store problem, and a connection refused is not a TLS problem at all.
-        // Advising a CA bundle for either sends the reader to rewrite the one
-        // part of the configuration that is working.
+        // A certificate that does not include the requested host is not a
+        // problem of the root store. A refused connection is not a TLS
+        // problem. Advice about a CA bundle for one of the two makes the
+        // reader change the one part of the configuration that operates
+        // correctly.
         for message in [
             "invalid peer certificate: certificate not valid for name \
              \"cluster.example.net\"",
             "connection refused",
-            // The one that a `contains` would get wrong, and the reason this
-            // goes through `retry`'s classifier rather than looking for the
-            // word: `Other(..)` is `rustls-platform-verifier` reporting a
-            // passing condition of this machine — a revocation lookup that
-            // timed out, a trust store briefly unreadable — which `retry`
-            // treats as worth another attempt. Only that verifier produces it,
-            // so advising `platform-verifier` here would be advice to enable
-            // what is already on.
+            // A `contains` gets this case incorrect. For this cause the code
+            // uses the classifier of `retry` and does not look for the word.
+            // `Other(..)` is `rustls-platform-verifier`, which reports a
+            // temporary condition of this machine. Examples are a revocation
+            // lookup with a timeout, and a trust store that is not readable
+            // for a short time. `retry` tries again for it. Only that
+            // verifier gives this error, so advice to enable
+            // `platform-verifier` here is advice to enable a feature that
+            // is on.
             "invalid peer certificate: Other(OtherError(\"UnknownIssuer lookup failed\"))",
         ] {
             let rendered = transport(message).to_string();
-            // `ureq` renders an `Error::Io` with an `io: ` of its own, so this
-            // is the whole message and nothing has been appended to it.
+            // `ureq` shows an `Error::Io` with its own `io: `, so this is
+            // the full message and the client added nothing to it.
             assert_eq!(rendered, format!("get: transport error: io: {message}"));
         }
     }

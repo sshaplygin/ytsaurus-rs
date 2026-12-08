@@ -1,12 +1,12 @@
-//! The ways a connection fails, and what a caller sees when it does.
+//! The failure modes of a connection, and what a caller gets in each.
 //!
-//! Every test here started as a defect. A client that speaks a multiplexed
-//! protocol has failure modes a request/response client does not, and the ones
-//! that hurt are those where a caller waits for ever instead of getting an
-//! error: they look like a slow cluster, not like a bug.
+//! Each test here is for a defect that occurred. A client of a multiplexed
+//! protocol has failure modes that a request/response client does not have.
+//! The worst are those in which a caller waits with no end and gets no error.
+//! They look like a slow cluster and not like a defect.
 //!
-//! Each uses a stub peer that misbehaves in one specific way, because a real
-//! proxy will not corrupt a packet or stop reading on demand.
+//! Each test uses a stub peer that has one incorrect behavior. An actual
+//! proxy does not corrupt a packet or stop its reads when a test tells it to.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,15 +37,15 @@ fn handshake_reply(id: Guid) -> Vec<u8> {
     out.to_vec()
 }
 
-/// A corrupt packet ends the reader task, and the connection must then refuse
-/// new calls rather than accept them into a void.
+/// A corrupt packet stops the reader task. The connection must then give an
+/// error for new calls and must not accept calls that get no answer.
 ///
-/// The reader is what delivers every response, so once it stops nothing can
-/// ever complete. Without the refusal, a call issued afterwards with no
-/// timeout would wait for ever: the request is queued, the writer sends it,
-/// and no reader remains to route the answer. Rejecting a malformed
-/// packet is deliberate behaviour, so anything that corrupts a byte on the
-/// wire reaches this.
+/// The reader gives each response to its caller. Thus after the reader stops,
+/// no call can complete. Without the error, a subsequent call with no timeout
+/// waits with no end. The connection puts the request in the queue, the
+/// writer sends it, and there is no reader to route the answer. The client
+/// rejects a malformed packet by design. Thus each cause that corrupts a byte
+/// on the wire gets to this point.
 #[tokio::test]
 async fn a_call_after_the_reader_dies_fails_rather_than_hanging() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -55,7 +55,7 @@ async fn a_call_after_the_reader_dies_fails_rather_than_hanging() {
         let (stream, _) = listener.accept().await.unwrap();
         let (mut read_half, mut write_half) = stream.into_split();
         let mut buffer = BytesMut::new();
-        // Read the handshake.
+        // The stub reads the handshake.
         loop {
             if let Ok(Some(request)) = packet::decode(&mut buffer, DEFAULT_MAX_MESSAGE_SIZE) {
                 write_half
@@ -68,8 +68,8 @@ async fn a_call_after_the_reader_dies_fails_rather_than_hanging() {
                 return;
             }
         }
-        // Now send one packet with a broken signature: the client's decoder
-        // errors, which ends its read loop.
+        // The stub then sends one packet with a broken signature. The decoder
+        // of the client gives an error, and that error stops its read loop.
         let mut junk = BytesMut::new();
         packet::encode(
             &Packet::message(
@@ -82,7 +82,8 @@ async fn a_call_after_the_reader_dies_fails_rather_than_hanging() {
         .unwrap();
         junk[0] ^= 0xff;
         write_half.write_all(&junk).await.unwrap();
-        // Keep the socket open and keep draining, so the writer half stays fine.
+        // The stub keeps the socket open and continues to drain it. Thus the
+        // writer half has no error.
         let mut sink = vec![0u8; 4096];
         loop {
             if read_half.read(&mut sink).await.unwrap_or(0) == 0 {
@@ -112,23 +113,26 @@ async fn a_call_after_the_reader_dies_fails_rather_than_hanging() {
         Ok(result) => result.expect_err("a dead connection cannot answer"),
     };
 
-    // The *kind* matters, not just that something came back. This call was
-    // refused because the connection is gone, and reporting it as a timeout
-    // would tell a caller to wait and retry when there is nothing to wait for.
+    // The *type* of the error is important, not only that the call returned.
+    // The connection rejected this call because the connection is closed. A
+    // timeout report tells a caller to wait and try again, when there is
+    // nothing to wait for.
     assert!(
         matches!(error, ytsaurus_rpc::Error::ConnectionClosed { .. }),
         "expected ConnectionClosed, got {error}"
     );
 }
 
-/// A deadline has to cover queuing the request, not only waiting for the reply.
+/// A deadline must include the time in the queue, not only the wait for the
+/// reply.
 ///
-/// The outbound channel is bounded, which is what makes backpressure real. But
-/// a peer that stops reading backs the writer up until that channel is full,
-/// and then `send` blocks — so a deadline applied only to the reply is no
-/// deadline at all in precisely the case a caller most needs one. With the
-/// deadline on the reply only, 134 of these 200 calls were still stuck three
-/// seconds into a 100 ms deadline.
+/// The outbound channel has a limit, and that limit makes backpressure real.
+/// But when a peer stops its reads, the writer stops, the channel becomes
+/// full, and then `send` blocks. Thus a deadline that applies only to the
+/// reply is no deadline in the condition in which a deadline is most
+/// necessary for a caller.
+/// With the deadline on the reply only, 134 of these 200 calls were not
+/// complete three seconds after the start of a 100 ms deadline.
 #[tokio::test]
 async fn a_stalled_peer_does_not_outlast_the_deadline() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -150,7 +154,7 @@ async fn a_stalled_peer_does_not_outlast_the_deadline() {
                 return;
             }
         }
-        // Never read another byte, and never close.
+        // The stub reads no more bytes and does not close the socket.
         tokio::time::sleep(Duration::from_secs(120)).await;
         drop(read_half);
     });
@@ -192,11 +196,12 @@ async fn a_stalled_peer_does_not_outlast_the_deadline() {
     );
 }
 
-/// Dropping a call sends the protocol's cancellation.
+/// A drop of a call sends the cancellation of the protocol.
 ///
-/// Duplicated from the unit tests on purpose: this one goes through a real
-/// socket rather than the in-process stub, so it covers the encoding and
-/// framing of the cancellation message as well as the decision to send it.
+/// This test is a copy of a unit test by design. This test goes through a
+/// real socket and not through the in-process stub. Thus it examines the
+/// encoding and the framing of the cancellation message, and also the
+/// decision to send it.
 #[tokio::test]
 async fn dropping_a_call_cancels_it_through_a_real_socket() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,14 +1,17 @@
 # Changelog
 
-All notable changes to `ytsaurus-skiff` are recorded here.
+This file records each important change to `ytsaurus-skiff`.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
-this crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+From 0.4.0, the subsections of a release section are `### Breaking changes`
+and `### Other changes` ([AGENTS.md](../../AGENTS.md#writing), rule 8). The
+0.3.1 section has the subsection `### Fixed`, which is a name from
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This crate obeys
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-This crate is **pre-release**. It is on crates.io because `ytsaurus-job` and
-`ytsaurus-client` depend on it; the ship gates in
-[docs/skiff-compatibility.md](../../docs/skiff-compatibility.md) are still not
-all green, and the API may change in a patch release.
+This crate is **pre-release**. It is on crates.io because it is a dependency of
+`ytsaurus-job` and `ytsaurus-client`. Not all the ship gates in
+[docs/skiff-compatibility.md](../../docs/skiff-compatibility.md) are green, and
+the API can change in a patch release.
 
 ## 0.4.0 - 2026-12-07
 
@@ -24,32 +27,34 @@ all green, and the API may change in a patch release.
 
 ### Fixed
 
-- `tests/wire.rs` is no longer published. It `include_str!`s vectors from
-  `tests/skiff-go-interop/`, outside this crate, so `cargo test` inside an
-  unpacked 0.3.0 failed; depending on the crate was unaffected.
-  `scripts/check_package_includes.py` now checks this in CI.
+- `tests/wire.rs` is not in the package. It uses `include_str!` for vectors from
+  `tests/skiff-go-interop/`, not in this crate. Thus, `cargo test` in an
+  unpacked 0.3.0 gave an error. As a dependency, the crate was correct.
+  `scripts/check_package_includes.py` does this check in CI.
 
 ## 0.3.0 - 2026-08-16
 
-No change to the bytes this crate encodes or decodes, and no public API change.
+The bytes that this crate encodes and decodes did not change, and the public API
+did not change.
 
-- Added a byte-level comparison against the C++ `library/cpp/skiff`:
-  [`tests/cpp_interop.rs`](tests/cpp_interop.rs) and
-  [`tests/skiff-cpp-interop/`](../../tests/skiff-cpp-interop/). Its coverage and
-  findings: [docs/skiff-full-support-plan.md](../../docs/skiff-full-support-plan.md).
-- Added `benches/codec_throughput.rs`, a Criterion benchmark of encode and
-  decode.
+- The new [`tests/cpp_interop.rs`](tests/cpp_interop.rs) and
+  [`tests/skiff-cpp-interop/`](../../tests/skiff-cpp-interop/) compare this
+  crate with the C++ `library/cpp/skiff` at the byte level. The coverage and the
+  findings are in [docs/skiff-full-support-plan.md](../../docs/skiff-full-support-plan.md).
+- `benches/codec_throughput.rs` is new. It is a Criterion benchmark of encoding
+  and decoding.
 
 ## 0.2.6
 
-Never released: the tag was never cut, and the workspace's 0.2.6 changes reached
-crates.io in 0.3.0. This crate had none of its own.
+There was no release of this version: no one made its tag. The 0.2.6 changes of
+the workspace went to crates.io in 0.3.0. This crate had no changes of its own.
 
 ## 0.2.5 - 2026-08-10
 
-First release, as pre-release, because `ytsaurus-job` and `ytsaurus-client`
-depend on this crate.
+This is the first release, and it is a pre-release. The cause of the release is
+that this crate is a dependency of `ytsaurus-job` and `ytsaurus-client`.
 
-Skiff schema model, wire format and bounded streaming codec: the dense and
-sparse parts, `$other_columns`, the control columns, `Variant8`/`Variant16`
-table multiplexing and a schema registry with `$name` references.
+The crate has the Skiff schema model, the wire format and a bounded streaming
+codec. These have the dense part and the sparse part, `$other_columns`, and the
+control columns. They also have table multiplexing with `Variant8` and
+`Variant16`, and a schema registry with `$name` references.

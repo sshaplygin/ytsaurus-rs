@@ -1,9 +1,11 @@
 # ytsaurus-yson performance baseline
 
-Captured immediately after vendoring
-[ss123she/yson-rs](https://github.com/ss123she/yson-rs) @ `ba2044c` and applying the
-fork changes listed in [CHANGELOG.md](CHANGELOG.md), to make later regressions
-visible and as input to the [Skiff decision](../../docs/benchmarking.md).
+The measurements of this baseline are from the time immediately after two
+steps. The project vendored
+[ss123she/yson-rs](https://github.com/ss123she/yson-rs) @ `ba2044c` and applied
+the fork changes that [CHANGELOG.md](CHANGELOG.md) lists. The baseline has two
+purposes: to show subsequent regressions, and to be an input to the
+[Skiff decision](../../docs/benchmarking.md).
 
 ## How to reproduce
 
@@ -11,15 +13,17 @@ visible and as input to the [Skiff decision](../../docs/benchmarking.md).
 cargo bench -p ytsaurus-yson
 ```
 
-The harness is [`benches/yson_benchmark.rs`](benches/yson_benchmark.rs) (criterion,
-inherited from upstream). The payload is 10 000 records of a small struct
-(`u64`, `&str`, `Vec<&str>`, `HashMap<&str, f64>`), roughly 1.2 MB binary / 1.5 MB
-text, deserialised into borrowed types.
+The harness is [`benches/yson_benchmark.rs`](benches/yson_benchmark.rs) (it uses
+criterion and comes from upstream). The payload is 10 000 records of a small
+struct (`u64`, `&str`, `Vec<&str>`, `HashMap<&str, f64>`). The payload is
+approximately 1.2 MB as binary YSON / 1.5 MB as text YSON, and the benchmark
+deserializes it into borrowed types.
 
 ## Results
 
-Measured 2026-08-04 on an Apple M1 Max (10 cores, macOS 26.2), rustc 1.94.0,
-`[profile.bench]` = `opt-level 3`, `lto = "fat"`, `codegen-units = 1`.
+The date of the measurement is 2026-08-04. The machine is an Apple M1 Max
+(10 cores, macOS 26.2) with rustc 1.94.0. `[profile.bench]` is `opt-level 3`,
+`lto = "fat"`, `codegen-units = 1`.
 
 | Format | Operation | Throughput (median) | Time (median) |
 | :--- | :--- | ---: | ---: |
@@ -28,14 +32,15 @@ Measured 2026-08-04 on an Apple M1 Max (10 cores, macOS 26.2), rustc 1.94.0,
 | Text | Serialize | 249 MiB/s | 3.44 ms |
 | Text | Deserialize | 146 MiB/s | 5.85 ms |
 
-Criterion's low/high bounds were within ±1 % of the median for every case except
-text serialisation (±3 %).
+The low/high bounds of Criterion were in ±1 % of the median for all cases but
+one. For the case that serializes text, the bounds were in ±3 %.
 
 ### Comparison with the upstream README
 
-Upstream reports numbers from an Intel Core i5-11400. Different machines, so the
-columns are not directly comparable; the shape matches, which suggests vendoring
-did not perturb anything.
+Upstream reports numbers from an Intel Core i5-11400. The machines are
+different, thus it is not correct to compare the columns directly. The shape
+is the same, which is a sign that the copy of the code into this repository
+did not change the results.
 
 | Case | Upstream (i5-11400) | Here (M1 Max) |
 | :--- | ---: | ---: |
@@ -46,17 +51,18 @@ did not perturb anything.
 
 ## What these numbers bound
 
-Binary deserialisation at ~263 MiB/s is the ceiling on how fast a Rust job can
-consume its input before any user logic runs, under two caveats:
+Before user logic runs, a Rust job can read its input at a maximum of
+~263 MiB/s for binary YSON. Two conditions apply:
 
-1. The benchmark deserialises into borrowed types (`&str`), the best case.
-   Owned `String`s will be slower.
-2. It measures a whole slice at once. The streaming reader in `ytsaurus-job`
-   re-parses at record boundaries and copies across chunk edges, so end-to-end
-   job throughput will be lower. [docs/benchmarking.md](../../docs/benchmarking.md)
-   measures the job path.
+1. The benchmark deserializes into borrowed types (`&str`), which is the best
+   case. Owned `String`s will be slower.
+2. The benchmark measures a full slice at one time. The streaming reader in
+   `ytsaurus-job` parses again at record boundaries and copies across chunk
+   edges. Thus the end-to-end throughput of a job will be lower.
+   [docs/benchmarking.md](../../docs/benchmarking.md) measures the job path.
 
-A YTsaurus job typically gets a fraction of a core, so ~263 MiB/s of parsing is
-unlikely to bottleneck I/O-bound work, but it is well short of what Skiff, a
-fixed-layout format with no per-field tags, can do. This table does not decide
-the format; real measurements on a real workload do.
+A YTsaurus job usually gets a fraction of a core. Thus ~263 MiB/s of parsing
+is probably not the bottleneck of I/O-bound work. But it is much less than the
+speed that Skiff can have. Skiff is a fixed-layout format with no tag for each
+field. This table does not decide the format. Measurements on an actual
+workload decide the format.

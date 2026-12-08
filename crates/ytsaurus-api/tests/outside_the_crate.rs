@@ -1,10 +1,11 @@
-//! The interface as another crate sees it.
+//! The interface as a different crate sees it.
 //!
-//! `#[non_exhaustive]` and the thread bounds only bite outside the defining
-//! crate, so these are an integration test: inside the crate a struct literal
-//! compiles whatever the attribute says. A `match` that names every variant of
-//! an enum has an unreachable `_` arm without the attribute, which
-//! `deny(unreachable_patterns)` makes a compile error.
+//! `#[non_exhaustive]` and the thread bounds have an effect only in a crate
+//! that uses this crate. Thus these tests are an integration test. In this
+//! crate, a struct literal compiles with or without the attribute. Without
+//! the attribute, a `match` that names each variant of an enum has a `_` arm
+//! that is unreachable. `deny(unreachable_patterns)` makes that arm a compile
+//! error.
 
 #![deny(unreachable_patterns)]
 
@@ -27,7 +28,7 @@ fn the_traits_cross_threads() {
     send_sync::<Error>();
 }
 
-/// What the mock was asked to do, in order.
+/// The calls that the mock got, in sequence.
 #[derive(Default)]
 struct Log(Mutex<Vec<String>>);
 
@@ -224,7 +225,7 @@ fn every_option_is_built_from_default_and_its_setters() {
         (Atomicity::None, Some(Duration::from_secs(30)))
     );
 
-    // The defaults send nothing the caller did not ask for.
+    // The defaults send only what the caller set.
     assert_eq!(SelectOptions::default().fail_on_incomplete_result, None);
     assert_eq!(InsertOptions::default().update, None);
     assert_eq!(InsertOptions::default().atomicity, None);
@@ -301,8 +302,8 @@ fn every_error_is_built_through_its_constructor() {
     }
 }
 
-/// A `match` on `Value` here needs the `_` arm: without it this file does not
-/// compile, which is what `#[non_exhaustive]` on the enum promises.
+/// A `match` on `Value` here must have the `_` arm. Without the arm this file
+/// does not compile, which is the contract of `#[non_exhaustive]` on the enum.
 #[test]
 fn a_match_on_a_value_needs_a_wildcard_arm() {
     fn kind(value: &Value) -> &'static str {
@@ -321,8 +322,8 @@ fn a_match_on_a_value_needs_a_wildcard_arm() {
     );
 }
 
-/// A `match` on `Transport` here needs the `_` arm: a later version may speak
-/// another wire.
+/// A `match` on `Transport` here must have the `_` arm, because a subsequent
+/// version can use a different transport.
 #[test]
 fn a_match_on_a_transport_needs_a_wildcard_arm() {
     fn name(transport: Transport) -> &'static str {
@@ -335,8 +336,8 @@ fn a_match_on_a_transport_needs_a_wildcard_arm() {
     assert_eq!([Transport::Http, Transport::Rpc].map(name), ["http", "rpc"]);
 }
 
-/// The values are upstream's, `yt/yt/client/tablet_client/public.h:64-65` at
-/// ytsaurus/ytsaurus@b335ac7.
+/// The values are those of upstream,
+/// `yt/yt/client/tablet_client/public.h:64-65` at ytsaurus/ytsaurus@b335ac7.
 #[test]
 fn the_query_limit_codes_are_upstreams() {
     assert_eq!(codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED, 1709);

@@ -1,13 +1,18 @@
-//! What `execute_batch` puts on the wire, and what it makes of the answer.
+//! The request that `execute_batch` puts on the wire, and the result that it
+//! makes from the answer.
 //!
-//! A cluster merges header and body parameters, generates a missing mutation
-//! id, and answers a well-formed batch however it was sent, so these tests
-//! read the bytes the client sent (the verb, where the parts travelled, which
-//! mutation id is sent and repeated) and script answers a live cluster gave,
-//! including one where a part fails and the rest do not.
+//! A cluster merges the parameters of the header and of the body. It makes a
+//! mutation ID when there is none. The form in which the client sent a
+//! correctly formed batch does not change the answer.
 //!
-//! A mutation id goes on the wire bare or quoted depending on its first hex
-//! digit, so every assertion decodes the YSON and compares values.
+//! Thus these tests read the bytes that the client sent. The bytes show the
+//! verb, where the parts went, and which mutation ID the client sends and sends
+//! again. The scripts of the stub hold answers that an actual cluster gave. In
+//! one answer, a part gives an error and the other parts do not.
+//!
+//! A mutation ID goes on the wire with or without quotation marks, which
+//! changes with its first hex digit. Thus each assertion decodes the YSON and
+//! compares values.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -20,14 +25,14 @@ use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue, from_slice};
 /// One captured request: the head as text, the body as bytes.
 type Seen = (String, Vec<u8>);
 
-/// A stand-in proxy that answers from a script and remembers what it was
-/// asked.
+/// A substitute proxy that answers from a script and keeps a record of the
+/// requests.
 ///
-/// Every response is sent only after the **whole** request has been read,
-/// head and body: replying to a body still being written closes the
-/// connection under `ureq`, which then reports a broken pipe. When the script
-/// runs out, the last entry keeps answering, so an extra request is caught by
-/// counting rather than by a hang.
+/// The stub sends each response only after it read the full request, head and
+/// body. A reply to a body that the client continues to write closes the
+/// connection of `ureq`, and `ureq` then reports a broken pipe. After the last
+/// entry of the script, the stub continues to answer with that entry. Thus the
+/// count of requests shows an extra request, and the test does not hang.
 struct Stub {
     address: std::net::SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -59,7 +64,7 @@ impl Stub {
         format!("http://{}", self.address)
     }
 
-    /// Everything served so far, in arrival order.
+    /// Each request that the stub served, in the sequence of arrival.
     fn seen(&self) -> Vec<Seen> {
         self.seen
             .lock()
@@ -68,7 +73,7 @@ impl Stub {
     }
 }
 
-/// Answers requests on one connection until the client hangs up.
+/// Answers requests on one connection until the client closes it.
 fn serve(
     mut stream: TcpStream,
     script: &[(u16, Vec<u8>)],
@@ -92,7 +97,7 @@ fn serve(
             return;
         }
 
-        // The whole body first — see the type-level comment.
+        // The full body first (refer to the comment of the type).
         let Some(body) = read_body(&head, &mut reader) else {
             return;
         };
@@ -119,14 +124,15 @@ fn serve(
     }
 }
 
-/// Reads a request body to its end, however the head said it was framed.
+/// Reads a request body to its end, for each framing that the head gives.
 ///
-/// `None` means the connection died mid-body and there is nothing to answer.
+/// `None` means that the connection closed in the middle of the body and there
+/// is nothing to answer.
 ///
 /// `execute_batch` always sends a `Content-Length` (`Payload::Bytes`), but the
-/// proxy takes a chunked body too (*Streaming table I/O* in
-/// docs/protocol-reference.md); a chunked body read as empty would be answered
-/// early, a broken pipe.
+/// proxy also accepts a chunked body (*Streaming table I/O* in
+/// docs/protocol-reference.md). A stub that reads a chunked body as empty
+/// answers early, and the result is a broken pipe.
 fn read_body(head: &str, reader: &mut impl BufRead) -> Option<Vec<u8>> {
     if header(head, "transfer-encoding")
         .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"))
@@ -150,7 +156,8 @@ fn read_body(head: &str, reader: &mut impl BufRead) -> Option<Vec<u8>> {
     Some(body)
 }
 
-/// One header of a captured request head, lowercased for matching.
+/// The value of one header of a captured request head, as the client sent it.
+/// The comparison of the name ignores ASCII case.
 fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
     head.lines()
         .filter_map(|line| line.split_once(':'))
@@ -158,7 +165,7 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
-/// The declared body length of a request, if it declared one.
+/// The body length that a request gives, if it gives one.
 fn content_length(head: &str) -> Option<usize> {
     header(head, "content-length").and_then(|value| value.parse().ok())
 }
@@ -181,7 +188,7 @@ fn body_document(body: &[u8]) -> YsonValue {
     })
 }
 
-/// One entry of a decoded YSON dict, without the panicking `Index`.
+/// One entry of a decoded YSON map, without the `Index` that panics.
 fn field<'a>(value: &'a YsonValue, key: &str) -> Option<&'a YsonValue> {
     match &value.node {
         YsonNode::Map(m) => m.get(key.as_bytes()),
@@ -205,16 +212,16 @@ fn results(items: &[&str]) -> (u16, Vec<u8>) {
     )
 }
 
-/// A once-only client: no retries, so a request seen twice is the client's
-/// doing and not the policy's.
+/// A client that sends one time. It has no retries, so the client itself, not
+/// the policy, causes a request that the stub gets two times.
 fn once(stub: &Stub) -> Client {
     Client::new(&stub.url()).with_retries(RetryPolicy::none())
 }
 
 #[test]
 fn the_stub_reads_a_body_however_it_is_framed() {
-    // The stub must read a whole body, declared by `Content-Length` or
-    // chunked, before it answers.
+    // The stub must read a full body before it answers, when `Content-Length`
+    // gives the length and when the body is chunked.
     let head = "POST /api/v4/execute_batch HTTP/1.1\r\nContent-Length: 5\r\n";
     assert_eq!(
         read_body(head, &mut &b"hello and then some"[..]),
@@ -228,7 +235,7 @@ fn the_stub_reads_a_body_however_it_is_framed() {
         "the terminating zero chunk ends the body, and no more is read"
     );
 
-    // No framing at all is a bodiless request, not a read that blocks.
+    // A request with no framing has no body. It is not a read that blocks.
     let head = "GET /api/v4/get HTTP/1.1\r\n";
     assert_eq!(read_body(head, &mut &b""[..]), Some(Vec::new()));
 }
@@ -248,8 +255,9 @@ fn a_batch_is_one_post_with_its_parts_in_the_body() {
     assert_eq!(seen.len(), 1, "a batch is the round trip it saves");
     let (head, body) = &seen[0];
 
-    // Volatile in the registry, so a POST, with the parts in the body as the
-    // C++ client sends them, where a batch cannot outgrow a header.
+    // The command is volatile in the registry, so the verb is POST. The parts
+    // are in the body, as the C++ client sends them. In the body, a batch
+    // cannot become larger than the limit of a header.
     assert!(
         head.starts_with("POST /api/v4/execute_batch HTTP/1.1"),
         "{head}"
@@ -259,7 +267,8 @@ fn a_batch_is_one_post_with_its_parts_in_the_body() {
     let requests = requests_of(&sent);
     assert_eq!(requests.len(), 2);
 
-    // Each typed part sends exactly what its `Client` namesake sends.
+    // Each typed part sends the same data as the `Client` method of the same
+    // name.
     assert_eq!(
         field(&requests[0], "command").and_then(YsonValue::as_str),
         Some("create")
@@ -287,7 +296,7 @@ fn a_batch_is_one_post_with_its_parts_in_the_body() {
         Some("exists")
     );
 
-    // No concurrency was set, so none is sent.
+    // The caller set no concurrency, so the client sends none.
     assert!(
         field(&sent, "concurrency").is_none(),
         "concurrency appeared from nowhere"
@@ -296,8 +305,8 @@ fn a_batch_is_one_post_with_its_parts_in_the_body() {
 
 #[test]
 fn a_mutating_batch_carries_a_mutation_id_and_a_read_only_one_does_not() {
-    // A mutating batch: the id in the header, the parts in the body, and
-    // `retry=%false` on a first attempt.
+    // A mutating batch: the ID is in the header, the parts are in the body, and
+    // a first attempt has `retry=%false`.
     let stub = Stub::serving(vec![results(&[r#"{"output"={"node_id"="1-2-3-4"}}"#])]);
     let mut mutating = BatchRequest::new();
     mutating.create("table", "//tmp/t");
@@ -317,7 +326,8 @@ fn a_mutating_batch_carries_a_mutation_id_and_a_read_only_one_does_not() {
         "{head}"
     );
 
-    // A batch is mutating only if a part is, so a read-only one sends no id.
+    // A batch is a mutating batch only if a part mutates, so a read-only batch
+    // sends no ID.
     let stub = Stub::serving(vec![results(&[
         r#"{"output"={"value"=%true}}"#,
         r#"{"output"={"value"={}}}"#,
@@ -334,9 +344,10 @@ fn a_mutating_batch_carries_a_mutation_id_and_a_read_only_one_does_not() {
 
 #[test]
 fn one_part_fails_and_the_rest_succeed_in_order() {
-    // A local cluster's answer to a four-part batch (create over an existing
-    // node, set with input, get, remove of nothing), timestamps trimmed. Parts
-    // fail individually; the vector keeps each outcome in order.
+    // The answer of a local cluster to a batch of four parts (`create` on a
+    // node that the cluster has, `set` with input, `get`, `remove` of nothing),
+    // with the timestamps removed. Each part gives its error independently. The
+    // vector keeps each result in sequence.
     let stub = Stub::serving(vec![results(&[
         r#"{"error"={"code"=501;"message"="Node //tmp/impl-batch-a already exists";"attributes"={"host"="localhost"}}}"#,
         r#"{"output"={}}"#,
@@ -381,7 +392,8 @@ fn one_part_fails_and_the_rest_succeed_in_order() {
         "{last:?}"
     );
 
-    // `set` takes structured input, so its value is the part's `input` field.
+    // `set` uses structured input, so its value is the `input` field of the
+    // part.
     let (_, body) = &stub.seen()[0];
     let requests = requests_of(&body_document(body));
     assert_eq!(
@@ -396,8 +408,8 @@ fn one_part_fails_and_the_rest_succeed_in_order() {
 
 #[test]
 fn a_retried_batch_keeps_its_mutation_id_and_admits_to_the_replay() {
-    // The cluster spreads the batch's id over the volatile parts, so a retry
-    // is safe only with the same id, and the second attempt says
+    // The cluster uses the ID of the batch for all the volatile parts. Thus a
+    // retry is safe only with the same ID, and the second attempt has
     // `retry=%true`.
     let stub = Stub::serving(vec![
         (503, Vec::new()),
@@ -438,15 +450,15 @@ fn a_retried_batch_keeps_its_mutation_id_and_admits_to_the_replay() {
         "an unmarked duplicate is refused, not deduplicated"
     );
 
-    // The parts travelled identically both times.
+    // The parts were the same in the two requests.
     assert_eq!(seen[0].1, seen[1].1, "a replay is the same request");
 }
 
 #[test]
 fn a_batch_with_a_raw_part_is_sent_once_whatever_the_policy_says() {
-    // A raw part may name a command no mutation cache covers, so the batch is
-    // sent once. The script repeats its last entry, so a retry would show as
-    // a second record.
+    // A raw part can name a command that no mutation cache covers, so the
+    // client sends the batch one time. The script uses its last entry again, so
+    // a retry shows as a second record.
     let stub = Stub::serving(vec![(503, Vec::new())]);
 
     let mut batch = BatchRequest::new();
@@ -474,16 +486,17 @@ fn a_batch_with_a_raw_part_is_sent_once_whatever_the_policy_says() {
         "a batch this client cannot classify must not be replayed"
     );
 
-    // No mutation id: nothing checked that the command deduplicates.
+    // No mutation ID: nothing made sure that the cluster deduplicates the
+    // command.
     let sent = header_parameters(&stub.seen()[0].0);
     assert!(field(&sent, "mutation_id").is_none());
 }
 
 #[test]
 fn a_bound_transaction_reaches_the_parts_and_not_the_envelope() {
-    // A local cluster silently drops an envelope `transaction_id`, and the
-    // part lands outside the transaction, so the id goes on every part that
-    // takes one and not on the envelope.
+    // A local cluster drops a `transaction_id` of the envelope without an
+    // error, and the part operates out of the transaction. Thus the ID goes on
+    // each part that accepts one and not on the envelope.
     let stub = Stub::serving(vec![results(&[
         r#"{"output"={"node_id"="1-2-3-4"}}"#,
         r#"{"output"={"value"=%true}}"#,
@@ -500,7 +513,7 @@ fn a_bound_transaction_reaches_the_parts_and_not_the_envelope() {
     let (head, body) = &stub.seen()[0];
     for request in requests_of(&body_document(body)) {
         let parameters = field(&request, "parameters").expect("every part has parameters");
-        // A fixed literal, so its spelling may be compared.
+        // A fixed literal, so the test can compare its text.
         assert_eq!(
             field(parameters, "transaction_id").and_then(YsonValue::as_str),
             Some("3-5d231-10001-db88"),
@@ -517,9 +530,10 @@ fn a_bound_transaction_reaches_the_parts_and_not_the_envelope() {
 
 #[test]
 fn a_big_batch_is_split_and_the_results_stitched_back_in_order() {
-    // Five parts, at most two per request, as the C++ client's
-    // BatchPartMaxSize splits: three requests, each with the caller's
-    // concurrency and its own mutation id, and one vector back in part order.
+    // Five parts, a maximum of two for each request, as `BatchPartMaxSize` of
+    // the C++ client divides them. The result is three requests, each with the
+    // concurrency of the caller and its own mutation ID. The client returns one
+    // vector in the sequence of the parts.
     let stub = Stub::serving(vec![
         results(&[
             r#"{"output"={"node_id"="0-0-0-0"}}"#,
@@ -549,7 +563,7 @@ fn a_big_batch_is_split_and_the_results_stitched_back_in_order() {
         .collect();
     assert_eq!(sizes, [2, 2, 1]);
 
-    // Each request says the concurrency the caller set.
+    // Each request gives the concurrency that the caller set.
     for (_, body) in &seen {
         assert_eq!(
             field(&body_document(body), "concurrency").and_then(YsonValue::as_i64),
@@ -557,8 +571,8 @@ fn a_big_batch_is_split_and_the_results_stitched_back_in_order() {
         );
     }
 
-    // A shared id would deduplicate a later request into an earlier one's
-    // answer, so every id differs.
+    // With a shared ID, the cluster answers a subsequent request with the
+    // answer of a request before it, so each ID is different.
     let ids: Vec<String> = seen
         .iter()
         .map(|(head, _)| {
@@ -570,9 +584,9 @@ fn a_big_batch_is_split_and_the_results_stitched_back_in_order() {
         .collect();
     assert_ne!(ids[0], ids[1]);
     assert_ne!(ids[1], ids[2]);
-    // A, B, A passes the two above.
+    // A, B, A passes the two assertions above.
     assert_ne!(ids[0], ids[2]);
-    // And over all of them at once.
+    // And for all of the IDs at one time.
     let distinct: std::collections::HashSet<&String> = ids.iter().collect();
     assert_eq!(
         distinct.len(),
@@ -580,7 +594,7 @@ fn a_big_batch_is_split_and_the_results_stitched_back_in_order() {
         "every request needs its own mutation id, got {ids:?}"
     );
 
-    // Stitched back in part order, failure and all.
+    // The results are in the sequence of the parts, with the failed part.
     assert_eq!(parts.len(), 5);
     for (index, part) in parts.iter().enumerate() {
         if index == 3 {
@@ -596,9 +610,9 @@ fn a_big_batch_is_split_and_the_results_stitched_back_in_order() {
 
 #[test]
 fn a_split_batch_that_stops_hands_back_the_parts_that_already_applied() {
-    // Chunk one commits, chunk two fails on a 503, and nothing rolls back.
-    // The error carries the answered prefix: re-running the batch mints fresh
-    // mutation ids, so its parts would land a second time.
+    // Chunk one commits, chunk two gets a 503, and nothing rolls back. The
+    // error contains the answered prefix: a second run of the batch makes new
+    // mutation IDs, so its parts apply a second time.
     let stub = Stub::serving(vec![
         results(&[
             r#"{"output"={"node_id"="0-0-0-0"}}"#,
@@ -639,13 +653,13 @@ fn a_split_batch_that_stops_hands_back_the_parts_that_already_applied() {
         matches!(**cause, ClientError::Http { status: 503, .. }),
         "{cause:?}"
     );
-    // The message says where it stopped, and why.
+    // The message gives the point where the batch stopped, and the cause.
     let said = error.to_string();
     assert!(said.contains("2 of 5"), "{said}");
     assert!(said.contains("503"), "{said}");
-    // It must not call the prefix "already applied": `answered` holds Err
-    // entries that applied nothing, and the failed request may have run
-    // parts it never answered for.
+    // The message must not call the prefix "already applied": `answered` holds
+    // Err entries that applied nothing. Also, the failed request possibly ran
+    // parts for which it gave no answer.
     assert!(
         !said.contains("already applied"),
         "the one-liner must not claim the answered prefix is what applied: {said}"
@@ -655,10 +669,11 @@ fn a_split_batch_that_stops_hands_back_the_parts_that_already_applied() {
         "the one-liner must say what the count is and is not: {said}"
     );
 
-    // The third request was never sent: a stop, not a skip.
+    // The client did not send the third request: after the error, the batch
+    // stops and does not continue.
     assert_eq!(stub.seen().len(), 2);
 
-    // A batch that fits one request keeps the plain error.
+    // A batch that goes in one request keeps the plain error.
     let stub = Stub::serving(vec![(503, Vec::new())]);
     let mut single = BatchRequest::new();
     single.create("table", "//tmp/t");
@@ -673,9 +688,10 @@ fn a_split_batch_that_stops_hands_back_the_parts_that_already_applied() {
 
 #[test]
 fn every_request_of_a_split_batch_gets_its_own_mutation_id() {
-    // Over five chunks. Per-part ids are derived by incrementing the batch's,
-    // so a repeated id across requests collides on every part, and the
-    // cluster answers the later request with the earlier one's results.
+    // With five chunks. The cluster makes the ID of each part by an increment
+    // of the ID of the batch. Thus an ID that two requests share collides on
+    // each part, and the cluster answers the second request with the results of
+    // the first request.
     let answers = vec![r#"{"output"={"node_id"="0-0-0-0"}}"#; 2];
     let stub = Stub::serving(vec![results(&answers); 5]);
 
@@ -708,8 +724,8 @@ fn every_request_of_a_split_batch_gets_its_own_mutation_id() {
 
 #[test]
 fn a_dozen_creates_are_one_request() {
-    // The example's "a dozen tables in one round trip", counted on the wire:
-    // the default part size is the C++ client's concurrency × 5.
+    // The "a dozen tables in one round trip" of the example, counted on the
+    // wire: the default part size is the concurrency of the C++ client × 5.
     let answers = vec![r#"{"output"={"node_id"="0-0-0-0"}}"#; 12];
     let stub = Stub::serving(vec![results(&answers)]);
 
@@ -728,8 +744,8 @@ fn a_dozen_creates_are_one_request() {
 
 #[test]
 fn a_caller_supplied_mutation_id_is_the_one_that_goes_out() {
-    // A persisted id makes a replay after a crash deduplicate against the
-    // send that may already have landed.
+    // With a stored ID, the cluster deduplicates a replay after a crash against
+    // the first send, which possibly applied.
     let stub = Stub::serving(vec![results(&[r#"{"output"={"node_id"="1-2-3-4"}}"#])]);
 
     let mut batch = BatchRequest::new();
@@ -753,8 +769,8 @@ fn a_caller_supplied_mutation_id_is_the_one_that_goes_out() {
             "the caller's id is what went on the wire:\n{head}"
         );
     }
-    // The second send says it is a replay; an unmarked duplicate is refused
-    // rather than deduplicated.
+    // The second send tells the cluster that it is a replay. The cluster
+    // refuses a duplicate without the mark and does not deduplicate it.
     assert_eq!(
         field(&header_parameters(&seen[0].0), "retry").map(|v| &v.node),
         Some(&YsonNode::Boolean(false))
@@ -764,8 +780,9 @@ fn a_caller_supplied_mutation_id_is_the_one_that_goes_out() {
         Some(&YsonNode::Boolean(true))
     );
 
-    // Each part's id increments the batch's, so one id over two requests
-    // collides. Refused before sending: nothing listens on this address.
+    // The ID of each part is an increment of the ID of the batch, so one ID for
+    // two requests collides. The client refuses before it sends: nothing
+    // listens on this address.
     let mut split = BatchRequest::new().with_max_part_size(1);
     split.create("table", "//tmp/a").create("table", "//tmp/b");
     let error = Client::new("http://127.0.0.1:1")
@@ -778,9 +795,9 @@ fn a_caller_supplied_mutation_id_is_the_one_that_goes_out() {
 
 #[test]
 fn a_raw_read_a_caller_vouches_for_leaves_the_batch_retriable() {
-    // A `raw` part makes the whole batch send-once; `raw_with` and
+    // A `raw` part makes the full batch send-once. `raw_with` and
     // `Repeatable::Freely` keep a read batch retriable. The 503 is retriable,
-    // so a send-once batch shows one request and this one two.
+    // so a send-once batch shows one request and this batch shows two.
     let stub = Stub::serving(vec![
         (503, Vec::new()),
         results(&[
@@ -813,15 +830,16 @@ fn a_raw_read_a_caller_vouches_for_leaves_the_batch_retriable() {
 
     assert_eq!(stub.seen().len(), 2, "the batch is a read and was retried");
 
-    // Nothing here mutates, so no mutation id.
+    // Nothing in this batch mutates, so there is no mutation ID.
     let sent = header_parameters(&stub.seen()[0].0);
     assert!(field(&sent, "mutation_id").is_none());
 }
 
 #[test]
 fn an_empty_batch_is_refused_before_anything_is_sent() {
-    // A cluster answers an empty batch 200 with no results. Nothing listens on
-    // this address, so a Config error shows the check ran first.
+    // A cluster answers an empty batch with 200 and no results. Nothing listens
+    // on this address, so a Config error shows that the client did the check
+    // first.
     let client = Client::new("http://127.0.0.1:1").with_retries(RetryPolicy::none());
     let error = client
         .execute_batch(&BatchRequest::new())
@@ -831,9 +849,9 @@ fn an_empty_batch_is_refused_before_anything_is_sent() {
 
 #[test]
 fn an_answer_shaped_like_nothing_known_fails_the_call_loudly() {
-    // Answer envelopes vary (`exists` answers under `value`, the file cache a
-    // bare string), so a shape the parser does not recognise is refused, not
-    // read as an empty success.
+    // Answer envelopes are different (`exists` answers in `value`, the file
+    // cache with a string only). Thus the parser refuses a shape that it does
+    // not know, and does not read it as an empty success.
     let stub = Stub::serving(vec![(200, br#"{"results"=[{"outcome"={}}]}"#.to_vec())]);
 
     let mut batch = BatchRequest::new();

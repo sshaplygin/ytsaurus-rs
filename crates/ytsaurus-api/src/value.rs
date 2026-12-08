@@ -1,14 +1,14 @@
-//! The row model both transports speak.
+//! The row model that the two transports use.
 //!
-//! HTTP carries rows as YSON and RPC carries them in the wire protocol, and
-//! neither type belongs in an interface the other has to implement. This is the
-//! meeting point: a column name, and a value from the set both formats can
-//! represent.
+//! HTTP sends rows as YSON, and RPC sends rows in the wire protocol. An
+//! interface that the two transports implement cannot contain one of these
+//! types. This model is the common part: a column name, and a value from the
+//! set that the two formats can contain.
 //!
-//! Column **names**, not ids. The RPC wire format numbers its values and
-//! resolves them through a name table; HTTP names them directly. A caller
-//! should not have to know which, so the id is an implementation detail of the
-//! RPC side.
+//! The model has column **names**, not IDs. The RPC wire format gives a
+//! number to each value and resolves the number through a name table. HTTP
+//! names each value directly. It is not necessary for a caller to know which
+//! transport it uses. Thus the ID is internal data of the RPC transport.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,13 +19,14 @@ use crate::{Error, Result};
 
 /// One column value.
 ///
-/// The variants are the YTsaurus value types that survive both transports
-/// unchanged. `Composite` is deliberately absent: HTTP renders it as YSON and
-/// RPC as a distinct wire type, and unifying them would mean claiming a
-/// round-trip this crate cannot guarantee. Use [`Value::Any`] and read the YSON.
+/// The variants are the YTsaurus value types that the two transports send
+/// without a change. `Composite` is not a variant by design. HTTP renders it
+/// as YSON, and RPC uses a different wire type. A common variant tells the
+/// caller that a round trip is safe, and this crate cannot make sure that it
+/// is. [`Value::Any`] with a read of the YSON is the alternative.
 ///
-/// `#[non_exhaustive]`, so a later variant is not a breaking change: a `match`
-/// outside this crate needs a `_` arm.
+/// The enum is `#[non_exhaustive]`, thus a subsequent variant is not a
+/// breaking change. A `match` that is not in this crate must have a `_` arm.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
@@ -34,23 +35,26 @@ pub enum Value {
     Uint64(u64),
     Double(f64),
     Boolean(bool),
-    /// A byte string. YTsaurus strings are bytes, not text, so this is not
-    /// `String`: a column may legitimately hold something that is not UTF-8.
+    /// A byte string. YTsaurus strings are bytes, not text, thus the type is
+    /// not `String`. A column can correctly contain bytes that are not UTF-8.
     String(Vec<u8>),
-    /// A YSON-encoded value of any shape: exactly one value, in binary or text
-    /// YSON, without top-level attributes, with no map that repeats a key, and
-    /// nested at most 256 levels deep, as upstream allows. Only `<...>` holds
-    /// attributes: a map key `@x` or `$value` is a key like any other.
-    /// [`Value::to_yson_value`] refuses anything else with [`Error::Conversion`].
+    /// A YSON-encoded value of each possible shape. It is one value and no
+    /// more, in binary or text YSON, without top-level attributes. No map
+    /// has the same key more than one time. The nesting has a maximum of 256
+    /// levels, as upstream permits. Only `<...>` contains attributes: a map
+    /// key `@x` or `$value` is a key as all other keys.
+    /// [`Value::to_yson_value`] gives [`Error::Conversion`] for other input.
     ///
-    /// A read gives `Any` only for a list or a map, as binary YSON; a stored
-    /// scalar reads back as the scalar ([`Value::from_yson_value`]), and a map
-    /// stored with a repeated key keeps the last value.
+    /// A read gives `Any` only for a list or a map, as binary YSON. A stored
+    /// scalar comes back as the scalar ([`Value::from_yson_value`]). A map
+    /// with the same key more than one time keeps the last value when the
+    /// cluster stores it.
     ///
-    /// **Over RPC, send a scalar bound for an `any` column as
-    /// `Value::Any(value.to_yson()?)`.** The RPC proxy refuses a typed scalar
-    /// there with code 307, so a row read over RPC from such a column does not
-    /// write back unchanged. HTTP accepts both
+    /// **Through RPC, send a scalar for an `any` column as
+    /// `Value::Any(value.to_yson()?)`.** The RPC proxy does not accept a typed
+    /// scalar there (code 307). Thus a row that a caller read through RPC
+    /// from such a column does not write back without a change. HTTP accepts
+    /// the two forms
     /// ([why](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#any-columns)).
     Any(Vec<u8>),
 }
@@ -64,7 +68,7 @@ impl Value {
         }
     }
 
-    /// The value as text, if it is a byte string that happens to be UTF-8.
+    /// The value as text, if it is a byte string that is UTF-8.
     pub fn as_str(&self) -> Option<&str> {
         std::str::from_utf8(self.as_bytes()?).ok()
     }
@@ -101,13 +105,14 @@ impl Value {
         matches!(self, Self::Null)
     }
 
-    /// Maps one decoded YSON value onto a column value: the mapping both
-    /// transports read with.
+    /// Converts one decoded YSON value to a column value. The two transports
+    /// read with this mapping.
     ///
-    /// `#` is [`Value::Null`]; an integer, a double, a boolean or a string is
-    /// the matching scalar; a list or a map is [`Value::Any`] holding its
-    /// binary YSON, map keys sorted. Top-level attributes are dropped, as a
-    /// table value cannot have them; nested ones stay in the encoding.
+    /// `#` is [`Value::Null`]. An integer, a double, a boolean or a string is
+    /// the scalar of the same type. A list or a map is [`Value::Any`] with its
+    /// binary YSON and sorted map keys. The function drops top-level
+    /// attributes, because a table value cannot have them. Nested attributes
+    /// stay in the encoding.
     ///
     /// ```
     /// use ytsaurus_api::Value;
@@ -126,21 +131,22 @@ impl Value {
             YsonNode::String(bytes) => Self::String(bytes.clone()),
             YsonNode::List(_) | YsonNode::Map(_) => match encode_binary(&value.node) {
                 Ok(bytes) => Self::Any(bytes),
-                // `YsonNode`'s `Serialize` has no failing path.
+                // The `Serialize` of `YsonNode` has no path that returns an
+                // error.
                 Err(_) => Self::Null,
             },
         }
     }
 
-    /// Parses exactly one YSON value, binary or text, and maps it with
-    /// [`Value::from_yson_value`]. The result is always accepted by
-    /// [`Value::to_yson`].
+    /// Parses one YSON value and no more, binary or text, and converts it
+    /// with [`Value::from_yson_value`]. [`Value::to_yson`] always accepts the
+    /// result.
     ///
     /// # Errors
     ///
-    /// [`Error::Conversion`] if `bytes` is not exactly one YSON value in
-    /// either encoding, or nests deeper than 256 levels; the message names
-    /// both parse errors.
+    /// [`Error::Conversion`] if `bytes` is not one YSON value and no more in
+    /// one of the two encodings, or has more than 256 levels of nesting. The
+    /// message names the two parse errors.
     ///
     /// ```
     /// use ytsaurus_api::Value;
@@ -159,20 +165,24 @@ impl Value {
         ))
     }
 
-    /// The value as a YSON node: the mapping both transports write with. A
-    /// scalar becomes its node, [`Value::Null`] becomes `#`, and
-    /// [`Value::Any`] is parsed, binary first and then text. For every value
-    /// [`Value::from_yson_value`] returns, this gives back the node it read,
-    /// top-level attributes aside.
+    /// The value as a YSON node. The two transports write with this mapping.
+    /// A scalar becomes its node, [`Value::Null`] becomes `#`, and the method
+    /// parses [`Value::Any`], binary first and then text. For each value that
+    /// [`Value::from_yson_value`] returns, this method gives the node that
+    /// the function read, without the top-level attributes.
     ///
     /// # Errors
     ///
-    /// [`Error::Conversion`] if a [`Value::Any`] is not exactly one YSON value
-    /// in either encoding, nesting at most 256 levels; has top-level attributes, empty ones included
-    /// (`<a=1>{}`, `<>{}`), which the cluster refuses on both transports with
-    /// "Table values cannot have top-level attributes" (observed on a local
-    /// cluster); or repeats a key in a map or an attribute map at any depth
-    /// (`{a=1;a=2}`), which a decoded node cannot hold.
+    /// [`Error::Conversion`] if a [`Value::Any`] is one of these:
+    /// - Not one YSON value and no more in one of the two encodings, with a
+    ///   maximum of 256 levels of nesting.
+    /// - A value with top-level attributes, empty attributes included
+    ///   (`<a=1>{}`, `<>{}`). The cluster does not accept them on the two
+    ///   transports and gives "Table values cannot have top-level attributes"
+    ///   (observed on a local cluster).
+    /// - A value with the same key more than one time in a map or an
+    ///   attribute map, at each depth (`{a=1;a=2}`). A decoded node cannot
+    ///   contain such a map.
     pub fn to_yson_value(&self) -> Result<YsonValue> {
         let node = match self {
             Self::Null => YsonNode::Entity,
@@ -189,9 +199,10 @@ impl Value {
                         "Value::Any has top-level attributes, which a table value cannot have",
                     ));
                 }
-                // A decoded map keeps one value per key, so a repeated key
-                // would be sent as different data than the caller wrote. An
-                // attribute name is shown with an `@` in front.
+                // A decoded map keeps one value for each key. For a key that
+                // occurs more than one time, the data that goes out is thus
+                // different from the data that the caller wrote. The message
+                // shows an attribute name with an `@` before it.
                 if let Some(repeated) = parsed.repeated_key {
                     let prefix = if repeated.in_attributes { "@" } else { "" };
                     let key = format!("{prefix}{}", String::from_utf8_lossy(&repeated.key));
@@ -212,12 +223,12 @@ impl Value {
         })
     }
 
-    /// The value as binary YSON, from [`Value::to_yson_value`]. Canonical: map
-    /// keys come out sorted.
+    /// The value as binary YSON, from [`Value::to_yson_value`]. The bytes are
+    /// canonical: the map keys are sorted.
     ///
     /// # Errors
     ///
-    /// As [`Value::to_yson_value`].
+    /// The errors of [`Value::to_yson_value`].
     ///
     /// ```
     /// use ytsaurus_api::Value;
@@ -237,8 +248,8 @@ impl Value {
     }
 }
 
-/// Parses exactly one YSON value, binary first and then text, with
-/// attributes apart from map keys. `operation` names the caller in a refusal.
+/// Parses one YSON value and no more, binary first and then text, and keeps
+/// attributes apart from map keys. `operation` names the caller in an error.
 fn parse_one(operation: &str, bytes: &[u8], subject: &str) -> Result<ParsedValue> {
     ytsaurus_yson::parse_value(bytes, YsonFormat::Binary).or_else(|binary| {
         ytsaurus_yson::parse_value(bytes, YsonFormat::Text).map_err(|text| {
@@ -309,11 +320,12 @@ impl<T: Into<Value>> From<Option<T>> for Value {
     }
 }
 
-/// One row: named columns, in insertion order.
+/// One row: named columns, in the sequence in which the caller added them.
 ///
-/// Ordered rather than a map because a key row's column order is the table's
-/// key order, and a lookup that reordered the key columns would ask for a
-/// different row. `BTreeMap` would silently sort them.
+/// The row is a sequence and not a map. The column sequence of a key row is
+/// the key sequence of the table. A lookup that changes the sequence of the
+/// key columns asks for a different row. `BTreeMap` sorts the columns and
+/// gives no report.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Row {
     columns: Vec<(String, Value)>,
@@ -324,7 +336,7 @@ impl Row {
         Self::default()
     }
 
-    /// Adds a column, keeping the order it was added in.
+    /// Adds a column and keeps the sequence of the additions.
     #[must_use]
     pub fn with(mut self, name: impl Into<String>, value: impl Into<Value>) -> Self {
         self.columns.push((name.into(), value.into()));
@@ -344,12 +356,12 @@ impl Row {
             .map(|(_, value)| value)
     }
 
-    /// The columns, in order.
+    /// The columns, in sequence.
     pub fn columns(&self) -> &[(String, Value)] {
         &self.columns
     }
 
-    /// The column names, in order.
+    /// The column names, in sequence.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.columns.iter().map(|(name, _)| name.as_str())
     }
@@ -362,8 +374,9 @@ impl Row {
         self.columns.is_empty()
     }
 
-    /// The row as a map, for callers that would rather look columns up than
-    /// walk them. Loses the ordering, which is why it is not the representation.
+    /// The row as a map, for callers that find columns by name and do not go
+    /// through them in sequence. The map does not keep the sequence, and thus
+    /// the map is not the representation of the row.
     pub fn to_map(&self) -> BTreeMap<&str, &Value> {
         self.columns
             .iter()
@@ -399,11 +412,11 @@ impl fmt::Display for Row {
     }
 }
 
-/// A row that may be absent.
+/// A row that is possibly absent.
 ///
-/// A lookup returns one of these per key asked for, in order, and `None` means
-/// the key had no row. Shortening the list instead would silently misalign
-/// every answer after the missing one.
+/// A lookup returns one `MaybeRow` for each key, in the sequence of the keys.
+/// `None` means that the key had no row. A shorter list puts each answer
+/// after the missing one at an incorrect position and gives no report.
 pub type MaybeRow = Option<Row>;
 
 #[cfg(test)]
@@ -412,7 +425,8 @@ mod tests {
 
     #[test]
     fn a_row_keeps_the_order_its_columns_were_added_in() {
-        // Key order is table order; sorting would ask for a different row.
+        // The key sequence is the table sequence. A sort asks for a different
+        // row.
         let row = Row::new().with("b", 2i64).with("a", 1i64).with("c", 3i64);
         assert_eq!(row.names().collect::<Vec<_>>(), ["b", "a", "c"]);
     }
@@ -520,7 +534,7 @@ mod tests {
         ] {
             let value = Value::from_yson(read).unwrap();
             assert_eq!(value, Value::from_yson(plain).unwrap(), "{read:?}");
-            // What a read gives, a write takes.
+            // A write accepts what a read gives.
             assert_eq!(Value::from_yson(&value.to_yson().unwrap()).unwrap(), value);
         }
         assert_eq!(
@@ -543,12 +557,12 @@ mod tests {
             );
             assert_refused(Value::Any(input.to_vec()).to_yson(), "repeats the key");
         }
-        // A nested attribute map is a map too.
+        // A nested attribute map is also a map.
         assert_refused(
             Value::Any(b"[<a=1;a=2>3]".to_vec()).to_yson(),
             "repeats the key \"@a\"",
         );
-        // The same key in two different maps is not a repeat.
+        // The same key in two different maps is permitted.
         assert!(
             Value::Any(b"{a=1;b={a=2};c=[{a=3};{a=4}]}".to_vec())
                 .to_yson()
@@ -593,7 +607,7 @@ mod tests {
 
     #[test]
     fn any_with_top_level_attributes_is_refused() {
-        // `\v` is whitespace to the parser, so it must be to the check too.
+        // The parser reads `\v` as whitespace, thus the check must also.
         for input in [&b"<a=1>{}"[..], b"<a=1>2", b"<>[1]", b" <>1", b"\x0b<>[1]"] {
             assert_refused(
                 Value::Any(input.to_vec()).to_yson_value(),
@@ -619,7 +633,7 @@ mod tests {
         ))
     }
 
-    /// Canonical bytes of a value built without parsing anything.
+    /// The canonical bytes of a value that the test makes without a parser.
     fn canonical(value: &YsonValue) -> Vec<u8> {
         match Value::from_yson_value(value) {
             Value::Any(bytes) => bytes,
@@ -636,7 +650,8 @@ mod tests {
 
     #[test]
     fn map_keys_that_look_like_attributes_are_plain_keys() {
-        // Only `<...>` holds attributes; `@x` and `$value` are ordinary keys.
+        // Only `<...>` contains attributes. `@x` and `$value` are keys as all
+        // other keys.
         let x = || plain(YsonNode::String(b"x".to_vec()));
         let int = |value| plain(YsonNode::Int64(value));
         let cases = [
@@ -676,7 +691,7 @@ mod tests {
 
     #[test]
     fn an_attribute_and_a_map_key_of_the_same_name_are_not_a_repeat() {
-        // Attribute `a` on a map whose own key is `@a`.
+        // Attribute `a` on a map that has the key `@a`.
         let input = b"[<a=1>{\"@a\"=2}]";
         let attributed = YsonValue {
             attributes: Some(BTreeMap::from([(b"a".to_vec(), plain(YsonNode::Int64(1)))])),
@@ -703,7 +718,7 @@ mod tests {
 
     #[test]
     fn nesting_is_limited_at_the_upstream_256_levels() {
-        // Upstream counts every node, the innermost one included
+        // Upstream counts each node, the innermost node included
         // (`yt/yt/core/yson/parser_detail.h:171-177`, limit 256 from
         // `public.h:72-75`, at b335ac71193e69d9e943a4d8d7dc971121331e8c).
         for input in [nested_lists(256, b""), nested_lists(255, b"1")] {

@@ -7,11 +7,11 @@ use crate::{de::Deserializer, error::YsonError, node::Token};
 
 /// Deserializer for a key that is an arbitrary byte string.
 ///
-/// YSON attribute names, like map keys, are byte strings. Forcing them through
-/// `&str` would either fail or silently drop bytes, so the key is handed to the
-/// visitor via `visit_bytes`. Both `String` and the field-identifier visitors
-/// that `#[derive(Deserialize)]` generates accept that call, so `@`-prefixed
-/// struct fields keep working exactly as before.
+/// YSON attribute names, like map keys, are byte strings. As `&str`, a name
+/// gives an error or drops bytes with no error, so the visitor gets the key
+/// through `visit_bytes`. `String` accepts that call, and so do the
+/// field-identifier visitors that `#[derive(Deserialize)]` makes. Thus
+/// struct fields with the `@` prefix continue to operate.
 struct ByteKeyDeserializer(Vec<u8>);
 
 impl<'de> de::Deserializer<'de> for ByteKeyDeserializer {
@@ -100,9 +100,10 @@ impl<'de> MapAccess<'de> for FlatStructAccess<'_, 'de> {
 
                     let token = self.de.lexer.next_token()?;
                     if let Token::String(s) = token {
-                        // `@` marks this key as an attribute rather than a body
-                        // field; the rest of the key is passed through verbatim
-                        // so that non-UTF-8 names survive.
+                        // `@` shows that this key is an attribute and not a
+                        // body field. The rest of the key goes through with
+                        // no change, so names that are not UTF-8 stay
+                        // complete.
                         let mut prefixed = Vec::with_capacity(s.len() + 1);
                         prefixed.push(b'@');
                         prefixed.extend_from_slice(&s);
@@ -159,7 +160,8 @@ impl<'de> MapAccess<'de> for FlatStructAccess<'_, 'de> {
         V: DeserializeSeed<'de>,
     {
         if self.is_value_only {
-            // The body is the node `new` counted, not a level below it.
+            // The body is the node that `new` counted. It is not a level
+            // below that node.
             self.de.leave_recursion();
             let value = seed.deserialize(&mut *self.de);
             self.de.enter_recursion()?;
@@ -275,8 +277,8 @@ impl<'de> MapAccess<'de> for EmptyMapAccess {
     }
 }
 
-/// The attributes, then the body, of one node: neither is a level below it,
-/// so this counts no depth of its own.
+/// The attributes, then the body, of one node. The attributes and the body
+/// are not a level below the node, so this type adds no depth to the count.
 pub(crate) struct AttributesWrapperAccess<'a, 'de: 'a> {
     de: &'a mut Deserializer<'de>,
     state: u8,
@@ -315,12 +317,13 @@ impl<'de> SeqAccess<'de> for AttributesWrapperAccess<'_, 'de> {
 pub(crate) struct CommaSeparated<'a, 'de: 'a> {
     de: &'a mut Deserializer<'de>,
     end_byte: u8,
-    /// Whether the terminator has been read.
+    /// `true` after this type read the terminator.
     ///
-    /// A visitor that asks for elements until it is told there are none — a
-    /// `Vec`, a map — reads it here. A fixed-length one never asks the last
-    /// time, so it does not, and the deserializer that opened the container has
-    /// to close it. This is what tells the two apart.
+    /// A visitor that asks for elements until no more are available (a
+    /// `Vec`, a map) reads the terminator here. A visitor with a fixed length
+    /// does not ask the last time, so it does not read the terminator. Then
+    /// the deserializer that opened the container must close it. This field
+    /// tells the deserializer which of the two cases occurred.
     ended: bool,
 }
 
@@ -334,7 +337,7 @@ impl<'a, 'de> CommaSeparated<'a, 'de> {
         })
     }
 
-    /// Consumes the terminator and remembers having done so.
+    /// Reads the terminator and records that it did so.
     fn take_end(&mut self) -> Result<(), YsonError> {
         self.de.lexer.next_token()?;
         self.ended = true;
@@ -344,9 +347,9 @@ impl<'a, 'de> CommaSeparated<'a, 'de> {
 
 impl Drop for CommaSeparated<'_, '_> {
     fn drop(&mut self) {
-        // Reported to the deserializer, which reads it the moment the visit
-        // returns. Nested containers finish first, so the last write before
-        // that read is always this container's own.
+        // The deserializer gets this value and reads it immediately after the
+        // visit returns. Nested containers end first, so the last write
+        // before that read is always from this container.
         self.de.container_ended = self.ended;
         self.de.leave_recursion();
     }

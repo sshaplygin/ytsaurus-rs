@@ -1,33 +1,38 @@
-//! End-to-end job throughput, measured the way a real job pays for it.
+//! The end-to-end throughput of a job, with the costs that a real job has.
 //!
-//! The microbenchmarks in `ytsaurus-yson` and `ytsaurus-skiff` parse one big
-//! slice; a job instead streams a pipe, finds record boundaries, and decodes
-//! row by row. This measures that job path for both formats.
+//! The microbenchmarks in `ytsaurus-yson` and `ytsaurus-skiff` parse one large
+//! slice. A job is different: it reads a stream from a pipe, finds the record
+//! boundaries, and decodes one row at a time. This benchmark measures that job
+//! path for the two formats.
 //!
-//! The cases are chosen to separate the costs:
+//! Each case shows a different cost:
 //!
-//! - `pass_through`  — read + find boundaries, never decode. The floor: what an
-//!   identity job costs, and the share of time that is pure framing.
-//! - `parse_borrowed` — decode into a struct borrowing `&str`/`&[u8]`. What a
-//!   well-written job costs.
-//! - `parse_owned`    — decode into `String`, forcing a copy per string column.
-//! - `parse_dynamic`  — decode into `YsonValue`, allocating a whole DOM per row.
-//! - `skiff_dynamic`  — decode the equivalent Skiff schema into its current
-//!   dynamic `Value` representation.
+//! - `pass_through` reads and finds the boundaries, and does not decode. It
+//!   is the lowest cost: the cost of an identity job, and the part of the
+//!   time that is only framing.
+//! - `parse_borrowed` decodes into a struct that borrows `&str`/`&[u8]`. It
+//!   is the cost of a well-written job.
+//! - `parse_owned` decodes into `String`, which makes a copy for each string
+//!   column.
+//! - `parse_dynamic` decodes into `YsonValue`, which allocates a full DOM for
+//!   each row.
+//! - `skiff_dynamic` decodes the equivalent Skiff schema into the dynamic
+//!   `Value` representation that Skiff has at this time.
 //!
-//! `pass_through` versus `parse_borrowed` is the answer to "how much of job cpu
-//! is YSON parsing". `skiff_dynamic` is deliberately separate: Skiff currently
-//! exposes dynamic rows, so comparing it to a borrowed Serde struct would hide
-//! the allocation cost of its public job API.
+//! The difference between `pass_through` and `parse_borrowed` is the answer to
+//! "how much of job cpu is YSON parsing". `skiff_dynamic` is a different case
+//! by design. At this time Skiff gives dynamic rows. Thus a comparison with a
+//! Serde struct that borrows hides the allocation cost of the public job API
+//! of Skiff.
 //!
-//! The `YSON vs Skiff dynamic job API` group makes the like-for-like comparison
-//! explicit. Both cases decode these exact rows, then read `duration` through
-//! their public dynamic representations. It reports rows/sec rather than
-//! bytes/sec because the two wire encodings have different sizes.
+//! The `YSON vs Skiff dynamic job API` group is the comparison of equal work.
+//! The two cases decode these same rows and then read `duration` through
+//! their public dynamic representations. The group reports rows/sec and not
+//! bytes/sec, because the two wire encodings have different sizes.
 //!
-//! `YSON vs Skiff dynamic encoding` does the complementary write comparison.
-//! Both cases build the same logical dynamic rows and encode them into one table
-//! stream, including each format's row separator or table tag.
+//! `YSON vs Skiff dynamic encoding` is the same comparison for writes. The two
+//! cases make the same logical dynamic rows and encode them into one table
+//! stream. The stream has the row separator or the table tag of each format.
 
 use std::{
     collections::BTreeMap,
@@ -44,7 +49,7 @@ use ytsaurus_yson::{YsonNode, YsonValue, ser::Serializer};
 const ROWS: usize = 100_000;
 const INPUT_BUFFER_BYTES: usize = 1024 * 1024;
 
-/// A plausible table row: a few string columns, a few numeric ones.
+/// A usual table row: some string columns and some numeric columns.
 #[derive(Deserialize)]
 #[expect(dead_code)]
 struct BorrowedRow<'a> {
@@ -72,8 +77,8 @@ struct OwnedRow {
     score: f64,
 }
 
-// --- hand-rolled binary YSON, so the benchmark input does not depend on the
-// --- serializer whose cost we are trying to isolate.
+// --- Binary YSON that this file makes by hand. Thus the benchmark input does
+// --- not come from the serializer that the benchmark measures.
 
 fn uvarint(mut v: u64, out: &mut Vec<u8>) {
     while v >= 0x80 {
@@ -107,8 +112,9 @@ fn column(key: &[u8], out: &mut Vec<u8>, first: &mut bool) {
     out.push(b'=');
 }
 
-/// 100 000 rows, about 17.7 MiB — enough to dwarf warm-up and to cross the
-/// reader's 1 MiB buffer many times over.
+/// 100 000 rows, approximately 17.7 MiB. This is sufficient to make the
+/// warm-up small in comparison and to fill the 1 MiB buffer of the reader
+/// many times.
 fn generate_yson_input() -> Vec<u8> {
     let mut out = Vec::with_capacity(32 * 1024 * 1024);
     for i in 0..ROWS {
@@ -277,7 +283,7 @@ fn benchmark(c: &mut Criterion) {
     group.throughput(Throughput::Bytes(yson_input.len() as u64));
     group.sample_size(20);
 
-    // Framing only: what an identity job pays.
+    // Framing only: the cost of an identity job.
     group.bench_function("pass_through", |b| {
         b.iter(|| {
             let mut reader = JobReader::binary(black_box(yson_input.as_slice()));
@@ -352,8 +358,8 @@ fn benchmark(c: &mut Criterion) {
     });
     group.finish();
 
-    // Row throughput, rather than wire-byte throughput: the same logical rows
-    // are deliberately different sized byte streams in the two formats.
+    // Row throughput, not the throughput of wire bytes: by design, the same
+    // logical rows are byte streams of different sizes in the two formats.
     let mut group = c.benchmark_group("YSON vs Skiff dynamic job API");
     group.throughput(Throughput::Elements(ROWS as u64));
     group.sample_size(20);
@@ -370,9 +376,9 @@ fn benchmark(c: &mut Criterion) {
     });
     group.finish();
 
-    // Both loops include dynamic row construction: a YSON map in one case and
-    // a positional Skiff tuple in the other. That is the public encoding work a
-    // caller does before the bytes can reach a job output stream.
+    // The two loops make the dynamic rows: a YSON map in one case and a
+    // positional Skiff tuple in the other case. That is the public encoding
+    // work that a caller does before the bytes can get to a job output stream.
     let mut group = c.benchmark_group("YSON vs Skiff dynamic encoding");
     group.throughput(Throughput::Elements(ROWS as u64));
     group.sample_size(20);

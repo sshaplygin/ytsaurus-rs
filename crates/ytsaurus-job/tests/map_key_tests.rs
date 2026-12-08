@@ -1,15 +1,15 @@
-//! A column holding a map whose keys are spelled `@x` or `$value` reaches the
-//! job as that map.
+//! A column that contains a map with the key `@x` or `$value` comes to the job
+//! as that map.
 //!
-//! YSON holds attributes only inside `<...>`
-//! (<https://ytsaurus.tech/docs/en/user-guide/storage/yson>), so these keys are
-//! ordinary map keys; `ytsaurus_yson::parse_value` reads them that way and is
-//! the reference here.
+//! YSON has attributes only in `<...>`
+//! (<https://ytsaurus.tech/docs/en/user-guide/storage/yson>), thus these keys
+//! are ordinary map keys. `ytsaurus_yson::parse_value` reads them as map keys
+//! and is the reference here.
 
 use ytsaurus_job::{Event, JobReader};
 use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue, parse_value, to_vec};
 
-/// `text` in `format`, checked to carry the value `text` does.
+/// `text` in `format`, with a check that it has the same value as `text`.
 fn encoded(text: &str, format: YsonFormat) -> Vec<u8> {
     if format == YsonFormat::Text {
         return text.as_bytes().to_vec();
@@ -109,8 +109,9 @@ fn a_reduce_key_keeps_map_keys_that_look_like_attributes() {
 
 #[test]
 fn an_attributed_row_whose_map_has_a_value_key_is_still_a_row() {
-    // A map with attributes is a data record; only an attributed entity is a
-    // control record. The body here is the map `{"$value"=#}`, not `#`.
+    // A map with attributes is a data record. Only an entity with attributes
+    // is a control record. The body here is the map `{"$value"=#}`, and not
+    // `#`.
     let row = r#"<x=1>{"$value"=#}"#;
 
     let mut mismatches = Vec::new();

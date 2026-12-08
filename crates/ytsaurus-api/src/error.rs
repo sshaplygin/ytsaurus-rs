@@ -1,41 +1,45 @@
-//! One error type for both transports.
+//! One error type for the two transports.
 //!
-//! The implementations have their own — `ytsaurus_client::Error` carries HTTP
-//! status codes, `ytsaurus_rpc::Error` carries a nested `TError` — and neither
-//! belongs in an interface the other implements. This keeps what a caller can
-//! actually act on and carries the original underneath, so nothing is lost.
+//! Each implementation has its own error type. `ytsaurus_client::Error` has
+//! HTTP status codes, and `ytsaurus_rpc::Error` has a nested `TError`. An
+//! interface that the two transports implement cannot contain one of these
+//! types. This type keeps the data that a caller can use to make a decision.
+//! The initial error is the source of this error, and thus the caller gets
+//! all the data.
 
-/// A transport's own error, kept underneath an interface error.
+/// The error of a transport, which an interface error keeps as its source.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// A failure from either transport.
+/// An error from one of the two transports.
 ///
-/// Non-exhaustive, and so is each variant: a `match` needs a `_` arm and a
-/// variant pattern needs `..`, so that a transport can report a kind of
-/// failure, or a field, this version does not name. Build one with the
-/// constructors.
+/// The enum and each variant are non-exhaustive. Thus a `match` must have a
+/// `_` arm, and a variant pattern must have `..`. As a result, a transport
+/// can report a type of error, or a field, that this version does not name.
+/// The constructors make the values.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The cluster refused the request.
+    /// The cluster did not accept the request.
     ///
-    /// Both transports produce the codes from the same table, so a caller can
-    /// match on them without knowing which wire it is on.
+    /// The two transports get the codes from the same table. Thus a caller
+    /// can use the codes in a `match`, and it is not necessary to know the
+    /// transport.
     #[error("{operation} failed: {message}")]
     #[non_exhaustive]
     Cluster {
         operation: String,
         message: String,
-        /// The outermost code; equal to `codes.first()` as this crate builds
-        /// it.
+        /// The code at the top level. This crate makes it equal to
+        /// `codes.first()`.
         code: Option<i32>,
-        /// Every code in the nested error, outermost first, depth first.
+        /// Each code in the nested error, depth first from the top level.
         codes: Vec<i32>,
         #[source]
         source: Option<BoxError>,
     },
 
-    /// The cluster could not be reached, or the connection failed mid-request.
+    /// No connection to the cluster was possible, or the connection had an
+    /// error during the request.
     #[error("{operation}: {message}")]
     #[non_exhaustive]
     Transport {
@@ -45,13 +49,13 @@ pub enum Error {
         source: Option<BoxError>,
     },
 
-    /// The request did not complete inside its deadline.
+    /// The request was not complete at its deadline.
     #[error("{operation} timed out")]
     #[non_exhaustive]
     Timeout { operation: String },
 
-    /// A value or row could not be converted between this interface's model and
-    /// the transport's.
+    /// A value or a row did not convert between the model of this interface
+    /// and the model of the transport.
     #[error("{operation}: {message}")]
     #[non_exhaustive]
     Conversion {
@@ -61,7 +65,8 @@ pub enum Error {
         source: Option<BoxError>,
     },
 
-    /// The transport does not implement this, and says so rather than pretending.
+    /// The transport does not implement this operation. The transport gives
+    /// this error and does not simulate the operation.
     #[error("{transport} does not support {what}")]
     #[non_exhaustive]
     Unsupported {
@@ -69,9 +74,10 @@ pub enum Error {
         what: &'static str,
     },
 
-    /// Refused in this process, by a local check, the client's configuration or
-    /// an answer the client will not accept, rather than by the cluster or the
-    /// network. The same call fails the same way again.
+    /// This process did not accept the request. The cause is a local check,
+    /// the configuration of the client, or an answer that the client does
+    /// not accept. The cause is not the cluster and not the network. The
+    /// same call gives the same error again.
     #[error("{operation}: {message}")]
     #[non_exhaustive]
     Local {
@@ -83,7 +89,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// The outermost YTsaurus error code, if the cluster reported one.
+    /// The YTsaurus error code at the top level, if the cluster reported one.
     pub fn code(&self) -> Option<i32> {
         match self {
             Self::Cluster { code, .. } => *code,
@@ -91,8 +97,8 @@ impl Error {
         }
     }
 
-    /// Every YTsaurus error code in the nested error, outermost first, depth
-    /// first. Empty unless this is [`Error::Cluster`].
+    /// Each YTsaurus error code in the nested error, depth first from the top
+    /// level. The list is empty unless the error is [`Error::Cluster`].
     pub fn codes(&self) -> &[i32] {
         match self {
             Self::Cluster { codes, .. } => codes,
@@ -100,10 +106,10 @@ impl Error {
         }
     }
 
-    /// Whether `code` appears anywhere in the nested error.
+    /// Returns `true` if `code` is at a level of the nested error.
     ///
-    /// A missing table is code 1 with `RESOLVE_ERROR` (500) nested under it,
-    /// so [`Error::code`] alone does not find it:
+    /// A missing table gives code 1, and `RESOLVE_ERROR` (500) is nested in
+    /// that error. Thus [`Error::code`] alone does not find `RESOLVE_ERROR`:
     ///
     /// ```
     /// use ytsaurus_api::{Error, error::codes};
@@ -116,19 +122,20 @@ impl Error {
         self.codes().contains(&code)
     }
 
-    /// Whether this is worth trying again.
+    /// Returns `true` if a second attempt can give a result.
     ///
-    /// Deliberately coarse: a transport failure or a timeout may succeed on a
-    /// second attempt; a refusal from the cluster generally will not, and a
-    /// conversion failure or a local refusal never does. A
-    /// caller that needs the real retry rules should use the transport's own
-    /// client, which has them.
+    /// The rule is approximate by design. After a transport error or a
+    /// timeout, a second attempt can give a result. After an error from the
+    /// cluster, a second attempt usually gives the same error. After a
+    /// conversion error or a local error, it always gives the same error. A
+    /// caller for which the real retry rules are necessary can use the client
+    /// of the transport, which has them.
     pub fn is_retryable(&self) -> bool {
         matches!(self, Self::Transport { .. } | Self::Timeout { .. })
     }
 
-    /// Builds a cluster refusal. `codes` is every code of the nested error,
-    /// outermost first; `None` and `Some(code)` work too.
+    /// Makes a cluster error. `codes` has each code of the nested error, from
+    /// the top level down. `None` and `Some(code)` are also permitted.
     pub fn cluster(
         operation: impl Into<String>,
         message: impl Into<String>,
@@ -144,7 +151,8 @@ impl Error {
         }
     }
 
-    /// Builds a cluster refusal that keeps the transport's own error.
+    /// Makes a cluster error that keeps the error of the transport as its
+    /// source.
     pub fn cluster_from(
         operation: impl Into<String>,
         codes: impl IntoIterator<Item = i32>,
@@ -160,7 +168,7 @@ impl Error {
         }
     }
 
-    /// Builds a transport failure.
+    /// Makes a transport error.
     pub fn transport(operation: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Transport {
             operation: operation.into(),
@@ -169,7 +177,8 @@ impl Error {
         }
     }
 
-    /// Builds a transport failure that keeps the transport's own error.
+    /// Makes a transport error that keeps the error of the transport as its
+    /// source.
     pub fn transport_from(
         operation: impl Into<String>,
         source: impl std::error::Error + Send + Sync + 'static,
@@ -181,14 +190,14 @@ impl Error {
         }
     }
 
-    /// Builds a timeout.
+    /// Makes a timeout error.
     pub fn timeout(operation: impl Into<String>) -> Self {
         Self::Timeout {
             operation: operation.into(),
         }
     }
 
-    /// Builds a conversion failure.
+    /// Makes a conversion error.
     pub fn conversion(operation: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Conversion {
             operation: operation.into(),
@@ -197,7 +206,7 @@ impl Error {
         }
     }
 
-    /// Builds a conversion failure that keeps the underlying error.
+    /// Makes a conversion error that keeps the initial error as its source.
     pub fn conversion_from(
         operation: impl Into<String>,
         source: impl std::error::Error + Send + Sync + 'static,
@@ -209,12 +218,12 @@ impl Error {
         }
     }
 
-    /// Builds a refusal by a transport that does not implement `what`.
+    /// Makes the error of a transport that does not implement `what`.
     pub fn unsupported(transport: crate::Transport, what: &'static str) -> Self {
         Self::Unsupported { transport, what }
     }
 
-    /// Builds a local refusal.
+    /// Makes a local error.
     pub fn local(operation: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Local {
             operation: operation.into(),
@@ -223,7 +232,8 @@ impl Error {
         }
     }
 
-    /// Builds a local refusal that keeps the transport's own error.
+    /// Makes a local error that keeps the error of the transport as its
+    /// source.
     pub fn local_from(
         operation: impl Into<String>,
         source: impl std::error::Error + Send + Sync + 'static,
@@ -269,13 +279,14 @@ impl Error {
     }
 }
 
-/// The interface's result type.
+/// The result type of the interface.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Error codes both transports report, for callers that match on them.
+/// Error codes that the two transports report, for callers that compare
+/// them.
 ///
-/// The values are YTsaurus's own, from the same table the C++ and Go clients
-/// use; they do not depend on the transport.
+/// The values are those of YTsaurus, from the table that the C++ and Go
+/// clients use. They are the same for each transport.
 pub mod codes {
     pub const OK: i32 = 0;
     pub const GENERIC: i32 = 1;
@@ -283,10 +294,10 @@ pub mod codes {
     pub const RESOLVE_ERROR: i32 = 500;
     pub const AUTHENTICATION_ERROR: i32 = 900;
     pub const NO_SUCH_TRANSACTION: i32 = 11000;
-    /// The table is not mounted, which is the first thing to check when a
-    /// dynamic-table call fails on a cluster that was just set up.
+    /// The table is not mounted. This is the first item to examine when a
+    /// dynamic-table call gives an error on a new cluster.
     pub const TABLET_NOT_MOUNTED: i32 = 1702;
-    /// A query read more rows than the server's input row limit, which
+    /// A query read more rows than the input row limit of the server, which
     /// [`SelectOptions`](crate::SelectOptions) cannot set.
     pub const QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1709;
     /// A query returned more rows than
@@ -294,7 +305,8 @@ pub mod codes {
     pub const QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1710;
 }
 
-/// Renders a chain of sources, which is where the transport's own detail lives.
+/// Writes an error and its chain of sources as text. The data of the
+/// transport is in the sources.
 pub fn describe(error: &dyn std::error::Error) -> String {
     let mut description = error.to_string();
     let mut current = error.source();

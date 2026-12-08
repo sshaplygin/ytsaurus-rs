@@ -1,9 +1,10 @@
-//! `Option<T>` and newtype structs through this crate's `Deserializer`.
+//! `Option<T>` and newtype structs through the `Deserializer` of this crate.
 //!
-//! `Option<T>` on a value that is not `#` gives exactly `Some` of what `T`
-//! gives on the same bytes, attributes and errors included; `#` and
-//! `<attrs>#` are `None` for every `T`. A newtype struct reads its inner
-//! value, as it is written. Each check runs on text and binary YSON.
+//! On a value that is not `#`, `Option<T>` gives `Some` of the result of `T`
+//! on the same bytes, with the same attributes and errors. `#` and
+//! `<attrs>#` are `None` for each `T`. A newtype struct reads its inner
+//! value, which is the form that the serializer writes. Each check runs on
+//! text YSON and on binary YSON.
 
 use serde::de::{self, DeserializeOwned, Deserializer as _, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -42,10 +43,11 @@ fn push_binary_string(out: &mut Vec<u8>, s: &[u8]) {
     out.extend_from_slice(s);
 }
 
-/// Rewrites a text document token by token with binary scalars: strings,
-/// integers and booleans become their binary markers, structural bytes are
-/// the same in both formats. Handles the subset of text YSON these tests use
-/// (no escapes, no doubles), and malformed documents as well as valid ones.
+/// Writes a text document again, token by token, with binary scalars.
+/// Strings, integers and booleans become their binary markers, and structural
+/// bytes are the same in the two formats. The function reads only the subset
+/// of text YSON that these tests use (no escapes, no doubles). It accepts
+/// incorrect documents and correct documents.
 fn to_binary(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -154,8 +156,8 @@ where
     }
 }
 
-/// Runs `check` on a 16 MiB stack: serde recursion 256 levels deep needs more
-/// than a 2 MiB test thread has in an unoptimised build.
+/// Runs `check` on a 16 MiB stack. In a build without optimization, serde
+/// recursion of 256 levels uses more stack than the 2 MiB of a test thread.
 fn on_a_large_stack(check: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(16 << 20)
@@ -184,7 +186,7 @@ struct Attributed {
     value: i64,
 }
 
-/// A map body with a required attribute.
+/// A map body with a necessary attribute.
 #[derive(Deserialize, Debug, PartialEq)]
 struct AttributedMap {
     #[serde(rename = "@a")]
@@ -192,7 +194,7 @@ struct AttributedMap {
     x: i64,
 }
 
-/// An `@` field whose own value may carry attributes.
+/// An `@` field with a value that can have attributes of its own.
 #[derive(Deserialize, Debug, PartialEq)]
 struct AttributeOfAnyValue {
     #[serde(rename = "@a")]
@@ -258,15 +260,14 @@ enum Variant {
     V(YsonValue),
 }
 
-/// A list tree whose elements are optional: every level reads through
-/// `Option`.
+/// A list tree with optional elements: each level reads through `Option`.
 #[derive(Debug, PartialEq)]
 enum OptTree {
     Leaf(i64),
     List(Vec<Option<OptTree>>),
 }
 
-/// The same tree with no `Option` anywhere; `#` is a leaf of its own.
+/// The same tree with no `Option`. `#` is a leaf of its own.
 #[derive(Debug, PartialEq)]
 enum PlainTree {
     Leaf(i64),
@@ -308,7 +309,7 @@ tree_deserialize!(OptTree, Option<OptTree>, None::<OptTree>);
 tree_deserialize!(PlainTree, PlainTree, Some(PlainTree::Entity));
 
 // ---------------------------------------------------------------------------
-// The encoding helper itself
+// Tests of the encoding helper
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -334,7 +335,7 @@ fn to_binary_writes_binary_scalars() {
 }
 
 // ---------------------------------------------------------------------------
-// Option<T> keeps the value's own attributes
+// Option<T> keeps the attributes of the value
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -465,8 +466,8 @@ fn nested_option_keeps_attributes() {
     }
 }
 
-/// Inputs on which `Option<T>` and `T` agree: attributes a `T` skips, type
-/// errors, malformed attribute blocks, truncation.
+/// Inputs on which `Option<T>` and `T` agree: attributes that a `T` ignores,
+/// type errors, incorrect attribute blocks, truncation.
 #[test]
 fn option_gives_what_plain_gives_where_plain_ignores_attributes() {
     for text in [
@@ -496,8 +497,8 @@ fn option_gives_what_plain_gives_where_plain_ignores_attributes() {
     }
 }
 
-/// A second attribute block is an error for every `T` that reads one value;
-/// `Option<T>` must not skip the first block and hand `T` the second.
+/// A second attribute block is an error for each `T` that reads one value.
+/// `Option<T>` must not ignore the first block and give `T` the second.
 #[test]
 fn option_refuses_a_second_attribute_block_as_plain_does() {
     for text in ["<a=1><b=2>5", "<a=1><b=2>#", "<a=1><>5"] {
@@ -513,7 +514,7 @@ fn option_refuses_a_second_attribute_block_as_plain_does() {
     }
 }
 
-/// Read through `deserialize_any`, which presents an attributed value as a
+/// Read through `deserialize_any`, which shows a value with attributes as a
 /// map of `@` fields and `$value`.
 #[derive(Deserialize, Debug, PartialEq)]
 #[serde(untagged)]
@@ -522,8 +523,9 @@ enum Untagged {
     Text(String),
 }
 
-/// A `T` read through `deserialize_any` sees the attributes inside `Option`
-/// too, an empty block included, and fails on them as it does alone.
+/// A `T` read through `deserialize_any` gets the attributes in `Option` also,
+/// and an empty block also. It returns the same error on them as it does
+/// alone.
 #[test]
 fn option_of_an_untagged_enum_sees_the_attributes() {
     for format in FORMATS {
@@ -545,7 +547,7 @@ fn option_of_an_untagged_enum_sees_the_attributes() {
 }
 
 // ---------------------------------------------------------------------------
-// `#` and `<attrs>#` are None, for every T
+// `#` and `<attrs>#` are None, for each T
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -704,7 +706,8 @@ fn optional_value_of_with_attributes_is_unchanged() {
             }),
             "{format:?}"
         );
-        // The block belongs to the WithAttributes; the value reads what follows.
+        // The block is the block of the `WithAttributes`. The value reads the
+        // data after it.
         assert_eq!(
             read::<WithAttributes<Option<YsonValue>, Attrs>>("<a=1>5", format),
             Ok(WithAttributes {
@@ -729,8 +732,8 @@ fn optional_value_of_with_attributes_is_unchanged() {
 // ---------------------------------------------------------------------------
 
 /// The cases of `every_reader_limits_nesting_at_the_same_depth`, at the top
-/// level: around the limit, `Option<YsonValue>` accepts exactly what
-/// `YsonValue` accepts.
+/// level. Near the limit, `Option<YsonValue>` accepts the same inputs as
+/// `YsonValue`.
 fn top_level_depth_cases() -> Vec<(String, bool)> {
     vec![
         (nested("[", "", "]", 256), true),
@@ -779,8 +782,8 @@ fn option_accepts_the_depth_plain_accepts() {
     });
 }
 
-/// Beyond acceptance: where the outermost value is not an entity, the result
-/// is `Some` of the plain one, attributes and error included.
+/// More than acceptance: where the outermost value is not an entity, the
+/// result is `Some` of the plain result, with the same attributes and error.
 #[test]
 fn option_depth_results_equal_plain_results() {
     on_a_large_stack(|| {
@@ -805,9 +808,9 @@ fn option_depth_results_equal_plain_results() {
     });
 }
 
-/// An `Option` at every level counts no depth of its own: a tree read through
-/// `Option` at each level accepts exactly the depth the same tree without
-/// `Option` accepts, attributes or not.
+/// An `Option` at each level adds no depth to the count. A tree read through
+/// `Option` at each level accepts the same depth as the same tree without
+/// `Option`, with or without attributes.
 #[test]
 fn option_at_every_level_counts_no_depth() {
     on_a_large_stack(|| {
@@ -856,8 +859,9 @@ fn option_at_every_level_counts_no_depth() {
     });
 }
 
-/// A value whose `@next` attribute is another, optional `Chain`: each level
-/// is an `Option` inside the attribute block the level above it scanned.
+/// A value with an `@next` attribute that is a second, optional `Chain`. Each
+/// level is an `Option` in the attribute block that the level above it
+/// scanned.
 #[derive(Deserialize, Debug, PartialEq)]
 struct Chain {
     #[serde(rename = "@next")]
@@ -895,8 +899,8 @@ fn options_nested_through_attribute_blocks() {
         );
         assert_none::<Chain>("<next=<next=1>2>#");
     }
-    // Each level is checked as it is read: a malformed block deep inside is
-    // the error of every level, not `None`.
+    // The reader does a check of each level when it reads the level. An
+    // incorrect block at a deep level is the error of each level, not `None`.
     assert_option_is_some_of_plain::<Chain>("<next=<next=<a=1 b=2>3>2>1");
     assert_option_is_some_of_plain::<Chain>("<next=<next=<a=[>3>2>1");
 }
@@ -1057,7 +1061,7 @@ fn newtype_in_a_stream() {
     }
 }
 
-/// A newtype is its inner value; a one-element list is not an integer.
+/// A newtype is its inner value. A list of one element is not an integer.
 #[test]
 fn bracketed_scalar_newtype_is_an_error() {
     for format in FORMATS {
@@ -1121,7 +1125,7 @@ fn newtype_round_trips() {
 }
 
 // ---------------------------------------------------------------------------
-// Neighbours of the newtype path
+// Neighbors of the newtype path
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1161,8 +1165,8 @@ fn yson_value_and_enum_variants_keep_attributes() {
     }
 }
 
-/// A visitor that implements only `visit_newtype_struct` is handed the
-/// inner value, as `serde_json` hands it.
+/// A visitor that implements only `visit_newtype_struct` gets the inner
+/// value, as it does from `serde_json`.
 #[test]
 fn deserialize_newtype_struct_called_directly() {
     struct Inner;

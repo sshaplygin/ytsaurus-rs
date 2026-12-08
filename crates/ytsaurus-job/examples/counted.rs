@@ -1,13 +1,14 @@
-//! `counted` — an identity map that reports what it saw.
+//! `counted` — an identity map that tells what it read.
 //!
-//! The cluster measures a job from the outside: CPU, memory, rows in and out.
-//! What it cannot see is anything about the work itself. This job counts what
-//! it read and what it rejected, and reports both as custom statistics, which
-//! the operation aggregates across all its jobs.
+//! The cluster measures only what is external to the work of a job: CPU,
+//! memory, input rows and output rows. It gets no data about the work. This job
+//! counts the rows that it read and the rows that it rejected. It sends the
+//! two numbers as custom statistics, and the operation aggregates them from
+//! all its jobs.
 //!
-//! A row is "rejected" if it has no `key` column. Rejected rows are dropped
-//! rather than failing the job — which is exactly the situation where a
-//! statistic earns its keep, since nothing else would tell you it happened.
+//! A row is "rejected" if it has no `key` column. The job discards a rejected
+//! row and does not fail. In this condition a statistic is most useful,
+//! because nothing else tells you that the job discarded rows.
 //!
 //! ```sh
 //! scripts/build-worker.sh counted
@@ -37,25 +38,26 @@ fn main() {
             writer.write_raw(0, raw)?;
         }
 
-        // Both are explicit. Buffered output that is never flushed is missing
-        // rows, and statistics that are never sent are a silent job.
+        // The two calls are explicit. If the job does not flush buffered
+        // output, rows are missing. If the job does not send statistics, the
+        // job tells nothing.
         writer.finish()?;
         stats.finish()
     })
 }
 
-/// Whether the row has a `key` column, without decoding it.
+/// Tells if the row has a `key` column, and does not decode the row.
 ///
-/// Byte-level on purpose: this runs per row, and the job's whole point is to
-/// count cheaply.
+/// The check is on bytes by design: it runs for each row, and the function of
+/// the job is to count at a small cost.
 fn has_key(raw: &[u8]) -> bool {
-    // A row is a binary YSON map: `{` name `=` value `;` … `}`. Names are
-    // strings — `\x01<zigzag length>bytes`, so a three-byte one is preceded by
-    // `\x01\x06` — but so are string *values*, encoded identically. What tells
-    // the two apart is position: a name follows `{` or `;` and is followed by
-    // `=`. Matching the bytes alone would count `{name="key"}` as having the
-    // column, and the statistic this job exists to report would be short by
-    // however many rows happened to hold that word.
+    // A row is a binary YSON map: `{` name `=` value `;` … `}`. A name is a
+    // string, `\x01<zigzag length>bytes`, thus `\x01\x06` comes before a name
+    // of three bytes. A string value has the same encoding. The position
+    // shows which of the two it is: a name comes after `{` or `;`, and `=`
+    // comes after the name. A search for the bytes alone counts `{name="key"}`
+    // as a row with the column. Then the statistic that is the function of
+    // this job is too small by the number of rows that contain that word.
     raw.windows(7)
         .any(|w| matches!(w[0], b'{' | b';') && &w[1..6] == b"\x01\x06key" && w[6] == b'=')
 }
@@ -110,8 +112,9 @@ mod tests {
             count: i64,
         }
 
-        // `name="key"` encodes the value exactly as the column name `key`
-        // encodes. Only its position says which it is.
+        // The encoding of the value in `name="key"` is the same as the
+        // encoding of the column name `key`. Only the position shows which of
+        // the two it is.
         let row = to_vec(
             &Named {
                 name: "key",
@@ -128,10 +131,11 @@ mod tests {
 
     #[test]
     fn the_scan_matches_what_the_reader_hands_over() {
-        // `has_key` anchors on `{` and `;`, which only holds if a row's raw
-        // bytes are the whole map and not its contents. They are — but that is
-        // the reader's promise rather than this job's, so it is worth pinning
-        // here, through the reader the job actually uses.
+        // `has_key` looks for `{` and `;`. That is correct only if the raw
+        // bytes of a row are the full map and not only its contents. They are
+        // the full map. But that is the contract of the reader, and not of
+        // this job. Thus this test asserts it through the reader that the job
+        // uses.
         let mut fragment = Vec::new();
         for row in [
             to_vec(&WithKey { key: "a", count: 1 }, YsonFormat::Binary).unwrap(),
@@ -154,8 +158,9 @@ mod tests {
 
     #[test]
     fn the_key_column_is_found_wherever_it_sits() {
-        // Not only first: serde writes fields in declaration order, and a row
-        // whose `key` comes second follows a `;` rather than the opening `{`.
+        // The column is not always first. serde writes fields in the sequence
+        // of the declaration. A `key` that is second in a row comes after a
+        // `;`, and not after the first `{`.
         #[derive(serde::Serialize)]
         struct CountFirst<'a> {
             count: i64,

@@ -1,9 +1,9 @@
-//! Several commands in one round trip: the cluster's
-//! [`execute_batch`](https://ytsaurus.tech/docs/en/api/commands#execute_batch),
-//! which both official clients also expose.
+//! More than one command in one round trip: the command
+//! [`execute_batch`](https://ytsaurus.tech/docs/en/api/commands#execute_batch)
+//! of the cluster. The two official clients also have it.
 //!
-//! [`BatchRequest`] builds a batch; [`Client::execute_batch`] sends it and
-//! answers with a `Result` per part.
+//! [`BatchRequest`] makes a batch. [`Client::execute_batch`] sends it and
+//! answers with a `Result` for each part.
 //!
 //! [`Client::execute_batch`]: crate::Client::execute_batch
 
@@ -14,26 +14,29 @@ use crate::retry::Repeatable;
 use crate::schema::TableSchema;
 use crate::yson_build;
 
-/// The `concurrency` the cluster assumes when none is sent: `Default(50)` in
-/// `TExecuteBatchCommand::Register`
+/// The `concurrency` that the cluster uses when the client sends none:
+/// `Default(50)` in `TExecuteBatchCommand::Register`
 /// ([`etc_commands.cpp`](https://github.com/ytsaurus/ytsaurus/blob/main/yt/yt/client/driver/etc_commands.cpp)),
-/// and the C++ SDK's fallback. The default part size is derived from it.
+/// and the fallback of the C++ SDK. The default part size comes from it.
 const DEFAULT_CONCURRENCY: i64 = 50;
 
-/// Parts per HTTP request per unit of concurrency when the caller does not
-/// say: the C++ SDK's `Concurrency * 5` (`TExecuteBatchOptions` in
+/// The number of parts for each HTTP request for each unit of concurrency,
+/// when the caller gives none: `Concurrency * 5` of the C++ SDK
+/// (`TExecuteBatchOptions` in
 /// `yt/cpp/mapreduce/interface/client_method_options.h`).
 const PARTS_PER_CONCURRENCY: usize = 5;
 
-/// Commands the cluster refuses as a batch part. One such part fails the whole
-/// request before any part answers, while the other parts still run.
+/// Commands that the cluster refuses as a batch part. One such part stops
+/// the full request with an error before a part answers, and the other parts
+/// run.
 ///
 /// The rule is the registered data types, not `isHeavy`: output `tabular` or
-/// `binary`, or input `binary`. This is what one cluster's `GET /api/v4`
-/// registry gave, so a cluster of another version may refuse names not listed.
-/// A part that needs input and has none, and an unknown name, also fail the
-/// whole batch; they depend on the call, so they are not here. See
-/// [Batched commands](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands).
+/// `binary`, or input `binary`. This list is from the `GET /api/v4` registry
+/// of one cluster, so a cluster of a different version can refuse names that
+/// are not in it. A part that must have input and has none, and an unknown
+/// name, also stop the full batch. They change with the call, so they are
+/// not here (refer to
+/// [Batched commands](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands)).
 const NOT_A_BATCH_PART: &[&str] = &[
     "alter_query",
     "get_job_fail_context",
@@ -58,44 +61,48 @@ const NOT_A_BATCH_PART: &[&str] = &[
     "write_file_fragment",
 ];
 
-/// How one part may be repeated. The batch is one HTTP request, so it retries
-/// as its most cautious part; see [`BatchRequest::repeatable`].
+/// How the client can send one part again. The batch is one HTTP request, so
+/// its retry class is that of its strictest part (refer to
+/// [`BatchRequest::repeatable`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PartKind {
-    /// `exists`, `get`, `list`: re-running one is harmless.
+    /// `exists`, `get`, `list`: a second run is safe.
     Read,
-    /// `create`, `remove`, `set`: the master's mutation cache covers them, and
-    /// the driver gives each volatile part an id derived from the batch's, so
-    /// a marked replay is answered with the first response.
+    /// `create`, `remove`, `set`: the mutation cache of the master includes
+    /// them. The driver gives each volatile part an ID that comes from the
+    /// ID of the batch. Thus the cluster answers a marked replay with the
+    /// first response.
     MasterMutation,
-    /// Unclassified: it may mutate where no mutation cache covers it, so the
-    /// batch is sent once, as [`Client::raw_command`](crate::Client::raw_command)
-    /// is. Where a [`BatchRequest::raw`] part lands unless
-    /// [`BatchRequest::raw_with`] names the command's retry class.
+    /// Not classified: the command possibly mutates where no mutation cache
+    /// includes it. Thus the client sends the batch one time, as it sends
+    /// [`Client::raw_command`](crate::Client::raw_command). A
+    /// [`BatchRequest::raw`] part has this class unless
+    /// [`BatchRequest::raw_with`] names the retry class of the command.
     Raw,
 }
 
-/// What a part's success is keyed by, which [`part_result`] holds its answer
-/// to.
+/// The key of the success of a part. [`part_result`] makes sure that the
+/// answer has that key.
 ///
-/// The registry's output-type bit cannot do this: on API v4 `set` and `remove`
-/// are `structured`, as `create` is, and answer `{output={}}`.
+/// The output-type bit of the registry cannot do this: on API v4 `set` and
+/// `remove` are `structured`, as `create` is, and answer `{output={}}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Output {
-    /// The success carries this key: `node_id` for `create`, `value` for
-    /// `exists`, `get` and `list`. An answer without it is refused.
+    /// The success has this key: `node_id` for `create`, `value` for
+    /// `exists`, `get` and `list`. The client refuses an answer without it.
     Keyed(&'static str),
-    /// Anything goes: `set` and `remove`, whose v4 success is an empty
-    /// `output`, and a [`BatchRequest::raw`] part, whose shape only its caller
-    /// knows.
+    /// The client accepts each answer. This is for `set` and `remove`, which
+    /// have an empty `output` as their v4 success. It is also for a
+    /// [`BatchRequest::raw`] part: only its caller knows its structure.
     Unchecked,
 }
 
-/// One command inside a batch: `{command=…; parameters={…}}` with an optional
+/// One command in a batch: `{command=…; parameters={…}}` with an optional
 /// `input=…`, as `TExecuteBatchCommandRequest::Register` in
 /// [`etc_commands.cpp`](https://github.com/ytsaurus/ytsaurus/blob/main/yt/yt/client/driver/etc_commands.cpp)
-/// registers it. `input` carries a structured-input command's value, such as
-/// `set`'s; the driver encodes it and sets the part's `input_format`.
+/// registers it. `input` has the value of a command with structured input,
+/// for example the value of `set`. The driver encodes it and sets the
+/// `input_format` of the part.
 #[derive(Debug, Clone)]
 pub(crate) struct BatchPart {
     pub(crate) command: String,
@@ -105,14 +112,15 @@ pub(crate) struct BatchPart {
     output: Output,
 }
 
-/// Commands sent in one round trip, answered with one `Result` per part.
+/// Commands that go in one round trip, with one `Result` for each part.
 ///
-/// Each typed method sends exactly the parameters its [`Client`](crate::Client)
-/// namesake sends. Parts run in parallel, so a part and its consequence belong
-/// in two batches ([Batched commands](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands)).
-/// Executing a batch again runs every part again under new mutation ids; a
+/// Each typed method sends the same parameters as the [`Client`](crate::Client)
+/// method of the same name. Parts run in parallel, so a part and a part that
+/// uses its result must be in two batches
+/// ([Batched commands](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands)).
+/// A second execution of a batch runs each part again with new mutation IDs. A
 /// replay is [`Client::execute_batch_with`](crate::Client::execute_batch_with)
-/// with the id you kept.
+/// with the ID that the caller kept.
 ///
 /// ```no_run
 /// use ytsaurus_client::{BatchRequest, Client};
@@ -137,21 +145,24 @@ pub struct BatchRequest {
 }
 
 impl BatchRequest {
-    /// An empty batch. Add parts with the typed methods, then hand it to
-    /// [`Client::execute_batch`](crate::Client::execute_batch).
+    /// An empty batch. The typed methods add parts, and
+    /// [`Client::execute_batch`](crate::Client::execute_batch) sends the
+    /// batch.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Caps how many parts the cluster runs at once: the command's
-    /// [`concurrency`](https://ytsaurus.tech/docs/en/api/commands#execute_batch),
-    /// lowered to avoid exhausting a request rate limit. Unset, nothing is sent
-    /// and the cluster's default of 50 applies. Zero is clamped to one, since
-    /// the cluster refuses `concurrency=0`.
+    /// Sets a limit on the number of parts that the cluster runs at the same
+    /// time: the
+    /// [`concurrency`](https://ytsaurus.tech/docs/en/api/commands#execute_batch)
+    /// of the command. A smaller value prevents the use of all of a request
+    /// rate limit. When it is not set, the client sends nothing and the
+    /// cluster default of 50 applies. Zero becomes one, because the cluster
+    /// refuses `concurrency=0`.
     ///
-    /// The option setters take `self` and chain off the constructor; the part
-    /// adders take `&mut self`, for use in a loop:
+    /// The option setters get `self` and chain from the constructor. The
+    /// methods that add parts get `&mut self`, for use in a loop:
     ///
     /// ```
     /// # use ytsaurus_client::BatchRequest;
@@ -167,26 +178,27 @@ impl BatchRequest {
         self
     }
 
-    /// Caps how many parts travel in one HTTP request. A bigger batch is split
-    /// client-side into requests sent one after another, with the results
-    /// stitched back in order.
+    /// Sets a limit on the number of parts in one HTTP request. The client
+    /// splits a larger batch into requests that it sends one after the
+    /// other, and puts the results together in sequence.
     ///
-    /// Unset, it is `concurrency × 5`, 250 at the default concurrency: the C++
-    /// client's `BatchPartMaxSize`. A piece that fails wholesale fails
-    /// [`Client::execute_batch`](crate::Client::execute_batch) with the earlier
-    /// pieces already run. Zero is clamped to one.
+    /// When it is not set, the limit is `concurrency × 5`, which is 250 at
+    /// the default concurrency: the `BatchPartMaxSize` of the C++ client. If
+    /// a request gives an error for all its parts,
+    /// [`Client::execute_batch`](crate::Client::execute_batch) gives an
+    /// error, and the requests before it ran. Zero becomes one.
     #[must_use]
     pub fn with_max_part_size(mut self, parts: usize) -> Self {
         self.max_part_size = Some(parts.max(1));
         self
     }
 
-    /// Adds a `create`, as [`Client::create`](crate::Client::create) sends it:
-    /// parents are created and an existing node is accepted.
+    /// Adds a `create`, as [`Client::create`](crate::Client::create) sends
+    /// it: the cluster makes the parents and accepts a node that is there.
     ///
-    /// The part answers `{node_id=…}`. Because it sends `ignore_existing`, an
-    /// existing node answers with the old node's id; a schema needs
-    /// [`BatchRequest::create_table`].
+    /// The part answers `{node_id=…}`. Because the part sends
+    /// `ignore_existing`, a node that is there answers with its own ID. A
+    /// schema must use [`BatchRequest::create_table`].
     pub fn create(&mut self, node_type: &str, path: &str) -> &mut Self {
         self.push(
             "create",
@@ -202,15 +214,17 @@ impl BatchRequest {
         )
     }
 
-    /// Adds a table creation with a schema, as
-    /// [`Client::create_table`](crate::Client::create_table) sends it: the
-    /// schema inside `attributes`, and no `ignore_existing`, so the part fails
-    /// on an existing path instead of keeping the old schema under an `Ok`.
+    /// Adds a `create` of a table with a schema, as
+    /// [`Client::create_table`](crate::Client::create_table) sends it. The
+    /// schema is in `attributes`, and there is no `ignore_existing`. Thus the
+    /// part gives an error on a path that is there, and does not keep the
+    /// schema of that path with an `Ok`.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if the schema is one the cluster would
-    /// refuse, checked when the part is built rather than after a round trip.
+    /// Returns [`ClientError::Config`] for a schema that the cluster does not
+    /// accept. The client does the check when the method makes the part, not
+    /// after a round trip.
     pub fn create_table(&mut self, path: &str, schema: &TableSchema) -> Result<&mut Self> {
         schema
             .validate()
@@ -233,8 +247,8 @@ impl BatchRequest {
         ))
     }
 
-    /// Adds an `exists`, as [`Client::exists`](crate::Client::exists). The part
-    /// answers `{value=%true}` or `{value=%false}`.
+    /// Adds an `exists`, as [`Client::exists`](crate::Client::exists). The
+    /// part answers `{value=%true}` or `{value=%false}`.
     pub fn exists(&mut self, path: &str) -> &mut Self {
         self.push(
             "exists",
@@ -245,8 +259,8 @@ impl BatchRequest {
         )
     }
 
-    /// Adds a `get` — as [`Client::get`](crate::Client::get). The part's
-    /// answer is `{value=…}`.
+    /// Adds a `get`, as [`Client::get`](crate::Client::get). The answer of
+    /// the part is `{value=…}`.
     pub fn get(&mut self, path: &str) -> &mut Self {
         self.push(
             "get",
@@ -258,8 +272,9 @@ impl BatchRequest {
     }
 
     /// Adds a `list`, as [`Client::list`](crate::Client::list). The part
-    /// answers `{value=[…]}`, unsorted and not checked for the `incomplete`
-    /// marker that [`Client::list`](crate::Client::list) refuses.
+    /// answers `{value=[…]}`. The list is not sorted, and the client does no
+    /// check for the `incomplete` marker that
+    /// [`Client::list`](crate::Client::list) refuses.
     pub fn list(&mut self, path: &str) -> &mut Self {
         self.push(
             "list",
@@ -270,8 +285,8 @@ impl BatchRequest {
         )
     }
 
-    /// Adds a `remove` — as [`Client::remove`](crate::Client::remove): the
-    /// node must exist, and a map node must be empty.
+    /// Adds a `remove`, as [`Client::remove`](crate::Client::remove): the
+    /// node must be there, and a map node must be empty.
     pub fn remove(&mut self, path: &str) -> &mut Self {
         self.push(
             "remove",
@@ -286,7 +301,7 @@ impl BatchRequest {
         )
     }
 
-    /// Adds a `remove` of a whole subtree, absent included — as
+    /// Adds a `remove` of a full subtree, also when the subtree is absent, as
     /// [`Client::remove_tree`](crate::Client::remove_tree).
     pub fn remove_tree(&mut self, path: &str) -> &mut Self {
         self.push(
@@ -303,8 +318,9 @@ impl BatchRequest {
     }
 
     /// Adds a `set` of one attribute, as
-    /// [`Client::set_attribute`](crate::Client::set_attribute) does. The value
-    /// travels as the part's `input`, and the part answers `{output={}}`.
+    /// [`Client::set_attribute`](crate::Client::set_attribute) does. The
+    /// value goes as the `input` of the part, and the part answers
+    /// `{output={}}`.
     pub fn set_attribute(&mut self, path: &str, name: &str, value: YsonValue) -> &mut Self {
         self.push(
             "set",
@@ -315,26 +331,28 @@ impl BatchRequest {
         )
     }
 
-    /// Adds a command this crate does not model, as
-    /// [`Client::raw_command`](crate::Client::raw_command) sends one outside a
-    /// batch.
+    /// Adds a command that this crate has no typed method for, as
+    /// [`Client::raw_command`](crate::Client::raw_command) sends one that is
+    /// not in a batch.
     ///
-    /// A batch with a raw part is sent once, whatever the retry policy: the
-    /// command may mutate where no mutation cache covers it.
-    /// [`BatchRequest::raw_with`] declares otherwise. `input` is the value of a
-    /// structured-input command, as in [`BatchRequest::set_attribute`]; other
-    /// commands pass `None`.
+    /// The client sends a batch with a raw part one time, for each retry
+    /// policy: the command possibly mutates where no mutation cache includes
+    /// it. [`BatchRequest::raw_with`] can give a different class. `input` is
+    /// the value of a command with structured input, as in
+    /// [`BatchRequest::set_attribute`]. Other commands pass `None`.
     ///
-    /// A name the cluster does not know fails the whole batch with HTTP 400 and
-    /// no per-part results, and the other parts still run. A batch refused while
-    /// its parameters are parsed runs nothing. See
-    /// [Batched commands](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands).
+    /// A name that the cluster does not know stops the full batch with HTTP
+    /// 400 and no results for the parts. The other parts run. A batch
+    /// that the cluster refuses while it parses the parameters runs nothing
+    /// (refer to
+    /// [Batched commands](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands)).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if `command` is not a bare command name,
-    /// if `params` is not a YSON dict, or if the cluster will not take `command`
-    /// as a part (the rule is on [`BatchRequest::raw_with`]).
+    /// Returns [`ClientError::Config`] if `command` is not a bare command
+    /// name or if `params` is not a YSON map. Also returns it if the cluster
+    /// does not accept `command` as a part (the rule is in
+    /// [`BatchRequest::raw_with`]).
     pub fn raw(
         &mut self,
         command: &str,
@@ -344,28 +362,29 @@ impl BatchRequest {
         self.raw_with(command, params, input, Repeatable::Never)
     }
 
-    /// As [`BatchRequest::raw`], saying how the part may be repeated.
+    /// As [`BatchRequest::raw`], with the retry class of the part.
     ///
-    /// The batch retries as its most cautious part, so one `raw` part
-    /// ([`Repeatable::Never`]) makes the whole batch send-once. A raw read such
-    /// as `check_permission` is [`Repeatable::Freely`].
-    /// [`Repeatable::WithMutationId`] needs a command the master's mutation
-    /// cache covers, which a scheduler command is not; prefer
-    /// [`Repeatable::Never`] when in doubt.
+    /// The retry class of the batch is that of its strictest part. Thus one
+    /// `raw` part ([`Repeatable::Never`]) makes the client send the full
+    /// batch one time. A raw read, for example `check_permission`, is
+    /// [`Repeatable::Freely`]. [`Repeatable::WithMutationId`] is only for a
+    /// command that the mutation cache of the master includes, and a
+    /// scheduler command is not one. [`Repeatable::Never`] is the safe class
+    /// when the class is not known.
     ///
     /// # Errors
     ///
     /// As [`BatchRequest::raw`], and [`ClientError::Config`] when:
     ///
-    /// - `repeatable` is [`Repeatable::Heavy`]: it asks for a heavy proxy, and a
-    ///   batch does not go to one;
-    /// - the cluster refuses `command` as a part: its registered output type is
-    ///   `tabular` or `binary`, or its input type `binary`, as for `select_rows`
-    ///   and `lookup_rows`. The list is one cluster's registry, so the cluster
-    ///   may still refuse a name it lacks;
-    /// - `command` moves bulk data, such as `write_table` or `insert_rows`: the
-    ///   cluster takes it, but its input would travel inline in the batch body
-    ///   to a light proxy.
+    /// - `repeatable` is [`Repeatable::Heavy`]. It asks for a heavy proxy
+    ///   and a batch does not go to one.
+    /// - The cluster refuses `command` as a part. Its registered output type
+    ///   is `tabular` or `binary`, or its input type is `binary`, as for
+    ///   `select_rows` and `lookup_rows`. The list is the registry of one
+    ///   cluster, so the cluster can refuse a name that is not in the list.
+    /// - `command` moves bulk data, for example `write_table` or
+    ///   `insert_rows`. The cluster accepts it, but its input goes inline in
+    ///   the batch body to a control proxy.
     pub fn raw_with(
         &mut self,
         command: &str,
@@ -410,22 +429,22 @@ impl BatchRequest {
         let kind = match repeatable {
             Repeatable::Freely => PartKind::Read,
             Repeatable::WithMutationId => PartKind::MasterMutation,
-            // `Never`, and any class a later release names: the batch is sent
-            // once, which is the answer that is safe for all of them.
+            // `Never`, and each class that a subsequent release adds: the
+            // client sends the batch one time, which is safe for all of them.
             _ => PartKind::Raw,
         };
         Ok(self.push(command, params, input, kind, Output::Unchecked))
     }
 
-    /// How many parts the batch holds.
+    /// The number of parts in the batch.
     #[must_use]
     pub fn len(&self) -> usize {
         self.parts.len()
     }
 
-    /// Whether the batch holds no parts. An empty batch is refused by
-    /// [`Client::execute_batch`](crate::Client::execute_batch) rather than
-    /// sent.
+    /// Tells if the batch has no parts.
+    /// [`Client::execute_batch`](crate::Client::execute_batch) refuses an
+    /// empty batch and does not send it.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
@@ -449,8 +468,9 @@ impl BatchRequest {
         self
     }
 
-    /// The parts, for [`Client::execute_batch`](crate::Client::execute_batch)
-    /// to chunk and send.
+    /// The parts, which
+    /// [`Client::execute_batch`](crate::Client::execute_batch) divides into
+    /// groups and sends.
     pub(crate) fn parts(&self) -> &[BatchPart] {
         &self.parts
     }
@@ -460,8 +480,9 @@ impl BatchRequest {
         self.concurrency
     }
 
-    /// How many parts one HTTP request may carry — the caller's cap, or the
-    /// C++ client's `concurrency × 5` when there is none.
+    /// The maximum number of parts in one HTTP request. It is the limit of
+    /// the caller, or the `concurrency × 5` of the C++ client when there is
+    /// no limit.
     pub(crate) fn max_part_size(&self) -> usize {
         self.max_part_size.unwrap_or_else(|| {
             usize::try_from(self.concurrency.unwrap_or(DEFAULT_CONCURRENCY))
@@ -471,9 +492,10 @@ impl BatchRequest {
         })
     }
 
-    /// How the whole batch may be repeated: as its most cautious part. Reads
-    /// repeat freely; a modelled mutation repeats under a mutation id the driver
-    /// spreads over the parts; a raw part is sent once.
+    /// How the client can send the full batch again: as its strictest part.
+    /// Reads have no limit. A mutation with a typed method goes again with a
+    /// mutation ID, from which the driver makes the IDs of the parts. The
+    /// client sends a raw part one time.
     pub(crate) fn repeatable(&self) -> Repeatable {
         if self.parts.iter().any(|part| part.kind == PartKind::Raw) {
             return Repeatable::Never;
@@ -489,12 +511,13 @@ impl BatchRequest {
     }
 }
 
-/// Renders one chunk of parts as `execute_batch`'s parameters.
+/// Gives one group of parts as the parameters of `execute_batch`.
 ///
-/// The bound `transaction` is stamped into each part, because the cluster
-/// silently drops an envelope `transaction_id` (`TExecuteBatchOptions` has no
-/// transactional half). A part naming its own transaction, or a command on the
-/// no-transaction list, is left alone.
+/// The function puts the bound `transaction` into each part, because the
+/// cluster drops a `transaction_id` of the envelope and gives no error
+/// (`TExecuteBatchOptions` has no transactional half). The function does not
+/// change a part that names its own transaction, or a command on the
+/// no-transaction list.
 pub(crate) fn render_chunk(
     parts: &[BatchPart],
     concurrency: Option<i64>,
@@ -532,7 +555,7 @@ pub(crate) fn render_chunk(
         })
 }
 
-/// Whether a part's parameters already name a transaction of their own.
+/// Tells if the parameters of a part name a transaction of their own.
 fn names_transaction(parameters: &YsonValue) -> bool {
     matches!(
         &parameters.node,
@@ -540,17 +563,19 @@ fn names_transaction(parameters: &YsonValue) -> bool {
     )
 }
 
-/// Reads one chunk's `{results=[…]}` into per-part `Result`s: one item per
-/// part, in send order (`TRequestExecutor::OnResponse` in the driver).
+/// Reads the `{results=[…]}` of one group into a `Result` for each part: one
+/// item for each part, in the send sequence (`TRequestExecutor::OnResponse`
+/// in the driver).
 ///
-/// - `{error={…}}`: the part failed, with a YTsaurus error document;
-/// - `{output={…}}`: the part's own v4 answer, `{}` for `set` and `remove`;
-/// - `{}`: success with no `output`, which no modelled command sends on v4;
-///   accepted only for an [`Output::Unchecked`] part.
+/// - `{error={…}}`: the part gave an error, with a YTsaurus error document.
+/// - `{output={…}}`: the v4 answer of the part, `{}` for `set` and `remove`.
+/// - `{}`: success with no `output`, which no command with a typed method
+///   sends on v4. The function accepts it only for an [`Output::Unchecked`]
+///   part.
 ///
-/// Any other shape, or a count that differs from the parts sent, is refused as
-/// [`ClientError::Decode`]: pairing answers with the wrong parts would hand
-/// callers each other's results.
+/// The function refuses each other structure, and a count that is different
+/// from the number of sent parts, as [`ClientError::Decode`]. If answers go
+/// with incorrect parts, callers get the results of other callers.
 pub(crate) fn parse_results(body: &[u8], parts: &[BatchPart]) -> Result<Vec<Result<YsonValue>>> {
     let envelope: YsonValue =
         ytsaurus_yson::from_slice(body, YsonFormat::Text).map_err(|e| ClientError::Decode {
@@ -592,9 +617,10 @@ pub(crate) fn parse_results(body: &[u8], parts: &[BatchPart]) -> Result<Vec<Resu
     items.iter().zip(parts).map(part_result).collect()
 }
 
-/// One item of `results`. A [`Output::Keyed`] success is held to its key in
-/// whatever wrapper it arrives: a `create` without `node_id` would make the
-/// `answer["node_id"]` this crate teaches panic in the caller.
+/// One item of `results`. For a [`Output::Keyed`] success, the function makes
+/// sure of the key in each wrapper that the success comes in. A `create`
+/// without `node_id` makes the `answer["node_id"]` that the documentation of
+/// this crate shows panic in the caller.
 fn part_result((item, part): (&YsonValue, &BatchPart)) -> Result<Result<YsonValue>> {
     let command = &part.command;
 
@@ -620,8 +646,9 @@ fn part_result((item, part): (&YsonValue, &BatchPart)) -> Result<Result<YsonValu
             ))),
             _ => Ok(Ok(output.clone())),
         },
-        // Success with no `output` key at all. No modelled command answers
-        // this way on v4; a raw part's command may be registered null-output.
+        // Success with no `output` key. No command with a typed method
+        // answers so on v4. The command of a raw part is possibly registered
+        // with null output.
         (None, None, 0) if part.output == Output::Unchecked => Ok(Ok(yson_build::empty_map())),
         (None, None, 0) => Err(refused(format!(
             "{command}: a part answered with an empty result, which means \"no \
@@ -640,7 +667,7 @@ fn part_result((item, part): (&YsonValue, &BatchPart)) -> Result<Result<YsonValu
     }
 }
 
-/// A response shape this parser refuses to guess about.
+/// A response structure that this parser does not try to interpret.
 fn refused(reason: String) -> ClientError {
     ClientError::Decode {
         command: "execute_batch".to_owned(),
@@ -648,9 +675,9 @@ fn refused(reason: String) -> ClientError {
     }
 }
 
-/// Builds a part's failure from its YSON error document, outer plus innermost
-/// message, as [`ClientError::from_yt_error`] does for the JSON header. `raw`
-/// keeps the whole document as YSON text.
+/// Makes the error of a part from its YSON error document, with the outer
+/// message and the innermost message. [`ClientError::from_yt_error`] does the
+/// same for the JSON header. `raw` keeps the full document as YSON text.
 fn part_error(command: &str, document: &YsonValue) -> ClientError {
     let code = field(document, b"code")
         .and_then(YsonValue::as_i64)
@@ -672,7 +699,7 @@ fn part_error(command: &str, document: &YsonValue) -> ClientError {
     }
 }
 
-/// One field of a YSON dict, or nothing where it is not a dict.
+/// One field of a YSON map, or nothing when the value is not a YSON map.
 fn field<'a>(value: &'a YsonValue, key: &[u8]) -> Option<&'a YsonValue> {
     match &value.node {
         YsonNode::Map(m) => m.get(key),
@@ -680,8 +707,9 @@ fn field<'a>(value: &'a YsonValue, key: &[u8]) -> Option<&'a YsonValue> {
     }
 }
 
-/// Walks `inner_errors` to the deepest message — the YSON twin of the JSON
-/// walk in `error.rs`, kept in step with it.
+/// Goes through `inner_errors` to the deepest message. It is the YSON
+/// equivalent of the JSON function in `error.rs`, and the two must stay the
+/// same.
 fn innermost_message(document: &YsonValue) -> Option<String> {
     let inner = field(document, b"inner_errors")?;
     let YsonNode::List(errors) = &inner.node else {
@@ -698,9 +726,9 @@ mod tests {
     use super::*;
     use crate::schema::{Column, ColumnType};
 
-    /// Captured from a local cluster: one batch, four parts, two of them
-    /// failed — a `create` over an existing node, a `set` with input, a
-    /// `get`, and a `remove` of nothing.
+    /// Recorded from a local cluster: one batch with four parts, and two of
+    /// them gave an error. The parts are a `create` on a node that is there,
+    /// a `set` with input, a `get`, and a `remove` of an absent node.
     const ONE_FAILS_REST_SUCCEED: &[u8] = br#"{"results"=[{"error"={"code"=501;"message"="Node //tmp/impl-batch-a already exists";"attributes"={"host"="localhost";};};};{"output"={};};{"output"={"value"="table";};};{"error"={"code"=500;"message"="Node //tmp has no child with key \"impl-batch-nothing-here\"";"attributes"={"host"="localhost";};};};];}"#;
 
     fn four_parts() -> BatchRequest {
@@ -721,13 +749,14 @@ mod tests {
         assert!(results[0].is_err() && results[3].is_err());
         assert!(results[1].is_ok() && results[2].is_ok());
 
-        // The success carries the part's own envelope, keyed by what that
+        // The success has the envelope of the part, with the key that the
         // command returns.
         assert_eq!(
             results[2].as_ref().expect("a get succeeded")["value"].as_str(),
             Some("table")
         );
-        // A `set` succeeds with an empty envelope, not with an absent one.
+        // The success of a `set` has an empty envelope, not an absent
+        // envelope.
         assert_eq!(
             results[1].as_ref().expect("a set succeeded"),
             &yson_build::empty_map()
@@ -736,8 +765,8 @@ mod tests {
 
     #[test]
     fn a_part_error_flattens_like_every_other_cluster_error() {
-        // Captured from a local cluster: a `get` on a missing path, where the
-        // outer message is a category and the cause is one level down.
+        // Recorded from a local cluster: a `get` on an absent path. The outer
+        // message is a category and the cause is one level down.
         let document = ytsaurus_yson::from_slice(
             br#"{"code"=500;"message"="Error resolving path //tmp/impl-batch-nothing/@x";"inner_errors"=[{"code"=500;"message"="Node //tmp has no child with key \"impl-batch-nothing\"";};];}"#,
             YsonFormat::Text,
@@ -762,7 +791,7 @@ mod tests {
             "Error resolving path //tmp/impl-batch-nothing/@x: \
              Node //tmp has no child with key \"impl-batch-nothing\""
         );
-        // The whole document survives, in the shape it arrived.
+        // The full document stays, in the structure in which it came.
         assert!(raw.contains("inner_errors"), "{raw}");
     }
 
@@ -804,12 +833,12 @@ mod tests {
 
     #[test]
     fn an_empty_item_is_a_success_with_nothing_to_say() {
-        // The documented shape for a null-output part — the reference's own
-        // example answers a `set` with `{ }`. No modelled command answers
-        // that way on v4 (`set` and `remove` both answer `{output={}}`), so
-        // the arm stands for a raw part whose command may be registered
-        // null-output on some version — and for `set`/`remove`, which have no
-        // key to be held to either way.
+        // The documented structure for a part with null output: the example
+        // of the reference answers a `set` with `{ }`. No command with a
+        // typed method answers so on v4 (`set` and `remove` each answer
+        // `{output={}}`). Thus the arm is for a raw part with a command that
+        // is possibly registered with null output on some version. It is
+        // also for `set` and `remove`, which have no key to make sure of.
         let mut batch = BatchRequest::new();
         batch.set_attribute("//tmp/t", "note", yson_build::string("x"));
 
@@ -822,10 +851,10 @@ mod tests {
 
     #[test]
     fn a_keyed_part_is_held_to_its_key_however_the_answer_is_wrapped() {
-        // The scenario the check exists for, in the shape a v4 cluster can
-        // really produce. `{output={}}` is a legitimate success for `set` and
-        // `remove` on v4 — measured — so a guard that only refused a bare
-        // `{}` would wave this through and panic one frame away at
+        // The case that the check is for, in the structure that a v4 cluster
+        // can give. `{output={}}` is a correct success for `set` and
+        // `remove` on v4 (measured). Thus a guard that refuses only a bare
+        // `{}` accepts this answer, and a panic occurs one frame away at
         // `answer["node_id"]`.
         for (build, key) in [
             (
@@ -870,14 +899,14 @@ mod tests {
                 assert!(error.to_string().contains(key), "{error}");
             }
 
-            // And the real answer still passes.
+            // And the real answer passes.
             let good = format!(r#"{{"results"=[{{"output"={{"{key}"="x"}}}}]}}"#);
             let results = parse_results(good.as_bytes(), batch.parts()).expect("parses");
             assert!(results[0].is_ok(), "{results:?}");
         }
 
-        // `set` and `remove` have no key to be held to: their v4 success is
-        // an empty `output`, so anything is taken as it comes.
+        // `set` and `remove` have no key to make sure of. Their v4 success
+        // is an empty `output`, so the function accepts each answer.
         let mut nulls = BatchRequest::new();
         nulls
             .set_attribute("//tmp/t", "note", yson_build::string("x"))
@@ -892,11 +921,12 @@ mod tests {
 
     #[test]
     fn an_empty_result_is_refused_for_a_part_whose_success_has_a_value() {
-        // `{}` means the driver wrote no `output` key, which it does only for
-        // a command whose output type is Null. A `create` answering that way
-        // is a shape from nowhere, and reading it as an empty success hands
-        // the caller a map with no `node_id` in it — which the access this
-        // crate teaches, `answer["node_id"]`, then panics on.
+        // `{}` means that the driver wrote no `output` key, which it does
+        // only for a command with the output type Null. A `create` that
+        // answers so has a structure with no source. If the function reads
+        // it as an empty success, the caller gets a map with no `node_id`.
+        // Then `answer["node_id"]`, which the documentation of this crate
+        // shows, panics.
         for build in [
             (|batch: &mut BatchRequest| {
                 batch.create("table", "//tmp/t");
@@ -921,9 +951,10 @@ mod tests {
             assert!(error.to_string().contains("shape from nowhere"), "{error}");
         }
 
-        // The parts with no key to be held to still answer bare: `set` and
-        // `remove`, whose v4 success is measurably an empty `output`, and a
-        // raw part, whose shape only its caller knows.
+        // The parts with no key to make sure of can answer bare. One group
+        // is `set` and `remove`, for which the measured v4 success is an
+        // empty `output`. The other is a raw part, of which only its caller
+        // knows the structure.
         let mut nulls = BatchRequest::new();
         nulls
             .set_attribute("//tmp/t", "note", yson_build::string("x"))
@@ -943,13 +974,14 @@ mod tests {
 
     #[test]
     fn a_heavy_command_cannot_be_a_part_however_it_is_classified() {
-        // The cluster fails the *whole* batch over a command whose data types
-        // it will not take as a part — so the other parts would lose their
-        // answers to a mistake this list can catch before the socket. The
-        // rule is the data types and not `isHeavy`: `select_rows` and
-        // `lookup_rows` are the ones a caller would plausibly try to batch,
-        // and both were measured being refused with `inappropriate output
-        // type "tabular"` while a `create` beside them applied anyway.
+        // The cluster stops the full batch with an error for a command with
+        // data types that it does not accept as a part. Thus the other parts
+        // do not get their answers, because of an error that this list can
+        // find before the socket. The rule is the data types and not
+        // `isHeavy`. A caller possibly tries to put `select_rows` and
+        // `lookup_rows` in a batch. Measured: the cluster refused the two
+        // with `inappropriate output type "tabular"`, and a `create` in the
+        // same batch applied.
         for refused in [
             "write_table",
             "read_table",
@@ -975,7 +1007,7 @@ mod tests {
             );
             assert!(batch.is_empty(), "a refused part must not be half-added");
 
-            // And claiming a class for it does not make it acceptable.
+            // And a declared class does not make it acceptable.
             assert!(
                 batch
                     .raw_with(refused, yson_build::empty_map(), None, Repeatable::Freely)
@@ -984,10 +1016,10 @@ mod tests {
             );
         }
 
-        // A command the cluster *does* take as a part is not refused for
-        // being registered heavy: `get_job_spec` is `is_heavy: true` and was
-        // measured coming back as an ordinary per-part error, not a
-        // whole-batch failure.
+        // The client does not refuse a command that the cluster accepts as a
+        // part because the command is registered heavy. `get_job_spec` is
+        // `is_heavy: true`. Measured: it came back as a usual error of one
+        // part, not as an error of the full batch.
         let mut fine = BatchRequest::new();
         fine.raw(
             "get_job_spec",
@@ -997,7 +1029,7 @@ mod tests {
         .expect("a heavy command the cluster takes as a part");
         assert_eq!(fine.len(), 1);
 
-        // `Heavy` is not a class a part can have at all, whatever it names.
+        // `Heavy` is not a class that a part can have, for each command.
         let mut batch = BatchRequest::new();
         let error = batch
             .raw_with(
@@ -1031,8 +1063,8 @@ mod tests {
         .expect("a fine command name");
         assert_eq!(raw.repeatable(), Repeatable::Never);
 
-        // A caller who knows the command's registry bits says so, and one raw
-        // *read* no longer costs an all-read batch its retry.
+        // A caller that knows the registry bits of the command says so. Then
+        // one raw read does not remove the retry of a batch of reads.
         let mut vouched = BatchRequest::new();
         vouched.exists("//tmp/a");
         vouched
@@ -1045,8 +1077,8 @@ mod tests {
             .expect("a fine command name");
         assert_eq!(vouched.repeatable(), Repeatable::Freely);
 
-        // And a raw light mutation the master's cache covers keeps the batch
-        // replayable rather than demoting it to send-once.
+        // And a raw light mutation that the cache of the master includes
+        // keeps the batch replayable. The batch does not become send-once.
         vouched
             .raw_with(
                 "concatenate",
@@ -1106,7 +1138,8 @@ mod tests {
             3,
             "an explicit part size wins"
         );
-        // Zero would loop forever; it is clamped as RetryPolicy clamps.
+        // Zero causes a loop with no end. The value becomes one, as in
+        // RetryPolicy.
         assert_eq!(BatchRequest::new().with_max_part_size(0).max_part_size(), 1);
         assert_eq!(
             BatchRequest::new().with_concurrency(0).concurrency(),
@@ -1144,12 +1177,12 @@ mod tests {
             panic!("requests is a list");
         };
 
-        // The create is stamped with the client's transaction.
+        // The `create` gets the transaction of the client.
         assert_eq!(
             requests[0]["parameters"]["transaction_id"].as_str(),
             Some("3-5d231-10001-db88")
         );
-        // A command with no transaction to be in is left alone.
+        // A command that cannot be in a transaction does not change.
         assert!(
             field(&requests[1]["parameters"], b"transaction_id").is_none(),
             "get_operation takes no transaction"

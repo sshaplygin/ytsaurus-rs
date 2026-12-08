@@ -1,12 +1,16 @@
-//! `detach`: hand a live transaction to another client.
+//! `detach`: gives a live transaction to a different client.
 //!
-//! One client starts a transaction, creates a table only it can see, and
-//! detaches: the handle is gone and the transaction is not. A second client —
-//! standing in for another process — attaches by id, keeps it alive past its
-//! own timeout, and commits it; only then does the table exist for anyone
-//! else. The other half of the contract is checked too: an *attached* handle
-//! dropped mid-work leaves the transaction running, where a *started* one
-//! dropped mid-work still aborts it.
+//! One client starts a transaction, makes a table that is available only to
+//! this client, and detaches. After that the handle is not there, but the
+//! transaction is. A second client, which has the function of a different
+//! process, attaches by ID. It keeps the transaction alive for longer than
+//! the timeout of the transaction, and commits it. Only then is the table
+//! available to other clients.
+//!
+//! The example also does a check of the other part of the contract. When the
+//! code drops an attached handle during the work, the transaction continues.
+//! When the code drops a started handle during the work, the handle aborts
+//! the transaction.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -18,14 +22,15 @@ use std::time::{Duration, Instant};
 
 use ytsaurus_client::{Client, ClientError};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_detach";
 
-/// A transaction short enough that whoever holds it must really be pinging.
+/// A transaction with a short timeout, thus its owner must really send pings.
 const SHORT: Duration = Duration::from_secs(3);
 
-/// How long the second client holds it — several timeouts' worth, so the
-/// commit succeeding proves the attached handle's pings did the keeping alive.
+/// The time for which the second client holds the transaction. It is more
+/// than two times `SHORT`. Thus, if the commit succeeds, the pings of the
+/// attached handle kept the transaction alive.
 const HELD: Duration = Duration::from_secs(7);
 
 fn main() -> ExitCode {
@@ -40,7 +45,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), ClientError> {
     let first = Client::from_env()?;
-    let second = Client::from_env()?; // its own connections, like another process
+    let second = Client::from_env()?; // its own connections, as a different process has
 
     step("Preparing Cypress");
     first.remove_tree(BASE)?;
@@ -56,7 +61,7 @@ fn run() -> Result<(), ClientError> {
     let tx = first.start_transaction_with(SHORT)?;
     tx.create("table", &staging)?;
     check("the transaction sees its table", tx.exists(&staging)?)?;
-    let id = tx.detach(); // the handle ends here; the transaction does not
+    let id = tx.detach(); // the handle ends here, but the transaction does not
     println!("   detached {id}");
     check(
         "the first client no longer sees the table",
@@ -75,8 +80,8 @@ fn run() -> Result<(), ClientError> {
         HELD.as_secs()
     ));
     std::thread::sleep(HELD);
-    // Nothing here pings: if the attached handle's thread did not, the
-    // transaction would have expired and the commit below would fail with
+    // Nothing here sends a ping. If the thread of the attached handle sends
+    // no pings, the transaction expires, and the commit below gives the error
     // `No such transaction`.
     attached.commit()?;
     check(
@@ -95,7 +100,7 @@ fn run() -> Result<(), ClientError> {
     {
         let attached = second.attach_transaction(&orphan)?;
         attached.ping()?;
-    } // dropped here — attached, so this detaches rather than aborts
+    } // dropped here: an attached handle detaches and does not abort
     second.ping_transaction(&orphan)?;
     done("still answers a ping after the attached handle dropped");
 
@@ -114,7 +119,7 @@ fn run() -> Result<(), ClientError> {
     let watched = {
         let tx = first.start_transaction()?;
         tx.id().to_owned()
-    }; // dropped here — started, so this aborts
+    }; // dropped here: a started handle aborts
     match second.ping_transaction(&watched) {
         Ok(()) => {
             return Err(ClientError::Config(

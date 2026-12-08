@@ -1,20 +1,20 @@
-//! Between the neutral row model and the wire format.
+//! The conversion between the neutral row model and the wire format.
 //!
-//! The interface names columns; the wire numbers them and resolves the numbers
-//! through a name table. Everything awkward about this module comes from that
-//! one difference, and it is worth keeping in one place rather than spreading
-//! through the client.
+//! The interface gives names to columns. The wire gives numbers to columns
+//! and resolves the numbers through a name table. All the complexity of this
+//! module comes from that one difference. One module has that complexity, so
+//! that it is not in many places of the client.
 
 use bytes::Bytes;
 use ytsaurus_api::{Error as ApiError, Result as ApiResult, Row, Value};
 
 use crate::wire::{self, UnversionedValue};
 
-/// Turns a named row into a wire row, numbering its values by `columns`.
+/// Changes a named row into a wire row, with value numbers from `columns`.
 ///
-/// A column the name table does not mention is an error rather than a silent
-/// omission: the row would reach the cluster missing a field the caller
-/// believed they had written.
+/// A column that the name table does not contain is an error and not a
+/// silent omission. Without the error, the row arrives at the cluster without
+/// a field that the caller thinks is there.
 pub fn row_to_wire(row: &Row, columns: &[String]) -> ApiResult<wire::Row> {
     let mut values = Vec::with_capacity(row.len());
     for (name, value) in row.columns() {
@@ -38,11 +38,10 @@ pub fn row_to_wire(row: &Row, columns: &[String]) -> ApiResult<wire::Row> {
     Ok(values)
 }
 
-/// Turns a wire row back into a named one, resolving ids through `columns`.
+/// Changes a wire row into a named row, and resolves IDs through `columns`.
 ///
-/// An id the name table does not cover is reported rather than dropped —
-/// silently losing a column would be indistinguishable from the cluster not
-/// having sent it.
+/// An ID that the name table does not contain is an error. A silent drop of
+/// the column looks the same as a cluster that did not send the column.
 pub fn row_from_wire(row: &wire::Row, columns: &[String]) -> ApiResult<Row> {
     let mut named = Row::new();
     for value in row {
@@ -61,14 +60,16 @@ pub fn row_from_wire(row: &wire::Row, columns: &[String]) -> ApiResult<Row> {
     Ok(named)
 }
 
-/// A `Value::Any` is written as [`Value::to_yson`] makes it: checked to be one
-/// YSON value without top-level attributes or a repeated map key, binary or
-/// text, and sent as canonical binary YSON, the bytes the HTTP proxy would
-/// store for it. The wire would carry anything as length-prefixed bytes; the
-/// cluster would refuse bad ones only after a round trip.
+/// Writes a `Value::Any` as [`Value::to_yson`] makes it. The value must be
+/// one YSON value, binary or text, without top-level attributes and without
+/// a repeated map key. The function sends it as canonical binary YSON, which
+/// are the bytes that the HTTP proxy stores for it. The wire accepts all
+/// length-prefixed bytes, and the cluster refuses bad bytes only after a
+/// round trip.
 ///
-/// A scalar is sent typed, whatever the column's type: the client has no
-/// schema. The proxy refuses a typed scalar in an `any` column with 307.
+/// The function sends a scalar with its type, for each column type: the
+/// client has no schema. The proxy refuses a typed scalar in an `any` column
+/// with 307.
 fn to_wire_value(column: &str, value: &Value) -> ApiResult<wire::Value> {
     Ok(match value {
         Value::Null => wire::Value::Null,
@@ -97,9 +98,9 @@ fn to_wire_value(column: &str, value: &Value) -> ApiResult<wire::Value> {
     })
 }
 
-/// A wire `Any` or `Composite` is YSON, read with [`Value::from_yson`] as the
-/// HTTP client reads the same column: a stored scalar is the scalar, `#` is
-/// null, a list or a map is binary YSON with map keys sorted.
+/// A wire `Any` or `Composite` is YSON. [`Value::from_yson`] reads it, as the
+/// HTTP client reads the same column. A stored scalar is the scalar, and `#`
+/// is null. A list or a map is binary YSON with sorted map keys.
 fn from_wire_value(column: &str, value: &wire::Value) -> ApiResult<Value> {
     Ok(match value {
         wire::Value::Null => Value::Null,
@@ -237,9 +238,10 @@ mod tests {
         }
     }
 
-    /// A scalar read from an `any` column is the scalar, and goes back typed,
-    /// which the proxy refuses for an `any` column with 307. Wrapped with
-    /// `Value::to_yson`, it goes back as the `Any` it was read from.
+    /// A scalar that comes from an `any` column is the scalar, and it goes
+    /// back with its type. The proxy refuses that for an `any` column with
+    /// 307. With `Value::to_yson` around it, the scalar goes back as the
+    /// `Any` that it came from.
     #[test]
     fn a_scalar_read_from_an_any_column_is_written_back_typed_unless_wrapped() {
         let stored = wire::Value::Any(Bytes::from_static(b"\x02\x04"));
@@ -312,8 +314,8 @@ mod tests {
         assert!(error.to_string().contains("column id 99"), "{error}");
     }
 
-    /// `Composite` has no neutral counterpart, and its payload is YSON either
-    /// way: it is read like `Any` rather than dropped.
+    /// `Composite` has no neutral equivalent, and its payload is YSON in the
+    /// two cases. The function reads it as `Any` and does not drop it.
     #[test]
     fn a_composite_value_arrives_as_any_rather_than_vanishing() {
         let wire_row = vec![UnversionedValue::new(

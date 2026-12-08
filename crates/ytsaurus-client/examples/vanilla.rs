@@ -1,12 +1,14 @@
-//! `vanilla`: an operation with no input tables at all.
+//! `vanilla`: an operation with no input tables.
 //!
-//! Three jobs, no input, each computing its own slice of a sum and writing one
-//! row; the rows must add up to the whole sum. The shape for gang jobs,
-//! side-car computation, anything that is not a transformation of a table.
+//! Three jobs with no input. Each job calculates its own part of a sum and
+//! writes one row. The rows must add up to the full sum. This is the shape
+//! for gang jobs, side-car computation, and all work that is not a
+//! transformation of a table.
 //!
-//! It then reads back what the jobs printed, as the Go SDK's `vanilla-example`
-//! does: a vanilla job often has no output table, so stderr is how it reports,
-//! and the cluster keeps stderr for jobs that succeeded as well as failed.
+//! Then the example reads back what the jobs printed, as the
+//! `vanilla-example` of the Go SDK does. A vanilla job frequently has no
+//! output table, thus it reports through stderr. The cluster keeps stderr
+//! for completed jobs and for failed jobs.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -18,16 +20,17 @@ use std::process::ExitCode;
 
 use ytsaurus_client::{Client, ClientError, VanillaSpec, VanillaTask, yson_build};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_vanilla";
 
-/// The worker this launches, as produced by `scripts/build-worker.sh shards`.
+/// The worker that this example starts, as `scripts/build-worker.sh shards`
+/// makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/shards";
 
-/// How many jobs the task runs.
+/// The number of jobs that the task runs.
 const JOBS: i64 = 3;
 
-/// What the jobs are between them adding up: 1 + 2 + … + 1000.
+/// The sum that the jobs calculate together: 1 + 2 + … + 1000.
 const EXPECTED_SUM: i64 = 1_000 * 1_001 / 2;
 const EXPECTED_COUNT: i64 = 1_000;
 
@@ -61,8 +64,9 @@ fn run() -> Result<(), ClientError> {
 
     step(&format!("Running {JOBS} jobs with nothing to read"));
     let spec = VanillaSpec::new(
-        // The job count reaches the worker through its command line: the
-        // cluster tells a job its own cookie but not how many siblings it has.
+        // The job count gets to the worker through its command line. The
+        // cluster tells a job its own cookie, but not the number of the
+        // other jobs.
         VanillaTask::new("shards", format!("./shards {JOBS}"), JOBS)
             .with_local_file_named(&worker.path, &worker.name)
             .with_outputs([format!("{BASE}/results")])
@@ -75,9 +79,10 @@ fn run() -> Result<(), ClientError> {
     done(&format!("operation {id} completed"));
 
     step("Reading back what the jobs printed");
-    // Asked for right after the operation finishes: the controller agent
-    // forgets its jobs soon afterwards, and a cluster with no job archive, such
-    // as a local one, then has nothing left to tell.
+    // The request comes immediately after the operation completes. The
+    // controller agent does not keep its jobs for long after that. A cluster
+    // with no job archive, for example a local cluster, then has no data to
+    // give.
     let jobs = client.list_jobs(&id, None, JOBS as u32)?;
     check(
         &format!("the cluster still lists all {JOBS} jobs"),
@@ -90,13 +95,14 @@ fn run() -> Result<(), ClientError> {
         let text = String::from_utf8_lossy(&stderr);
         let text = text.trim();
         if !text.is_empty() {
-            // A prefix of the id, through `get` because a job id need not be
-            // eight characters.
+            // A prefix of the ID, through `get` because a job ID can have a
+            // length that is not eight characters.
             println!("   {}: {text}", job.id.get(..8).unwrap_or(&job.id));
             spoke += 1;
         }
     }
-    // Stderr is kept for jobs that succeeded too, not only for post-mortems.
+    // The cluster keeps stderr for completed jobs also, not only for the
+    // analysis of failures.
     check(
         &format!("all {JOBS} succeeded and their stderr survived"),
         spoke == JOBS as usize,
@@ -132,10 +138,10 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// One job's row, named as the worker writes it.
+/// The row of one job, with the names that the worker writes.
 ///
-/// The worker's struct also has a `shards` column, which this does not name
-/// and so does not read.
+/// The struct of the worker also has a `shards` column. This struct does not
+/// name it, and thus does not read it.
 #[derive(serde::Deserialize)]
 struct Shard {
     cookie: i64,

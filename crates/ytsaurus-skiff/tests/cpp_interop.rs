@@ -1,15 +1,15 @@
 //! Differential tests against the YTsaurus C++ Skiff implementation.
 //!
-//! The vectors under `tests/skiff-cpp-interop/` were produced by
-//! `library/cpp/skiff` through its Python bindings and read back by the same
-//! C++ parser. Each test asserts both directions: that this crate's encoder
-//! produces those exact bytes, and that its decoder reads them back to the
-//! values the C++ writer was given.
+//! `library/cpp/skiff` made the vectors in `tests/skiff-cpp-interop/` through
+//! its Python bindings, and the same C++ parser read them. Each test asserts
+//! the two directions. The encoder of this crate must give the same bytes.
+//! The decoder of this crate must read those bytes and give the values that
+//! the C++ writer got.
 //!
-//! What the bindings can express is narrower than what the C++ library
-//! implements — no `int8`/`int16`/`int32`, none of the 128- or 256-bit types.
-//! `tests/skiff-cpp-interop/README.md` records exactly where the edge is and
-//! why it is a property of the bindings rather than of the format.
+//! The bindings can express less than the C++ library implements: no `int8`,
+//! `int16` or `int32`, and no 128-bit or 256-bit type.
+//! `tests/skiff-cpp-interop/README.md` records where the limit is. It also
+//! tells why the limit is a property of the bindings and not of the format.
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -38,12 +38,13 @@ fn format(schemas: Vec<Schema>) -> Format {
     Format::new(schemas.into_iter().map(SchemaRef::Inline).collect()).unwrap()
 }
 
-/// Encodes every row and compares the stream with the C++ one, then decodes
+/// Encodes each row and compares the stream with the C++ stream, then decodes
 /// the C++ stream and compares the values.
 ///
-/// Both directions matter and neither implies the other: a shared bug in the
-/// encoder and decoder would round trip happily, and a decoder that ignores a
-/// field would still reproduce a byte-exact stream it never truly read.
+/// The two directions are necessary, and one does not imply the other. A
+/// defect that the encoder and the decoder share gives a correct round trip.
+/// A decoder that ignores a field can also give back a byte-identical stream
+/// that it did not read fully.
 fn assert_matches_cpp(expected: &[u8], schemas: Vec<Schema>, rows: &[(usize, Value)]) {
     let mut encoded = Vec::new();
     for (table_index, row) in rows {
@@ -219,9 +220,9 @@ fn matches_the_cpp_other_columns_corpus_in_both_directions() {
         Schema::named("dense", WireType::Int64),
         Schema::named("$other_columns", WireType::Yson32),
     ]);
-    // The binary YSON map `{extra="hello"; num=3}` exactly as the C++ writer
-    // spells it. This crate carries the payload without interpreting it, so
-    // the assertion is that the framing and the bytes both survive untouched.
+    // The binary YSON map `{extra="hello"; num=3}`, with the same bytes that
+    // the C++ writer gives. This crate does not interpret the payload. Thus
+    // the assertion is that the framing and the bytes stay the same.
     let other_columns = b"\x7b\x01\x0aextra=\x01\x0ahello;\x01\x06num=\x02\x06;\x7d";
     let rows = [(
         0,
@@ -275,13 +276,14 @@ fn matches_the_cpp_system_column_corpus_in_both_directions() {
     );
 }
 
-/// The composite shapes YT's `list`, `struct` and `optional` map onto.
+/// The composite shapes that are the Skiff form of the `list`, `struct` and
+/// `optional` of YT.
 ///
-/// This is the one vector nothing else in the repository can produce. The
-/// Go SDK's codec has no repeated-variant path in either direction, and the
-/// bindings' record layer cannot build one either — only the typed-dataclass
-/// door emits `repeated_variant8`, with tag 0 per item and the `0xFF`
-/// terminator. Phase 3 of the full-support plan builds on exactly this shape.
+/// No other code in the repository can make this vector. The codec of the Go
+/// SDK has no repeated-variant path in the two directions. The record layer
+/// of the bindings also cannot make one. Only the typed-dataclass path writes
+/// `repeated_variant8`, with tag 0 for each item and the `0xFF` terminator.
+/// Phase 3 of the full-support plan uses this shape.
 #[test]
 fn matches_the_cpp_composite_corpus_in_both_directions() {
     let schema = Schema::tuple([
@@ -338,8 +340,8 @@ fn matches_the_cpp_composite_corpus_in_both_directions() {
 
 #[test]
 fn decodes_the_cpp_multiplexed_table_corpus() {
-    // Decode only: the encoder writes one table per stream, exactly as the C++
-    // writer does. Multiplexing is the reader's side of the protocol.
+    // Decode only. The encoder writes one table in each stream, the same as
+    // the C++ writer. Multiplexing is the work of the reader in the protocol.
     let schemas = vec![
         Schema::tuple([Schema::named("a", WireType::Int64)]),
         Schema::tuple([Schema::named("b", WireType::String32)]),
@@ -361,9 +363,9 @@ fn decodes_the_cpp_multiplexed_table_corpus() {
 
 #[test]
 fn resolves_the_cpp_scalar_corpus_through_a_schema_registry() {
-    // The C++ schema parser resolves `$name` against `skiff_schema_registry`
-    // before any byte is read, so a registry reference must decode the same
-    // stream as the inline schema it names.
+    // The C++ schema parser resolves `$name` through `skiff_schema_registry`
+    // before it reads a byte. Thus a registry reference must decode the same
+    // stream as the inline schema that it names.
     let mut registry = BTreeMap::new();
     registry.insert("scalars".to_owned(), scalar_schema());
     let format = Format::from_parts(vec![SchemaRef::Registry("scalars".to_owned())], registry)

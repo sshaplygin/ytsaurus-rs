@@ -12,22 +12,23 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-/// The newtype-struct name [`YsonValue`]'s `Deserialize` asks for. This
-/// crate's [`Deserializer`] answers it by reading the value with
-/// [`crate::tree`], attributes only from `<...>`; any other deserializer
-/// treats it as an ordinary newtype struct.
+/// The newtype-struct name that the `Deserialize` of [`YsonValue`] asks for.
+/// The [`Deserializer`] of this crate answers: it reads the value with
+/// [`crate::tree`], and gets attributes only from `<...>`. Each other
+/// deserializer reads the name as that of a usual newtype struct.
 const YSON_VALUE_TOKEN: &str = "$__ytsaurus_yson_private_YsonValue";
 
 thread_local! {
-    /// Carries a [`YsonValue`] read by [`Deserializer`] to the visitor of
-    /// `YsonValue`'s `Deserialize`, which serde's generic `Visitor` cannot be
-    /// handed directly. Filled immediately before that visitor runs and
-    /// emptied by it, or by the deserializer if another visitor ran instead.
+    /// Holds a [`YsonValue`] that [`Deserializer`] read, for the visitor of
+    /// the `Deserialize` of `YsonValue`. The generic `Visitor` of serde cannot
+    /// get the value directly. The deserializer fills this cell immediately
+    /// before that visitor runs. That visitor empties the cell, or the
+    /// deserializer does if a different visitor ran.
     static READ_VALUE: Cell<Option<YsonValue>> = const { Cell::new(None) };
 }
 
-/// What [`Deserializer`] hands the `YsonValue` visitor beside [`READ_VALUE`].
-/// A visitor that reads it finds no value there.
+/// The item that [`Deserializer`] gives the `YsonValue` visitor together with
+/// [`READ_VALUE`]. A visitor that reads it finds no value there.
 struct ReadValueHandoff;
 
 impl<'de> de::Deserializer<'de> for ReadValueHandoff {
@@ -46,36 +47,38 @@ impl<'de> de::Deserializer<'de> for ReadValueHandoff {
     }
 }
 
-/// A structure for deserializing YSON data into Rust types.
+/// A structure that deserializes YSON data into Rust types.
 ///
 /// `Option<T>` is `None` on `#`, with or without attributes (`<a=1>#`), for
-/// every `T`, [`YsonValue`] included: an `Option` means "absent or entity",
-/// and an entity's attributes are read through `YsonValue`, not
-/// `Option<YsonValue>`. On any other value `Option<T>` is `Some` of exactly
-/// what `T` reads from the same bytes, attributes and errors included.
+/// each `T`, and also for [`YsonValue`]. An `Option` means "absent or
+/// entity". A caller reads the attributes of an entity through `YsonValue`,
+/// not `Option<YsonValue>`. On each other value, `Option<T>` is `Some` of
+/// what `T` reads from the same bytes, with the same attributes and errors.
 ///
-/// A newtype struct reads as its inner value, the form it is serialized in:
-/// `struct Id(i64)` reads `5`, not `[5]`.
+/// A newtype struct reads as its inner value, which is the form that the
+/// serializer writes: `struct Id(i64)` reads `5`, not `[5]`.
 pub struct Deserializer<'de> {
     pub(crate) lexer: YsonIterator<'de>,
     pub(crate) is_reading_attributes: bool,
-    /// Whether the container just visited consumed its own terminator.
+    /// `true` if the container that the visitor read last also read its
+    /// terminator.
     ///
-    /// Written by `CommaSeparated`'s `Drop`, read by `end_container` the moment
-    /// the visit returns — so it always describes the container that has just
-    /// closed, never an earlier one.
+    /// The `Drop` of `CommaSeparated` writes it, and `end_container` reads it
+    /// immediately after the visit returns. Thus it always applies to the
+    /// container that closed last, not to a container before that.
     pub(crate) container_ended: bool,
-    /// How many nodes enclose the value read next: containers, attributed
-    /// values and map-wrapped enums.
+    /// The number of nodes around the value that the deserializer reads
+    /// next: containers, values with attributes and enums in a map.
     depth: usize,
     max_depth: usize,
-    /// Attribute blocks found well formed by the last scan `entity_follows`
-    /// made, sorted by `start`. The `Option`s inside that block look their
-    /// own blocks up here instead of scanning them again.
+    /// The attribute blocks that the last scan of `entity_follows` found to
+    /// be correct, sorted by `start`. The `Option`s in that block find their
+    /// blocks here and do not scan them again.
     scanned: Vec<ScannedBlock>,
 }
 
-/// An attribute block a scan found well formed; see [`AttributeLog::record`].
+/// An attribute block that a scan found to be correct (refer to
+/// [`AttributeLog::record`]).
 struct ScannedBlock {
     start: usize,
     end: usize,
@@ -89,13 +92,13 @@ impl AttributeLog for Vec<ScannedBlock> {
 }
 
 impl<'de> Deserializer<'de> {
-    /// Creates a new YSON deserializer from the given byte slice.
+    /// Makes a YSON deserializer from the byte slice.
     ///
     /// # Arguments
     ///
-    /// * `input` - The raw byte slice containing YSON data.
-    /// * `is_binary` - Set to `true` if the input is in YSON binary format,
-    ///   or `false` if it is in YSON text format.
+    /// * `input` - The raw byte slice that contains YSON data.
+    /// * `is_binary` - `true` if the input is in YSON binary format, or
+    ///   `false` if it is in YSON text format.
     ///
     /// # Examples
     ///
@@ -121,29 +124,30 @@ impl<'de> Deserializer<'de> {
         }
     }
 
-    /// Closes a container whose visitor stopped reading before the end of it.
+    /// Closes a container if its visitor stopped before the end of it.
     ///
-    /// A `Vec` asks for one element more than there are, and the `None` that
-    /// answers it is what consumes the `]`. A **fixed-length** visitor — a
-    /// tuple, a tuple struct, an array — asks for exactly its length and stops,
-    /// so nothing ever reads the terminator. Left there it is read as the
-    /// *enclosing* container's: `[[1;2];3]` into `(Vec<i32>, i32)` would end the
-    /// outer list at the inner `]` and lose the `3`.
+    /// A `Vec` asks for one element more than the container has, and the
+    /// `None` answer reads the `]`. A visitor with a fixed length (a tuple, a
+    /// tuple struct, an array) asks only for its length and stops, so nothing
+    /// reads the terminator. Without this function, the terminator goes to
+    /// the container around it. Then `[[1;2];3]` into `(Vec<i32>, i32)` ends
+    /// the outer list at the inner `]` and drops the `3`.
     ///
-    /// So whoever opened the container closes it, if the visitor did not.
+    /// Thus the code that opened the container closes it, if the visitor did
+    /// not.
     ///
     /// # Errors
     ///
-    /// Returns [`YsonError`] if what follows is not the terminator — which is
-    /// how a list longer than the tuple it is being read into is refused,
-    /// rather than silently truncated.
+    /// Returns [`YsonError`] if the next token is not the terminator. Thus a
+    /// list longer than its target tuple is an error, and the function does
+    /// not truncate the list.
     fn end_container(&mut self, end_byte: u8) -> Result<(), YsonError> {
         if self.container_ended {
             return Ok(());
         }
 
-        // A trailing `;` is allowed before the terminator, exactly as it is
-        // between elements: `[10;20;]` is a two-element list.
+        // A `;` is permitted before the terminator, as it is between
+        // elements: `[10;20;]` is a list of two elements.
         if self.lexer.peek_byte()? == b';' {
             self.lexer.next_token()?;
         }
@@ -160,15 +164,17 @@ impl<'de> Deserializer<'de> {
         Ok(())
     }
 
-    /// Verifies the input is exhausted, insignificant whitespace aside.
+    /// Makes sure that the input has no more bytes, other than whitespace.
     ///
-    /// [`crate::from_slice`] calls this after the value: trailing bytes mean a
-    /// corrupt or concatenated document, and reading just the front of one as
-    /// a healthy value is how corruption goes unnoticed.
+    /// [`crate::from_slice`] calls this after the value. Bytes after the
+    /// value show a corrupt document or two joined documents. A reader that
+    /// reads only the start of such a document as a correct value hides the
+    /// damage.
     ///
     /// # Errors
     ///
-    /// Returns [`YsonError`] naming the offset of the first trailing byte.
+    /// Returns a [`YsonError`] that names the offset of the first byte after
+    /// the value.
     pub fn end(&mut self) -> Result<(), YsonError> {
         match self.lexer.peek_byte() {
             Err(YsonError::Eof) => Ok(()),
@@ -192,8 +198,8 @@ impl<'de> Deserializer<'de> {
         self.depth -= 1;
     }
 
-    /// Refuses a child of the innermost open node when that child would be
-    /// one level past the limit; every node counts, scalars included.
+    /// Rejects a child of the innermost open node when that child is one
+    /// level more than the limit. Each node counts, scalars also.
     pub(crate) fn check_child_depth(&self) -> Result<(), YsonError> {
         if self.depth >= self.max_depth {
             return Err(YsonError::Custom("Recursion limit exceeded".into()));
@@ -201,9 +207,9 @@ impl<'de> Deserializer<'de> {
         Ok(())
     }
 
-    /// Reads the value read next as a [`YsonValue`], its attributes only from
-    /// `<...>`. While attributes are being read, that is the attribute block
-    /// alone, as a map, and the value it belongs to is left unread.
+    /// Reads the next value as a [`YsonValue`], with attributes only from
+    /// `<...>`. While the deserializer reads attributes, the result is only
+    /// the attribute block, as a map, and the value of the block stays unread.
     fn read_yson_value(&mut self) -> Result<YsonValue, YsonError> {
         let max_depth = self.max_depth.saturating_sub(self.depth);
         if std::mem::take(&mut self.is_reading_attributes) {
@@ -213,9 +219,9 @@ impl<'de> Deserializer<'de> {
         }
     }
 
-    /// Skips the attribute block of the value read next, if it has one. The
-    /// block is checked as `scan_value` checks it, its values one level below
-    /// the value.
+    /// Moves the cursor after the attribute block of the next value, if the
+    /// value has one. The function does the same check of the block as
+    /// `scan_value`, with the values of the block one level below the value.
     fn skip_attributes(&mut self) -> Result<(), YsonError> {
         if self.lexer.peek_byte()? == b'<' {
             self.lexer.next_token()?;
@@ -229,12 +235,12 @@ impl<'de> Deserializer<'de> {
         Ok(())
     }
 
-    /// Consumes the value read next and returns `true` if it is `#`, with or
-    /// without an attribute block; otherwise consumes nothing and returns
-    /// `false`, so the value is read whole, its attributes included.
+    /// Reads the next value and returns `true` if it is `#`, with or without
+    /// an attribute block. If not, it reads nothing and returns `false`, so
+    /// the caller reads the full value with its attributes.
     ///
-    /// An attribute block that does not scan is left for the value's own
-    /// reader, whose error it then is.
+    /// If an attribute block does not scan, the function does not read it.
+    /// The reader of the value reads it, and the error comes from that reader.
     fn entity_follows(&mut self) -> Result<bool, YsonError> {
         let start = self.lexer;
         if self.lexer.peek_byte()? == b'<' && !self.pass_attributes() {
@@ -249,13 +255,14 @@ impl<'de> Deserializer<'de> {
         Ok(false)
     }
 
-    /// Moves past the attribute block at the cursor, checked as
-    /// `skip_attributes` checks it, and returns whether it is well formed.
+    /// Moves the cursor after the attribute block, with the check of
+    /// `skip_attributes`, and returns `true` if the block is correct.
     ///
-    /// A block nested in the one scanned last, read at the depth it was
-    /// scanned at, is found in `scanned` and not scanned again, so `Option`s
-    /// nested through attribute blocks cost one scan of the outermost block,
-    /// not one per level.
+    /// A block can be in the block that the function scanned last. If
+    /// the deserializer reads it at the same depth as in the scan, the
+    /// function finds it in `scanned` and does not scan it again. Thus
+    /// `Option`s nested through attribute blocks cause one scan of the
+    /// outermost block, not one scan for each level.
     fn pass_attributes(&mut self) -> bool {
         if self.lexer.next_token().is_err() {
             return false;
@@ -417,7 +424,8 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
         let peeked = self.lexer.peek_byte()?;
         if peeked == b'{' {
             self.lexer.next_token()?;
-            // The map is a node; the variant's value is one level below it.
+            // The map is a node. The value of the variant is one level below
+            // it.
             self.enter_recursion()?;
             let val = visitor.visit_enum(EnumAccess::new(self, true));
             self.leave_recursion();
@@ -518,10 +526,10 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
 
 /// A streaming deserializer that reads a sequence of YSON values from an input buffer.
 ///
-/// In many YSON use cases, data is provided as a sequence of top-level values
-/// optionally separated by semicolons (e.g., `1; 2; 3;`). `StreamDeserializer`
-/// allows you to lazily iterate through these values without having to wrap
-/// them in a list `[...]`.
+/// In many uses of YSON, the data is a sequence of top-level values, with
+/// or without semicolons between them (for example, `1; 2; 3;`).
+/// `StreamDeserializer` reads these values one at a time, and a list `[...]`
+/// around them is not necessary.
 ///
 /// # Examples
 ///
@@ -546,11 +554,11 @@ impl<'de, T> StreamDeserializer<'de, T>
 where
     T: de::Deserialize<'de>,
 {
-    /// Creates a new `StreamDeserializer` from the given byte slice.
+    /// Makes a `StreamDeserializer` from the byte slice.
     ///
     /// # Arguments
     ///
-    /// * `input` - The raw byte slice containing a sequence of YSON values.
+    /// * `input` - The raw byte slice that contains a sequence of YSON values.
     /// * `is_binary` - `true` for binary format, `false` for text format.
     #[must_use]
     pub fn new(input: &'de [u8], is_binary: bool) -> Self {
@@ -565,16 +573,15 @@ where
     ///
     /// # Returns
     ///
-    /// - `Ok(Some(T))` if a value was successfully deserialized.
-    /// - `Ok(None)` if the end of the input was reached.
-    /// - `Err(YsonError)` if a parsing error occurred or if the data doesn't match type `T`.
+    /// - `Ok(Some(T))` if the method deserialized a value.
+    /// - `Ok(None)` at the end of the input.
+    /// - `Err(YsonError)` if a parse error occurred or if the data does not agree with type `T`.
     ///
     /// # Errors
     ///
-    /// This method will return an error if:
-    /// - The YSON syntax is malformed.
-    /// - An item separator (semicolon) is missing where one is expected.
-    /// - The input ends prematurely after a separator.
+    /// This method returns an error in these conditions:
+    /// - The YSON syntax is incorrect.
+    /// - The data does not agree with type `T`.
     pub fn next_item(&mut self) -> Result<Option<T>, YsonError> {
         let peek_res = self.de.lexer.peek_byte();
 
@@ -600,10 +607,10 @@ where
 
 /// A YSON map key or attribute name.
 ///
-/// YSON keys are byte strings, not UTF-8, and [`YsonNode::Map`] stores them as
-/// `Vec<u8>` — so decoding a key through `String` would reject perfectly legal
-/// documents. This accepts both the UTF-8 and the raw-bytes visitor calls and
-/// keeps the bytes intact either way.
+/// YSON keys are byte strings, not UTF-8, and [`YsonNode::Map`] keeps them
+/// as `Vec<u8>`. Thus a key decoded through `String` rejects correct
+/// documents. This type accepts the UTF-8 visitor call and the raw-bytes
+/// visitor call, and keeps the bytes complete in the two cases.
 struct MapKey(Vec<u8>);
 
 impl<'de> Deserialize<'de> for MapKey {
@@ -717,8 +724,8 @@ impl<'de> Deserialize<'de> for YsonValue {
                 })
             }
 
-            /// This crate's [`Deserializer`] has read the value already;
-            /// any other deserializer is asked for it here.
+            /// The [`Deserializer`] of this crate read the value before this
+            /// call. Each other deserializer gets the request for it here.
             fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
             where
                 D: de::Deserializer<'de>,
@@ -729,10 +736,12 @@ impl<'de> Deserialize<'de> for YsonValue {
                 }
             }
 
-            /// A map from a deserializer other than this crate's. Its `@` keys
-            /// and `$value` are read as the attributes and the body, which is
-            /// how serde's buffered copy of this crate's output (an untagged
-            /// enum, a `#[serde(flatten)]` field) presents an attributed value.
+            /// A map from a deserializer that is not the deserializer of this
+            /// crate. The visitor reads its `@` keys and `$value` as the
+            /// attributes and the body. The buffered copy that serde makes of
+            /// the output of this crate (an untagged enum, a
+            /// `#[serde(flatten)]` field) shows a value with attributes in
+            /// this form.
             fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
             where
                 M: MapAccess<'de>,
@@ -759,12 +768,13 @@ impl<'de> Deserialize<'de> for YsonValue {
                 }
 
                 if is_attributed {
-                    // This is the flat presentation of an attributed value:
-                    // "@" keys are the attributes, and the body is either a
-                    // "$value" entry (non-map bodies) or the remaining plain
-                    // keys (a map body, whose entries arrive at this level).
-                    // Discarding the plain keys would decode an attributed
-                    // *map* to an attributed entity, silently losing the body.
+                    // This is the flat form of a value with attributes. The
+                    // "@" keys are the attributes. The body is a "$value"
+                    // entry (for a body that is not a map) or the other plain
+                    // keys (for a map body: its entries come at this level).
+                    // Without the plain keys, a map with attributes decodes
+                    // to an entity with attributes, and the decoder discards
+                    // the body with no error.
                     if !plain_map.is_empty() {
                         if body_node.is_some() {
                             let (key, _) = plain_map.iter().next().expect("checked non-empty");

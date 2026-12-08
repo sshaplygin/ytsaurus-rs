@@ -1,15 +1,18 @@
-//! The detach/attach lifecycle, on the wire.
+//! The lifecycle of detach and attach, on the wire.
 //!
-//! An aborted transaction and a detached one that expired both end, so the
-//! tests read which requests the client sent: a detach and an attached
-//! handle's drop send nothing, a started handle's drop sends the abort, and
-//! the by-id commands carry the id they were given. A start whose answer was
-//! lost is retried under the same mutation id and pings before it returns.
+//! An aborted transaction ends, and a detached transaction that expired also
+//! ends. Thus the tests read which requests the client sent. A detach and the
+//! drop of an attached handle send nothing. The drop of a started handle sends
+//! the abort. The commands that use an ID have the ID that the caller gave.
 //!
-//! The stub **reads every request in full before answering**: replying into a
-//! body still being written closes the connection under `ureq`, which passes
-//! on macOS and fails on a Linux runner. Parameters are asserted by decoding
-//! `X-YT-Parameters`, never by matching a generated value's spelling.
+//! When the answer to a start does not arrive, the client tries the start again
+//! with the same mutation ID. The client pings before the start returns.
+//!
+//! The stub reads each request in full before it answers. A reply into a body
+//! that the client continues to write closes the connection of `ureq`. That
+//! passes on macOS and fails on a Linux runner. The tests decode
+//! `X-YT-Parameters` to assert the parameters, and do not compare the text of a
+//! generated value.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -20,21 +23,23 @@ use std::time::{Duration, Instant};
 use ytsaurus_client::{Client, RetryPolicy};
 use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue, from_slice};
 
-/// The id every stub transaction answers with, fixed so tests may assert it.
+/// The ID that each stub transaction answers with. It is a constant so that the
+/// tests can assert it.
 const TX: &str = "3-5bc70-10001-387a";
 
 // ------------------------------------------------------------- the lifecycle
 
 #[test]
 fn a_started_handles_drop_still_aborts() {
-    // Dropping a transaction this process started aborts it, which makes `?`
-    // safe inside a transaction; examples/transaction.rs relies on it.
+    // The drop of a transaction that this process started aborts the
+    // transaction. Thus `?` is safe in a transaction, and
+    // examples/transaction.rs uses that fact.
     let cluster = StubCluster::answering(Answers::default());
     {
         let client = Client::new(&cluster.url()).with_retries(RetryPolicy::none());
         let tx = client.start_transaction().expect("starts");
         assert_eq!(tx.id(), TX);
-    } // dropped here, neither committed nor detached
+    } // the drop is here, with no commit and no detach
 
     let aborts = cluster.heads_for("abort_transaction");
     assert_eq!(
@@ -53,8 +58,8 @@ fn a_started_handles_drop_still_aborts() {
 
 #[test]
 fn a_detached_transaction_is_neither_aborted_nor_pinged_again() {
-    // A 3 s transaction is pinged every second, so 1.6 s of silence after
-    // detach covers more than one interval.
+    // The client pings a 3 s transaction each second, so 1.6 s without a
+    // request after the detach is more than one interval.
     let cluster = StubCluster::answering(Answers::default());
     let client = Client::new(&cluster.url()).with_retries(RetryPolicy::none());
 
@@ -82,14 +87,15 @@ fn a_detached_transaction_is_neither_aborted_nor_pinged_again() {
 
 #[test]
 fn detach_with_a_ping_in_flight_waits_for_it() {
-    // `detach` joins a keep-alive thread that is mid-request. The stub answers
-    // pings 500 ms late, and the test detaches once one has arrived, so the
-    // ping is in flight while detach runs.
+    // `detach` joins a keep-alive thread that is in the middle of a request.
+    // The stub answers pings 500 ms late, and the test detaches after one ping
+    // arrived. Thus the ping is in flight during the detach.
     //
-    // **The assertion is the wall clock.** Request counts cannot see the join:
-    // the in-flight ping is counted on arrival. Without the join, a ping
-    // landing after `detach` returns restarts the expiry clock, so the
-    // transaction outlives T+timeout, still holding its locks.
+    // The assertion is the wall clock. Request counts cannot show the join,
+    // because the stub counts the in-flight ping on arrival. Without the join,
+    // a ping that arrives after `detach` returns starts the expiry clock again.
+    // Then the transaction continues after T+timeout and continues to hold its
+    // locks.
     const ANSWERED_AFTER: Duration = Duration::from_millis(500);
 
     let cluster = StubCluster::answering(Answers {
@@ -112,13 +118,13 @@ fn detach_with_a_ping_in_flight_waits_for_it() {
     }
 
     let waited = Instant::now();
-    let id = tx.detach(); // the ping is being answered, 500 ms late
+    let id = tx.detach(); // the stub answers the ping 500 ms late
     let waited = waited.elapsed();
     assert_eq!(id, TX);
 
-    // Half the delay: the polling loop sleeps 10 ms between checks, so it
-    // notices the ping up to 10 ms after it arrived, more on a loaded machine.
-    // Without the join this is single-digit milliseconds.
+    // Half of the delay: the polling loop sleeps 10 ms between checks. Thus it
+    // sees the ping a maximum of 10 ms after the arrival, and more on a loaded
+    // machine. Without the join, the wait is less than 10 ms.
     assert!(
         waited >= ANSWERED_AFTER / 2,
         "detach returned in {waited:?} with a ping being answered {ANSWERED_AFTER:?} late: \
@@ -143,9 +149,9 @@ fn detach_with_a_ping_in_flight_waits_for_it() {
 
 #[test]
 fn attach_reads_the_timeout_pings_and_its_drop_does_not_abort() {
-    // A 3000 ms timeout means a ping every second, carrying the id. Dropping
-    // the handle stops them without an abort: an attached handle detaches on
-    // drop, as the C++ destructor does.
+    // A timeout of 3000 ms means one ping each second, with the ID. The drop of
+    // the handle stops the pings without an abort: an attached handle detaches
+    // on drop, as the C++ destructor does.
     let cluster = StubCluster::answering(Answers {
         timeout_ms: 3000,
         ..Answers::default()
@@ -180,9 +186,10 @@ fn attach_reads_the_timeout_pings_and_its_drop_does_not_abort() {
 
     drop(tx);
 
-    // The drop does not join the thread, so one ping may be in flight. A
-    // second of grace covers its request budget (half the interval, 500 ms)
-    // on a loaded machine; then silence for more than an interval.
+    // The drop does not join the thread, so one ping can be in flight. One
+    // second of grace is sufficient for its request budget (half of the
+    // interval, 500 ms) on a loaded machine. Then there are no requests for
+    // more than one interval.
     std::thread::sleep(Duration::from_millis(1000));
     let settled = cluster.request_count();
     std::thread::sleep(Duration::from_millis(1600));
@@ -202,12 +209,13 @@ fn attach_reads_the_timeout_pings_and_its_drop_does_not_abort() {
 
 #[test]
 fn attaching_pings_before_it_returns() {
-    // `@timeout` is the configured lifetime, not what is left of it, so a
-    // handoff slower than two thirds of the timeout would leave the first
-    // scheduled ping too late. The attach pings before it returns.
+    // `@timeout` is the configured lifetime, not the time that stays. Thus,
+    // after a handoff slower than two thirds of the timeout, the first
+    // scheduled ping is too late. The attach pings before it returns.
     //
-    // With a 30 s timeout the thread's first ping is ten seconds away, so a
-    // ping on record when `attach_transaction` returns is the attach's own.
+    // With a timeout of 30 s, the first ping of the thread is ten seconds away.
+    // Thus a ping in the record when `attach_transaction` returns is the ping
+    // of the attach.
     let cluster = StubCluster::answering(Answers {
         timeout_ms: 30_000,
         ..Answers::default()
@@ -229,10 +237,10 @@ fn attaching_pings_before_it_returns() {
 
 #[test]
 fn attaching_to_a_transaction_that_dies_between_the_two_reads_fails_here() {
-    // The attach's ping is also a probe. The stub answers the timeout read
-    // but refuses the ping, as for a transaction that expired in the
-    // handoff; the attach fails rather than return a handle that pings
-    // nothing.
+    // The ping of the attach is also a probe. The stub answers the read of the
+    // timeout but refuses the ping, as for a transaction that expired during
+    // the handoff. The attach returns an error, and does not return a handle
+    // that pings nothing.
     let cluster = StubCluster::answering(Answers {
         ping_gone: true,
         ..Answers::default()
@@ -262,15 +270,16 @@ fn attaching_to_a_transaction_that_dies_between_the_two_reads_fails_here() {
 
 #[test]
 fn a_handle_says_so_when_the_cluster_says_the_transaction_is_gone() {
-    // The keep-alive thread stops only when the cluster says the transaction
-    // is gone; `is_lost` makes that observable.
+    // The keep-alive thread stops only when the cluster tells it that the
+    // transaction is gone. `is_lost` lets a caller see that.
     let cluster = StubCluster::answering(Answers {
         ping_gone: true,
         ..Answers::default()
     });
     let client = Client::new(&cluster.url()).with_retries(RetryPolicy::none());
 
-    // Started, not attached: attach refuses a transaction whose ping fails.
+    // Started, not attached: attach refuses a transaction with a ping that
+    // gives an error.
     let tx = client
         .start_transaction_with(Duration::from_secs(3))
         .expect("starts");
@@ -286,7 +295,7 @@ fn a_handle_says_so_when_the_cluster_says_the_transaction_is_gone() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
-    // And it stopped pinging.
+    // And the pings stopped.
     let settled = cluster.request_count();
     std::thread::sleep(Duration::from_millis(1600));
     assert_eq!(
@@ -299,8 +308,8 @@ fn a_handle_says_so_when_the_cluster_says_the_transaction_is_gone() {
 
 #[test]
 fn an_attached_handles_explicit_abort_still_aborts() {
-    // Only the drop differs for an attached handle; an explicit abort reaches
-    // the cluster from either origin.
+    // For an attached handle, only the drop is different. An explicit abort
+    // gets to the cluster from a started handle and from an attached handle.
     let cluster = StubCluster::answering(Answers {
         timeout_ms: 30_000,
         ..Answers::default()
@@ -322,8 +331,9 @@ fn an_attached_handles_explicit_abort_still_aborts() {
 
 #[test]
 fn detaching_an_attached_handle_sends_nothing() {
-    // Attach in the middle of a chain, then detach for the next holder. A 3 s
-    // timeout is a ping every second, so 1.6 s of silence covers an interval.
+    // The test attaches in the middle of a chain, then detaches for the next
+    // holder. A 3 s timeout gives one ping each second, so 1.6 s without a
+    // request is more than one interval.
     let cluster = StubCluster::answering(Answers {
         timeout_ms: 3000,
         ..Answers::default()
@@ -356,8 +366,9 @@ fn detaching_an_attached_handle_sends_nothing() {
 
 #[test]
 fn an_attached_handle_commits_like_an_owner() {
-    // An attached handle's explicit commit is the same commit, mutation ID
-    // included. A 30 s timeout keeps the ping thread quiet for the test.
+    // The explicit commit of an attached handle is the same commit, with the
+    // mutation ID. A timeout of 30 s keeps the ping thread idle during the
+    // test.
     let cluster = StubCluster::answering(Answers {
         timeout_ms: 30_000,
         ..Answers::default()
@@ -387,9 +398,10 @@ fn an_attached_handle_commits_like_an_owner() {
 
 #[test]
 fn attaching_to_a_transaction_that_is_gone_is_a_clear_error() {
-    // The timeout read fails before any handle exists, so no ping thread is
-    // left behind. The error names the operation and the id, since the
-    // cluster may not: a garbage id earns `Unknown cell tag 0`.
+    // The read of the timeout gives an error before there is a handle, so no
+    // ping thread stays. The error names the operation and the ID, because the
+    // cluster possibly does not: an ID that is not correct gets `Unknown cell
+    // tag 0`.
     let cluster = StubCluster::answering(Answers {
         missing: true,
         ..Answers::default()
@@ -417,9 +429,10 @@ fn attaching_to_a_transaction_that_is_gone_is_a_clear_error() {
 
 #[test]
 fn finishing_someone_elses_transaction_takes_only_the_id() {
-    // The by-id commands a process holding only the id sends: POSTs to the v4
-    // names, carrying the id. The commit, not idempotent, carries a mutation
-    // id whose presence is asserted, never its spelling.
+    // The commands with an ID that a process sends when it holds only the ID:
+    // POSTs to the v4 names, with the ID. The commit is not idempotent and has
+    // a mutation ID. The test asserts that the ID is there, and does not assert
+    // its text.
     let cluster = StubCluster::answering(Answers::default());
     let client = Client::new(&cluster.url()).with_retries(RetryPolicy::none());
 
@@ -453,9 +466,10 @@ fn finishing_someone_elses_transaction_takes_only_the_id() {
         "a by-id commit must ride under a mutation id:\n{commit}"
     );
 
-    // Ping and abort carry no mutation ID (nor `retry`, which goes with it):
-    // a repeated ping is harmless, and aborting a transaction already gone
-    // answers `{}`, so neither needs the cluster to remember an id.
+    // Ping and abort have no mutation ID (and no `retry`, which goes with it).
+    // A second ping has no bad effect, and the abort of a transaction that is
+    // gone answers `{}`. Thus it is not necessary for the cluster to keep an ID
+    // for these two commands.
     for freely in ["ping_transaction", "abort_transaction"] {
         let head = &cluster.heads_for(freely)[0];
         assert!(
@@ -471,18 +485,19 @@ fn finishing_someone_elses_transaction_takes_only_the_id() {
 
 // --------------------------------------------------------- a retried start
 
-/// One lost start answer, retried once after 1.1 s: longer than the 1 s ping
-/// interval of a 3 s transaction, so the first ping is due when `start`
-/// returns.
+/// One start answer that does not arrive, and one retry. The retry is 1.1 s
+/// after the first attempt, which is longer than the 1 s ping interval of a 3 s
+/// transaction. Thus the first ping is due when `start` returns.
 fn retried_once() -> RetryPolicy {
     RetryPolicy::new(2, Duration::from_millis(1100), Duration::from_millis(1100)).quiet()
 }
 
 #[test]
 fn a_retried_start_pings_before_it_returns() {
-    // The retry carries the first attempt's mutation id, so the cluster hands
-    // back the first attempt's transaction, whose clock started 1.1 s before
-    // the answer: past the interval, so `start` pings before returning.
+    // The retry has the mutation ID of the first attempt, so the cluster
+    // returns the transaction of the first attempt. The clock of that
+    // transaction started 1.1 s before the answer, which is more than the
+    // interval. Thus `start` pings before it returns.
     let cluster = StubCluster::answering(Answers {
         lost_starts: AtomicUsize::new(1),
         ..Answers::default()
@@ -492,7 +507,8 @@ fn a_retried_start_pings_before_it_returns() {
     let tx = client
         .start_transaction_with(Duration::from_secs(3))
         .expect("starts on the second attempt");
-    // Read at once: the keep-alive's own first ping is a full second away.
+    // Read immediately: the first ping of the keep-alive itself is a full
+    // second away.
     let lines = cluster.request_lines();
     assert_eq!(tx.id(), TX);
 
@@ -542,10 +558,10 @@ fn a_retried_start_pings_before_it_returns() {
 
 #[test]
 fn a_start_whose_transaction_expired_during_the_retries_fails() {
-    // The retried start returns an id, but the ping says the transaction is
-    // gone, as for one that expired while the start was being retried.
-    // `start` fails instead of returning a handle on nothing, and leaves no
-    // ping thread behind.
+    // The retried start returns an ID, but the ping tells the client that the
+    // transaction is gone. This is the condition of a transaction that expired
+    // during the retries. `start` returns an error and not a handle to nothing,
+    // and no ping thread stays.
     let cluster = StubCluster::answering(Answers {
         lost_starts: AtomicUsize::new(1),
         ping_gone: true,
@@ -586,8 +602,8 @@ fn a_start_whose_transaction_expired_during_the_retries_fails() {
 
 #[test]
 fn a_quick_start_sends_no_extra_ping() {
-    // The common path costs one request: a start answered within the ping
-    // interval leaves the first ping to the keep-alive, ten seconds away.
+    // The usual path costs one request. After a start that gets its answer in
+    // the ping interval, the keep-alive sends the first ping, ten seconds away.
     let cluster = StubCluster::answering(Answers::default());
     let client = Client::new(&cluster.url()).with_retries(RetryPolicy::none());
 
@@ -603,15 +619,15 @@ fn a_quick_start_sends_no_extra_ping() {
 
 #[test]
 fn a_slow_starts_first_ping_counts_from_when_it_was_sent() {
-    // The stub holds the start's answer for 700 ms, under the 1 s interval
-    // of a 3 s transaction, so `start` sends no ping of its own, and the
-    // keep-alive's first ping is due 1 s after the start was sent rather than
-    // 1 s after it returned.
+    // The stub holds the answer of the start for 700 ms, less than the 1 s
+    // interval of a 3 s transaction. Thus `start` sends no ping of its own. The
+    // first ping of the keep-alive is due 1 s after the client sent the start,
+    // not 1 s after the start returned.
     //
-    // The bound is an upper one, so load pushes toward it. Measured from the
-    // call: 1.005-1.022 s over ten runs at load average 22-35 on ten cores,
-    // 1.010-1.058 s over eight at 124-130; counted from the return instead,
-    // 1.714-1.788 s.
+    // The bound is an upper bound, so load moves the value toward it. Measured
+    // from the call: 1.005-1.022 s in ten runs at load average 22-35 on ten
+    // cores, and 1.010-1.058 s in eight runs at 124-130. Counted from the
+    // return: 1.714-1.788 s.
     const HELD: Duration = Duration::from_millis(700);
     const BOUND: Duration = Duration::from_millis(1350);
 
@@ -648,24 +664,25 @@ fn a_slow_starts_first_ping_counts_from_when_it_was_sent() {
 
 // ------------------------------------------------------------------ the stub
 
-/// What the stub cluster answers with.
+/// The answers of the stub cluster.
 struct Answers {
-    /// What `get #<id>/@timeout` answers, in milliseconds.
+    /// The answer of `get #<id>/@timeout`, in milliseconds.
     timeout_ms: i64,
-    /// How long a ping is held before it is answered, to keep it in flight.
+    /// The time that the stub holds a ping before the answer, to keep the ping
+    /// in flight.
     ping_delay: Duration,
-    /// Whether the transaction is gone: `get` then answers the resolve error
-    /// a local cluster gives for an id that names nothing.
+    /// `true` if the transaction is gone. Then `get` answers the resolve error
+    /// that a local cluster gives for an ID that names nothing.
     missing: bool,
-    /// Whether a ping is refused with `No such transaction`, as for a
-    /// transaction that expired or that somebody else finished. Separate from
-    /// `missing`: the object may still resolve.
+    /// `true` if the stub refuses a ping with `No such transaction`, as for a
+    /// transaction that expired or that a different client completed. This is
+    /// different from `missing`: the object can resolve in this condition.
     ping_gone: bool,
-    /// How many `start_transaction` requests are read, recorded and then
-    /// left unanswered, the connection closed: an answer lost after the
-    /// cluster received the request.
+    /// The number of `start_transaction` requests that the stub reads, records
+    /// and then does not answer, with the connection closed. This is an answer
+    /// that does not arrive although the cluster received the request.
     lost_starts: AtomicUsize,
-    /// How long a `start_transaction` is held before it is answered.
+    /// The time that the stub holds a `start_transaction` before the answer.
     start_delay: Duration,
 }
 
@@ -683,7 +700,7 @@ impl Default for Answers {
 }
 
 impl Answers {
-    /// The reply to one request; `None` closes the connection unanswered.
+    /// The reply to one request. `None` closes the connection with no answer.
     fn answer(&self, head: &str) -> Option<Vec<u8>> {
         let path = head
             .split_whitespace()
@@ -720,8 +737,8 @@ impl Answers {
     }
 }
 
-/// A stand-in cluster: stays up, reads every request in full before
-/// answering, and remembers the request heads in arrival order.
+/// A substitute cluster: it stays in operation, reads each request in full
+/// before it answers, and keeps the request heads in the sequence of arrival.
 struct StubCluster {
     address: std::net::SocketAddr,
     seen: Arc<Mutex<Vec<String>>>,
@@ -751,7 +768,7 @@ impl StubCluster {
         format!("http://{}", self.address)
     }
 
-    /// Full heads of the requests whose first line mentions `what`.
+    /// The full heads of the requests with a first line that contains `what`.
     fn heads_for(&self, what: &str) -> Vec<String> {
         self.seen
             .lock()
@@ -795,8 +812,8 @@ fn serve(mut stream: std::net::TcpStream, answers: &Answers, seen: &Arc<Mutex<Ve
             return;
         }
 
-        // Head and body before any answer, or `ureq` reports a broken pipe on
-        // a Linux runner.
+        // Head and body before each answer. If not, `ureq` reports a broken
+        // pipe on a Linux runner.
         if let Some(length) = content_length(&head) {
             let mut body = vec![0_u8; length];
             if reader.read_exact(&mut body).is_err() {
@@ -806,7 +823,7 @@ fn serve(mut stream: std::net::TcpStream, answers: &Answers, seen: &Arc<Mutex<Ve
             drain_chunked(&mut reader);
         }
 
-        // Recorded on arrival, so a test can act while a reply is held.
+        // Recorded on arrival, so a test can act while the stub holds a reply.
         seen.lock()
             .expect("nothing panicked holding it")
             .push(head.clone());
@@ -831,16 +848,17 @@ fn ok(body: &[u8]) -> Vec<u8> {
     reply
 }
 
-/// A local cluster's answer to `get #<gone>/@timeout`, captured (noise
-/// attributes trimmed): HTTP 200, `X-YT-Error` with the resolve error outside
-/// and `No such object` inside, not the `No such transaction` a ping earns.
+/// The captured answer of a local cluster to `get #<gone>/@timeout`, without
+/// the attributes that are not relevant. It is HTTP 200 and `X-YT-Error`, with
+/// the resolve error as the outer error and `No such object` as the inner
+/// error. It is not the `No such transaction` that a ping gets.
 fn resolve_error() -> Vec<u8> {
     let document = r#"{"code":500,"message":"Error resolving path #0-0-0-1/@timeout","inner_errors":[{"code":500,"message":"No such object 0-0-0-1","attributes":{"missing_object_id":"0-0-0-1"}}]}"#;
     format!("HTTP/1.1 200 OK\r\nX-YT-Error: {document}\r\nContent-Length: 0\r\n\r\n").into_bytes()
 }
 
-/// A cluster's answer to a ping of a transaction that is gone: code 11000,
-/// `NoSuchTransaction`. The client recognises both this and the resolve error.
+/// The answer of a cluster to a ping of a transaction that is gone: code 11000,
+/// `NoSuchTransaction`. The client knows this error and the resolve error.
 fn no_such_transaction() -> Vec<u8> {
     let document = format!(
         r#"{{"code":11000,"message":"No such transaction {TX}","attributes":{{"transaction_id":"{TX}"}}}}"#
@@ -869,13 +887,13 @@ fn drain_chunked(reader: &mut BufReader<std::net::TcpStream>) {
     }
 }
 
-// ------------------------------------------------- reading what a head said
+// --------------------------------------------------- the contents of a head
 
 /// The `X-YT-Parameters` document of a request head, decoded.
 ///
-/// Decoded, not matched as text: the text YSON writer quotes a string or not
-/// depending on its first byte, so a mutation ID goes on the wire bare two
-/// runs in five.
+/// Decoded, not compared as text: the text YSON writer puts quotation marks
+/// around a string or not, which changes with its first byte. Thus a mutation
+/// ID goes on the wire without quotation marks in two runs of five.
 fn params_of(head: &str) -> YsonValue {
     let line = head
         .lines()
@@ -894,7 +912,8 @@ fn params_of(head: &str) -> YsonValue {
         .unwrap_or_else(|e| panic!("parameters are not text YSON ({e}): {value}"))
 }
 
-/// One decoded parameter, cloned out so the head can still be printed.
+/// One decoded parameter, as a clone, so that the head stays available to
+/// print.
 fn param_of(head: &str, key: &str) -> Option<YsonValue> {
     match params_of(head).node {
         YsonNode::Map(mut m) => m.remove(key.as_bytes()),
@@ -902,7 +921,7 @@ fn param_of(head: &str, key: &str) -> Option<YsonValue> {
     }
 }
 
-/// A string parameter's value.
+/// The value of a string parameter.
 fn str_param(head: &str, key: &str) -> Option<String> {
     match param_of(head, key)?.node {
         YsonNode::String(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),

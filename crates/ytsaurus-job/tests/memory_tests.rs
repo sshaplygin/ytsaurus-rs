@@ -1,10 +1,12 @@
-//! Proves the reader streams rather than accumulates.
+//! Shows that the reader does a streaming read and does not keep the input.
 //!
-//! A job's input is routinely far larger than its memory limit, so the reader
-//! must hold a bounded amount no matter how much data flows through. This feeds
-//! 2 GB through it and checks the process's peak resident set stays small.
+//! The input of a job is frequently much larger than its memory limit. Thus
+//! the reader must hold a bounded quantity for all quantities of data. This
+//! test sends 2 GB through the reader and makes sure that the peak resident
+//! set of the process stays small.
 //!
-//! The input is generated on the fly, so the test needs no 2 GB fixture on disk.
+//! The test makes the input during the run, thus no 2 GB fixture on disk is
+//! necessary.
 
 mod common;
 
@@ -12,23 +14,24 @@ use std::io::{self, Read};
 
 use ytsaurus_job::{Event, JobReader};
 
-/// Total bytes to push through the reader.
+/// The total number of bytes to send through the reader.
 const TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// Ceiling on peak RSS growth. The plan calls for < 256 MB; the reader's own
-/// steady state is a single 1 MiB buffer, so anything near this limit means it
-/// is accumulating.
+/// The limit on the peak RSS of the process, which must be less than 256 MiB.
+/// The steady state of the reader is one 1 MiB buffer, thus a value near this
+/// limit shows that the reader accumulates input.
 const RSS_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 
-/// How much the process may grow while consuming the whole 2 GB.
+/// The permitted increase of the process while it reads the full 2 GB.
 ///
-/// The reader's own steady state is a single 1 MiB buffer, so anything beyond a
-/// few multiples of that means it is holding on to input. This catches a leak
-/// that [`RSS_LIMIT_BYTES`] alone would not.
+/// The steady state of the reader is one 1 MiB buffer. Thus an increase of
+/// more than a small number of multiples of 1 MiB shows that the reader keeps
+/// input. This limit finds a leak that [`RSS_LIMIT_BYTES`] alone does not
+/// find.
 const RSS_GROWTH_LIMIT_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Generates a list fragment of `{key=...;value=...}` rows without ever holding
-/// more than one row in memory.
+/// Makes a list fragment of `{key=...;value=...}` rows, and holds a maximum of
+/// one row in memory.
 struct SyntheticInput {
     produced: u64,
     target: u64,
@@ -92,10 +95,10 @@ impl Read for SyntheticInput {
     }
 }
 
-/// Peak resident set size of this process, in bytes.
+/// The peak resident set size of this process, in bytes.
 ///
-/// `getrusage(RUSAGE_SELF).ru_maxrss` is a high-water mark, so a transient spike
-/// cannot hide from it. Linux reports kilobytes, macOS reports bytes.
+/// `getrusage(RUSAGE_SELF).ru_maxrss` is a high-water mark, thus it also
+/// records a short peak. Linux gives kilobytes, and macOS gives bytes.
 #[cfg(unix)]
 fn peak_rss_bytes() -> Option<u64> {
     #[repr(C)]
@@ -131,8 +134,9 @@ fn peak_rss_bytes() -> Option<u64> {
     }
 
     let mut usage = Rusage::default();
-    // SAFETY: `getrusage` fills the caller-provided struct; the layout above
-    // matches the platform definition for the fields we read.
+    // SAFETY: `getrusage` fills the struct that the caller supplies. The
+    // layout in this function agrees with the platform definition for the
+    // fields that we read.
     let rc = unsafe {
         getrusage(0 /* RUSAGE_SELF */, &raw mut usage)
     };
@@ -153,14 +157,15 @@ fn peak_rss_bytes() -> Option<u64> {
     None
 }
 
-/// The headline requirement: 2 GB in, bounded memory throughout.
+/// The primary requirement: 2 GB of input, with bounded memory during the full
+/// run.
 ///
-/// `#[ignore]`d so it stays out of the default run, which means `--all-targets`
-/// skips it too. CI therefore gives it a dedicated step — see the
-/// "2 GB streaming memory test" step in `.github/workflows/ci.yml`. If that step
-/// is ever removed, nothing checks that the reader still streams.
+/// It has `#[ignore]`, thus it is not in the default run, and `--all-targets`
+/// also does not run it. As a result, CI has a dedicated step for it: the
+/// "2 GB streaming memory test" step in `.github/workflows/ci.yml`. Without
+/// that step, nothing makes sure that the reader does a streaming read.
 ///
-/// Run locally with:
+/// The command for a local run:
 ///
 /// ```sh
 /// cargo test -p ytsaurus-job --test memory_tests -- --ignored --nocapture
@@ -177,8 +182,9 @@ fn two_gigabytes_of_input_stay_within_the_memory_budget() {
     while let Some(event) = reader.next_event().expect("stream reads cleanly") {
         if let Event::Row(row) = event {
             rows += 1;
-            // Touch the row so nothing can be optimised away, and exercise the
-            // borrowed-decode path that a real job would use.
+            // Read the row so that the compiler cannot remove the work. This
+            // also does a test of the borrowed-decode path that an actual job
+            // uses.
             bytes += row.raw().len() as u64;
         }
     }
@@ -203,18 +209,19 @@ fn two_gigabytes_of_input_stay_within_the_memory_budget() {
                 growth as f64 / 1048576.0,
             );
 
-            // The absolute figure is dominated by the test binary's own
-            // footprint and differs by platform — ~47 MiB on Linux, ~2 MiB on
-            // macOS — so the budget alone is a loose check.
+            // The footprint of the test binary is the largest part of the
+            // absolute value, and it changes with the platform. It is
+            // approximately 47 MiB on Linux and approximately 2 MiB on macOS.
+            // Thus the budget alone is a loose check.
             assert!(
                 after < RSS_LIMIT_BYTES,
                 "peak RSS {after} bytes reached or exceeded the {RSS_LIMIT_BYTES} byte budget; \
                  the reader is accumulating input instead of streaming it"
             );
 
-            // The real invariant: consuming 2 GB must not grow the process.
-            // This is far sharper than the budget above, which a 100 MB leak
-            // would slip past unnoticed.
+            // The actual invariant: the process must not become larger while
+            // it reads 2 GB. This check is much more accurate than the budget
+            // check before it, which does not find a 100 MB leak.
             assert!(
                 growth < RSS_GROWTH_LIMIT_BYTES,
                 "peak RSS grew by {growth} bytes while streaming {TOTAL_BYTES} bytes; \
@@ -225,8 +232,8 @@ fn two_gigabytes_of_input_stay_within_the_memory_budget() {
     }
 }
 
-/// A fast version of the same shape, so the streaming property is covered by
-/// the default test run too.
+/// A fast version of the same test. With it, the default test run also
+/// examines the streaming read.
 #[test]
 fn a_hundred_megabytes_stay_within_the_memory_budget() {
     const HUNDRED_MB: u64 = 100 * 1024 * 1024;

@@ -1,8 +1,9 @@
 //! Derive macros for [`ytsaurus-client`](https://docs.rs/ytsaurus-client).
 //!
-//! A job's rows are already described by a Rust struct. A table schema
-//! describes the same thing to the cluster, so writing it out again by hand is
-//! a chance to disagree with yourself. [`macro@TableRow`] reads the struct.
+//! A Rust struct gives the shape of the rows of a job. A table schema gives
+//! the same shape to the cluster. A schema that a person writes by hand a
+//! second time can disagree with the struct. [`macro@TableRow`] reads the
+//! struct.
 //!
 //! ```ignore
 //! use ytsaurus_client::TableRow;
@@ -18,7 +19,7 @@
 //! client.create_table("//tmp/visits", &Visit::table_schema())?;
 //! ```
 //!
-//! An example using most of the attributes [`macro@TableRow`] reads:
+//! An example with most of the attributes that [`macro@TableRow`] reads:
 //!
 //! ```ignore
 //! #[derive(TableRow)]
@@ -37,19 +38,19 @@
 //! }
 //! ```
 //!
-//! Nothing here runs on a cluster: a procedural-macro crate is loaded by the
-//! compiler and contributes nothing to the binary a worker ships.
+//! No code of this crate runs on a cluster. The compiler loads a
+//! procedural-macro crate, and the crate adds nothing to the binary of a
+//! worker.
 
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Fields, GenericArgument, PathArguments, Type, parse_macro_input};
 
-/// Derives a YTsaurus table schema from a struct's fields.
+/// Derives a YTsaurus table schema from the fields of a struct.
 ///
-/// One column per field, in declaration order, named after the field. The
-/// Rust type decides the column type, and `Option<T>` is the *only* thing that
-/// makes a column optional. A type not in the table is a compile error naming
-/// the field; give it `#[yt(column_type = "…")]`.
+/// Each field gives one column with its name, in declaration sequence. The
+/// Rust type sets the column type. Only `Option<T>` makes a column optional.
+/// A type that is not in the table is a compile error that names the field.
 ///
 /// | Rust | column type |
 /// | --- | --- |
@@ -60,15 +61,16 @@ use syn::{Data, DeriveInput, Fields, GenericArgument, PathArguments, Type, parse
 /// | `YsonValue` | `any` |
 /// | `Option<T>` | `T`, not required |
 ///
-/// Attributes, most shown in the [`ytsaurus-helpers` docs](https://docs.rs/ytsaurus-helpers):
-/// on the struct, `#[yt(non_strict)]` lets rows carry columns the schema does
-/// not mention; `#[yt(unique_keys)]` promises no two rows share a key, and
-/// requires a key; `#[yt(crate_path = "::path::to::ytsaurus_client")]` is for a
-/// renamed dependency. On a field, `#[yt(key)]` makes a key column, sorted
-/// ascending. Key fields must come first: the cluster refuses a schema whose
-/// keys are not a prefix, so the macro refuses it earlier and names the field.
-/// `#[yt(name = "…")]` sets the column name, `#[yt(column_type = "…")]` the
-/// column type by its wire name, and `#[yt(skip)]` makes the field no column.
+/// Most attributes are in the [`ytsaurus-helpers` docs](https://docs.rs/ytsaurus-helpers).
+/// On the struct, `#[yt(non_strict)]` lets rows have columns that are not in
+/// the schema, and `#[yt(crate_path = "::path::to::ytsaurus_client")]` is for
+/// a renamed dependency. `#[yt(unique_keys)]` means that no two rows have the
+/// same key, and a key is necessary. On a field, `#[yt(key)]` makes a key
+/// column, sorted ascending. Key fields must be first: the cluster accepts
+/// only keys that are a prefix, thus the macro gives the error first and names
+/// the field. `#[yt(name = "…")]` sets the column name, `#[yt(skip)]` gives
+/// the field no column, and `#[yt(column_type = "…")]` sets the column type
+/// by its wire name (necessary for a type that is not in the table).
 #[proc_macro_derive(TableRow, attributes(yt))]
 pub fn derive_table_row(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -77,14 +79,14 @@ pub fn derive_table_row(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// What a `#[yt(...)]` on the struct can say.
+/// The options that a `#[yt(...)]` on the struct can have.
 struct StructOptions {
     strict: bool,
     unique_keys: bool,
     crate_path: syn::Path,
 }
 
-/// What a `#[yt(...)]` on a field can say.
+/// The options that a `#[yt(...)]` on a field can have.
 #[derive(Default)]
 struct FieldOptions {
     key: bool,
@@ -123,8 +125,9 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
         names.push((name.clone(), span));
 
-        // The cluster: "Key columns must form a prefix of schema". Catching it
-        // here names the field instead of returning error 314 from a create.
+        // The cluster: "Key columns must form a prefix of schema". A check
+        // here names the field. Without the check, the cluster returns error
+        // 314 when the client makes the table.
         if field_options.key {
             if keys_ended {
                 return Err(syn::Error::new(
@@ -139,8 +142,9 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         }
 
         let (column_type, optional) = match &field_options.column_type {
-            // An explicit column type still lets `Option<T>` say the column is
-            // optional: the attribute names the type, not the optionality.
+            // With an explicit column type, `Option<T>` continues to make the
+            // column optional. The attribute names the type and does not set
+            // if the column is optional.
             Some((name, span)) => (
                 named_column_type(name, *span)?,
                 option_inner(&field.ty).is_some(),
@@ -152,9 +156,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
         let krate = &options.crate_path;
         let variant = format_ident!("{}", column_type);
-        // Three types can never be required — the cluster answers `Column of
-        // type "any" cannot be "required"` and `Null type cannot be required`.
-        // Each already means "there may be nothing here".
+        // Three types do not give a required column. The cluster answers
+        // `Column of type "any" cannot be "required"` and `Null type cannot
+        // be required`.
+        // Each of these types means that a value is possibly not there.
         let required = if optional || NEVER_REQUIRED.contains(&column_type) {
             quote!()
         } else {
@@ -203,7 +208,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     })
 }
 
-/// The named fields of a struct, or a useful error.
+/// The named fields of a struct, or an error that tells the cause.
 fn named_fields(input: &DeriveInput) -> syn::Result<impl Iterator<Item = &syn::Field>> {
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
@@ -277,13 +282,15 @@ fn field_options(field: &syn::Field) -> syn::Result<FieldOptions> {
     Ok(options)
 }
 
-/// Every column type the derive knows, by wire name and `ColumnType` variant.
-///
-/// The wire names are the `type` spelling. `bool` and `yson` — the `type_v3`
-/// spellings of `boolean` and `any` — are accepted here so that a user who
-/// reaches for the other vocabulary is not stopped by it.
+/// The `ColumnType` variants for which the derive makes no required column.
 const NEVER_REQUIRED: &[&str] = &["Any", "Null", "Void"];
 
+/// Each column type that the derive knows, by wire name and `ColumnType`
+/// variant.
+///
+/// The wire names are the `type` spelling. The list also accepts `bool` and
+/// `yson`, which are the `type_v3` spellings of `boolean` and `any`. Thus a
+/// user who writes the other spelling gets no error.
 const TYPE_NAMES: &[(&str, &str)] = &[
     ("int8", "Int8"),
     ("int16", "Int16"),
@@ -332,15 +339,17 @@ fn named_column_type(name: &str, span: proc_macro2::Span) -> syn::Result<&'stati
         })
 }
 
-/// Maps a Rust type to a `ColumnType` variant, and says whether it is optional.
+/// Converts a Rust type to a `ColumnType` variant, and tells if the type is
+/// optional.
 ///
-/// Syntactic by necessity — a derive macro sees tokens, not types — so
-/// `Vec<u8>` is recognised by its spelling. A type alias for it is not, which
-/// is what `#[yt(column_type = "…")]` is for.
+/// The check is syntactic by necessity, because a derive macro gets tokens,
+/// not types. Thus the function identifies `Vec<u8>` by its spelling. It
+/// does not identify a type alias for `Vec<u8>`, and
+/// `#[yt(column_type = "…")]` is for that case.
 fn column_type_of(ty: &Type) -> Option<(&'static str, bool)> {
     if let Some(inner) = option_inner(ty) {
-        // Option<Option<T>> has no meaning in a schema: a column is either
-        // there or it is not.
+        // Option<Option<T>> has no meaning in a schema: a column is there or
+        // it is not there.
         if option_inner(inner).is_some() {
             return None;
         }
@@ -351,8 +360,8 @@ fn column_type_of(ty: &Type) -> Option<(&'static str, bool)> {
 
 fn simple_column_type(ty: &Type) -> Option<&'static str> {
     match ty {
-        // `&str`, `&[u8]`, `&&str` — the reference is not part of the type as
-        // far as a column is concerned.
+        // `&str`, `&[u8]`, `&&str`: for a column, the reference is not a part
+        // of the type.
         Type::Reference(reference) => simple_column_type(&reference.elem),
         // `[u8]` and `[u8; N]`.
         Type::Slice(slice) => is_u8(&slice.elem).then_some("String"),
@@ -373,16 +382,16 @@ fn simple_column_type(ty: &Type) -> Option<&'static str> {
                 "f32" => Some("Float"),
                 "f64" => Some("Double"),
                 "bool" => Some("Boolean"),
-                // A Rust `String` is UTF-8 by construction, so it maps to the
-                // column type that says so. Bytes that are not text are
-                // `Vec<u8>`, which maps to `string`.
+                // A Rust `String` is always UTF-8, thus its column type is
+                // `utf8`. Bytes that are not text are `Vec<u8>`, and their
+                // column type is `string`.
                 "String" | "str" => Some("Utf8"),
                 "YsonValue" => Some("Any"),
                 "Vec" => generic_argument(segment)
                     .filter(|arg| is_u8(arg))
                     .map(|_| "String"),
                 "Cow" => {
-                    // Cow<'a, str> and Cow<'a, [u8]>: the lifetime comes first.
+                    // Cow<'a, str> and Cow<'a, [u8]>: the lifetime is first.
                     let PathArguments::AngleBracketed(args) = &segment.arguments else {
                         return None;
                     };
@@ -463,8 +472,8 @@ mod tests {
         assert_eq!(infer("f64"), Some(("Double", false)));
     }
 
-    /// The distinction the whole codec is careful about: a Rust `String` is
-    /// text, a `Vec<u8>` is bytes, and YTsaurus has a different column type
+    /// The difference that all of the codec keeps. A Rust `String` is text
+    /// and a `Vec<u8>` is bytes, and YTsaurus has a different column type
     /// for each.
     #[test]
     fn text_and_bytes_do_not_collapse_into_one_type() {
@@ -490,8 +499,8 @@ mod tests {
 
     #[test]
     fn a_doubly_optional_column_is_refused() {
-        // A column is present or it is not; there is no second layer for the
-        // schema to describe.
+        // A column is present or it is not present. There is no second layer
+        // that the schema can show.
         assert_eq!(infer("Option<Option<i64>>"), None);
     }
 
@@ -504,8 +513,9 @@ mod tests {
 
     #[test]
     fn a_type_with_no_column_shape_is_refused() {
-        // Each of these would have to be guessed at, and a guess in a schema
-        // is a lie the cluster enforces on every write.
+        // For each of these types, the macro can only guess a column type. A
+        // guess in a schema is incorrect data, and the cluster then makes
+        // each write obey it.
         assert_eq!(infer("Vec<i64>"), None);
         assert_eq!(infer("HashMap<String, i64>"), None);
         assert_eq!(infer("MyStruct"), None);

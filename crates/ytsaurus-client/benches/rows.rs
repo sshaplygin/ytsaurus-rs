@@ -1,16 +1,18 @@
-//! What the client costs to move typed rows, with the cluster taken out of it.
+//! The time that the client uses to move typed rows, without the cluster.
 //!
-//! `examples/append.rs` times a write against a real cluster, which is mostly
-//! the cluster. This times the client's part: Rust values into a request body,
-//! and a response body back into Rust values. The server is a loopback socket
-//! that reads the body and discards it, so what is timed is serialisation,
-//! HTTP framing and one loopback round trip. It is the evidence for two
-//! claims:
+//! `examples/append.rs` measures the time of a write to an actual cluster, and
+//! the cluster uses most of that time. This benchmark measures the part of the
+//! client: Rust values go into a request body, and a response body goes back
+//! into Rust values. The server is a loopback socket that reads the body and
+//! discards it. Thus the measured time is the serialization, the HTTP framing
+//! and one loopback round trip. The measurement is the evidence for two
+//! statements:
 //!
-//! - `write_table_rows` encodes inside the request body, a bufferful at a
-//!   time, at no cost against encoding the whole table into a `Vec` first;
-//! - reading rows into a type is not so much dearer than taking the bytes that
-//!   a caller should hesitate over it.
+//! - `write_table_rows` encodes in the request body, one full buffer at a time.
+//!   The cost is not more than the cost to encode the full table into a `Vec`
+//!   first.
+//! - A read of rows into a type does not cost much more than a read of the
+//!   bytes. The difference is not a cause for a caller to prefer the bytes.
 //!
 //! ```sh
 //! cargo bench -p ytsaurus-client
@@ -26,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use ytsaurus_client::{Client, RetryPolicy};
 use ytsaurus_yson::{YsonFormat, to_vec};
 
-/// How many rows each measurement moves.
+/// The number of rows that each measurement moves.
 const SIZES: [usize; 3] = [1_000, 10_000, 100_000];
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -48,8 +50,9 @@ fn row(n: usize) -> Row {
     }
 }
 
-/// The whole table encoded up front: one `Vec` per row, then a copy into the
-/// buffer. The baseline the streaming encoder must match.
+/// The full table, encoded before the request: one `Vec` for each row, then a
+/// copy into the buffer. This is the baseline that the streaming encoder must
+/// be equal to.
 fn encoded_by_hand(rows: usize) -> Vec<u8> {
     let mut out = Vec::new();
     for n in 0..rows {
@@ -59,12 +62,12 @@ fn encoded_by_hand(rows: usize) -> Vec<u8> {
     out
 }
 
-/// A socket that answers every request the same way, until told to stop.
-/// Connections are kept alive and serve any number of requests. With a fresh
-/// connection per iteration, the TCP handshake and teardown were about half the
-/// time at a thousand rows, and one arm at criterion's defaults left tens of
-/// thousands of sockets in `TIME_WAIT`, exhausting the ephemeral port range on
-/// macOS.
+/// A socket that gives the same answer to each request until its owner stops
+/// it. The connections stay open, and each connection serves all the requests
+/// that it gets. With a new connection for each iteration, the TCP handshake
+/// and the close used approximately half of the time at 1000 rows. Also, one
+/// arm with the defaults of criterion left tens of thousands of sockets in
+/// `TIME_WAIT`, which used all the ephemeral ports on macOS.
 struct NullCluster {
     address: String,
     stop: Arc<AtomicBool>,
@@ -83,8 +86,9 @@ impl NullCluster {
                     return;
                 }
                 let Ok(stream) = connection else { return };
-                // One thread per connection: `ureq`'s pool keeps one open, and
-                // a second would otherwise wait behind it for the whole run.
+                // One thread for each connection: the pool of `ureq` keeps one
+                // connection open. Without its own thread, a second connection
+                // waits behind the first connection for the full run.
                 let body = reply_body.clone();
                 std::thread::spawn(move || serve(stream, &body));
             }
@@ -97,12 +101,13 @@ impl NullCluster {
 impl Drop for NullCluster {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // Unblock the accept, so the thread notices and exits.
+        // This connection releases the accept call. Then the thread sees the
+        // flag and stops.
         let _ = TcpStream::connect(self.address.trim_start_matches("http://"));
     }
 }
 
-/// Answers requests on one connection until the client goes away.
+/// Answers requests on one connection until the client closes it.
 fn serve(mut stream: TcpStream, body: &[u8]) {
     let mut reader = BufReader::new(stream.try_clone().expect("clones"));
 
@@ -121,8 +126,9 @@ fn serve(mut stream: TcpStream, body: &[u8]) {
             return;
         }
 
-        // The body is read whole before replying: an early reply would time a
-        // broken pipe, and a partial read leaves the next request mid-body.
+        // The server reads the full body before it replies. An early reply
+        // measures a broken pipe. After a partial read, the next request starts
+        // in the middle of a body.
         let lowercase = head.to_lowercase();
         if let Some(length) = lowercase
             .lines()
@@ -135,8 +141,8 @@ fn serve(mut stream: TcpStream, body: &[u8]) {
                 return;
             }
         } else if lowercase.contains("transfer-encoding: chunked") {
-            // `write_table_rows` streams, so its body arrives chunked and its
-            // length is only known when the terminating chunk shows up.
+            // `write_table_rows` sends a stream, so its body arrives in chunks.
+            // The server knows the length only when the last chunk arrives.
             if !drain_chunked(&mut reader) {
                 return;
             }
@@ -152,16 +158,17 @@ fn serve(mut stream: TcpStream, body: &[u8]) {
     }
 }
 
-/// Consumes a chunked body up to its terminating zero-length chunk. `false` if
-/// it could not be read to its end; the caller then drops the connection.
+/// Reads a chunked body to its last chunk, which has a length of zero. Returns
+/// `false` if it cannot read the body to its end. Then the caller closes the
+/// connection.
 fn drain_chunked(reader: &mut BufReader<TcpStream>) -> bool {
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header).is_err() {
             return false;
         }
-        // A chunk size may carry extensions after a `;`; treating one as a
-        // terminator would truncate the body.
+        // A chunk size can have extensions after a `;`. The server must not
+        // read an extension as a terminator, because that truncates the body.
         let size = header.trim().split(';').next().unwrap_or("");
         let Ok(size) = usize::from_str_radix(size, 16) else {
             return false;
@@ -189,8 +196,8 @@ fn writing(c: &mut Criterion) {
         let bytes = encoded_by_hand(rows).len() as u64;
         group.throughput(Throughput::Bytes(bytes));
 
-        // The one this crate ships: rows go in as values, and the encoder runs
-        // inside the request body.
+        // The method that this crate supplies: rows go in as values, and the
+        // encoder operates in the request body.
         group.bench_with_input(
             BenchmarkId::new("write_table_rows", rows),
             &rows,
@@ -205,8 +212,8 @@ fn writing(c: &mut Criterion) {
             },
         );
 
-        // The whole table encoded into a `Vec`, then sent. If this were faster,
-        // the streaming encoder would not be worth having.
+        // The full table encoded into a `Vec`, then sent. The streaming encoder
+        // is useful only if this arm is not faster.
         group.bench_with_input(
             BenchmarkId::new("encode_then_write_table", rows),
             &rows,
@@ -231,7 +238,7 @@ fn reading(c: &mut Criterion) {
         let table = encoded_by_hand(rows);
         group.throughput(Throughput::Bytes(table.len() as u64));
 
-        // Rows as values: the decode is what is being measured.
+        // Rows as values: this arm measures the decoding.
         group.bench_with_input(BenchmarkId::new("read_table_rows", rows), &rows, |b, _| {
             let cluster = NullCluster::new(table.clone());
             let client = client_for(&cluster);
@@ -241,7 +248,8 @@ fn reading(c: &mut Criterion) {
             });
         });
 
-        // The floor: the same bytes, undecoded. The gap is what a type costs.
+        // The floor: the same bytes, not decoded. The difference is the cost of
+        // a type.
         group.bench_with_input(BenchmarkId::new("read_table", rows), &rows, |b, _| {
             let cluster = NullCluster::new(table.clone());
             let client = client_for(&cluster);

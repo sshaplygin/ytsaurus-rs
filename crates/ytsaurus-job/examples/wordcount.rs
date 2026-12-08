@@ -1,6 +1,7 @@
-//! `wordcount` — the canonical MapReduce job, as a map and a reduce phase.
+//! `wordcount` — the standard MapReduce job, with a map phase and a reduce
+//! phase.
 //!
-//! One binary, two modes, so there is only one file to upload:
+//! One binary has two modes, thus there is only one file to upload:
 //!
 //! ```sh
 //! scripts/build-worker.sh wordcount
@@ -15,31 +16,33 @@
 //!     --spec '{reduce_job_io={control_attributes={enable_key_switch=%true}}}'
 //! ```
 //!
-//! The reduce phase needs `enable_key_switch`, which is what
-//! [`JobReader::groups`](ytsaurus_job::JobReader::groups) splits on. Without it
-//! the whole input arrives as one group and every word would be summed together.
+//! `enable_key_switch` is necessary for the reduce phase.
+//! [`JobReader::groups`](ytsaurus_job::JobReader::groups) divides the input at
+//! each key switch. Without `enable_key_switch`, all the input comes as one
+//! group and the job adds the counts of all words together.
 //!
-//! The `text` column is read as bytes rather than as a `String`: YTsaurus string
-//! columns hold arbitrary bytes, and a row containing invalid UTF-8 would fail a
-//! whole job that insisted on `String`.
+//! The job reads the `text` column as bytes and not as a `String`. A YTsaurus
+//! string column can contain all bytes. With `String`, one row with bytes
+//! that are not UTF-8 fails the full job.
 //!
 //! ## `map` and `map-combine`
 //!
-//! There are two mappers, and the difference between them is worth more than
-//! the code in it. `map` sums within a **row**; `map-combine` sums within the
-//! **job**, which is what a combiner is.
+//! There are two mappers, and the difference between them is more important
+//! than the code. `map` adds the counts in one row. `map-combine` adds the
+//! counts in the full job, and that is a combiner.
 //!
-//! `cargo run --release -p ytsaurus-client --example format_compare` runs both
-//! mappers against the same computation in YQL. What that measured, and under
-//! what conditions, is in `docs/format-comparison.md`, *The `wordcount` task*.
+//! `cargo run --release -p ytsaurus-client --example format_compare` runs the
+//! two mappers against the same calculation in YQL. The measured results and
+//! their conditions are in `docs/format-comparison.md`, *The `wordcount` task*.
 //!
-//! Why `map` does not combine is visible in its signature: its keys are
-//! `&[u8]` borrowed from the reader's buffer, and a borrow cannot outlive the
-//! row it points into. That is the zero-copy design working as intended, and
-//! the reason a mapper cannot accumulate across rows without owning its keys.
-//! `map-combine` pays one allocation per **distinct** word rather than one per
-//! occurrence, and bounds the map so a high-cardinality input cannot exhaust
-//! the job's memory.
+//! The signature of `map` shows why `map` does not combine. Its keys are
+//! `&[u8]` borrowed from the buffer of the reader, and a borrow cannot live
+//! longer than the row that it points into. That is the zero-copy design in
+//! correct operation. It is also why a mapper cannot add counts across rows
+//! unless it owns its keys. `map-combine` allocates one time for each
+//! different word, and not one time for each occurrence. It also puts a limit
+//! on the map, thus an input with high cardinality cannot use all the memory
+//! of the job.
 
 use std::collections::HashMap;
 
@@ -49,12 +52,13 @@ use ytsaurus_job::{Event, JobError, JobReader, JobWriter};
 /// A row of the input table.
 #[derive(Deserialize)]
 struct Line<'a> {
-    /// Free text. Bytes, not `String` — see the module docs.
+    /// Free text. It is bytes and not a `String` (refer to the module
+    /// documentation).
     #[serde(with = "serde_bytes", borrow)]
     text: &'a [u8],
 }
 
-/// What the mapper emits and the reducer consumes.
+/// The row that the mapper writes and the reducer reads.
 #[derive(Serialize, Deserialize)]
 struct WordCount<'a> {
     #[serde(with = "serde_bytes", borrow)]
@@ -62,7 +66,8 @@ struct WordCount<'a> {
     count: i64,
 }
 
-/// The reducer's output. Owned, because it is built after the input row is gone.
+/// The output of the reducer. It is owned, because the reducer makes it after
+/// the input row is not available.
 #[derive(Serialize)]
 struct Total {
     #[serde(with = "serde_bytes")]
@@ -84,12 +89,12 @@ fn main() {
     }
 }
 
-/// Splits each line into words and emits `{word=...; count=1}`.
+/// Divides each line into words and writes `{word=...; count=1}`.
 ///
-/// Counts are pre-aggregated per row. On short lines that is worth almost
-/// nothing, because a word rarely repeats inside one line; the measured
-/// reduction is in `docs/format-comparison.md`, *The `wordcount` task*. That is
-/// why [`map_combine`] exists.
+/// The mapper adds the counts for each row. For short lines the effect is
+/// almost zero, because a word does not frequently occur two times in one
+/// line. The measured decrease is in `docs/format-comparison.md`, *The
+/// `wordcount` task*. That is the cause for [`map_combine`].
 fn map() -> Result<(), JobError> {
     let mut reader = JobReader::from_stdin();
     let mut writer = JobWriter::descriptors(1)?;
@@ -98,11 +103,11 @@ fn map() -> Result<(), JobError> {
         let Event::Row(row) = event else { continue };
         let line: Line = row.parse()?;
 
-        // The map lives inside the loop on purpose. Its keys borrow from `row`,
-        // which borrows the reader's buffer, so hoisting it out would keep the
-        // reader borrowed across iterations and would not compile. That is the
-        // zero-copy design working as intended: a borrow cannot outlive the row
-        // it points into.
+        // The map is in the loop by design. Its keys borrow from `row`, which
+        // borrows the buffer of the reader. If the map is before the loop, the
+        // reader stays borrowed across iterations and the code does not
+        // compile. That is the zero-copy design in correct operation: a borrow
+        // cannot live longer than the row that it points into.
         let mut counts: HashMap<&[u8], i64> = HashMap::new();
         for word in split_words(line.text) {
             *counts.entry(word).or_insert(0) += 1;
@@ -122,27 +127,29 @@ fn map() -> Result<(), JobError> {
     writer.finish()
 }
 
-/// How many distinct words one job accumulates before flushing.
+/// The number of different words that one job keeps before it flushes.
 ///
-/// A combiner has to be bounded, because the number of distinct keys is a
-/// property of the data rather than of the job: an input of unique words would
-/// otherwise grow this map until the job is killed for exceeding its memory
-/// limit. Flushing early costs nothing but a partially summed key, which the
-/// reducer sums again anyway — that is exactly what makes a combiner safe to
-/// interrupt.
+/// A combiner must have a limit, because the number of different keys is a
+/// property of the data and not of the job. Without a limit, an input of
+/// unique words increases this map until the cluster stops the job because it
+/// used more than its memory limit. An early flush has one cost only: a key
+/// with a partial sum, which the reducer adds again. For that cause, it is
+/// safe to interrupt a combiner.
 const COMBINE_LIMIT: usize = 1 << 20;
 
-/// Splits each line into words and sums them **within the job**.
+/// Divides each line into words and adds them in the full job.
 ///
-/// The difference from [`map`] is one `HashMap` that outlives the row, which
-/// is why its keys are owned. The shuffle carries one row per distinct word
-/// per map job, more if a job reaches [`COMBINE_LIMIT`] and flushes early; the
-/// measured figures are in `docs/format-comparison.md`, *The `wordcount` task*.
+/// The difference from [`map`] is one `HashMap` that lives longer than the
+/// row, and thus owns its keys. The shuffle has one row for each different
+/// word for each map job. It has more if a job gets to [`COMBINE_LIMIT`] and
+/// flushes early. The measured numbers are in `docs/format-comparison.md`,
+/// *The `wordcount` task*.
 ///
-/// `format_compare`'s corpus is the friendliest case a combiner can have: its
-/// vocabulary is small enough that every job sees every word, and it does not
-/// grow with the input. On a real corpus, where distinct words keep appearing,
-/// the saving is smaller and the flush below starts to matter.
+/// The corpus of `format_compare` is the best case for a combiner. Its
+/// vocabulary is so small that each job gets each word, and the vocabulary
+/// does not increase with the input. On an actual corpus, new words continue
+/// to come. There the decrease is smaller and the flush in this function
+/// becomes important.
 fn map_combine() -> Result<(), JobError> {
     let mut reader = JobReader::from_stdin();
     let mut writer = JobWriter::descriptors(1)?;
@@ -153,8 +160,9 @@ fn map_combine() -> Result<(), JobError> {
         let line: Line = row.parse()?;
 
         for word in split_words(line.text) {
-            // Looked up by the borrowed key and only allocated when the word
-            // is new: one allocation per distinct word, not per occurrence.
+            // A lookup with the borrowed key. The code allocates only when
+            // the word is new: one allocation for each different word, and not
+            // for each occurrence.
             match counts.get_mut(word) {
                 Some(count) => *count += 1,
                 None => {
@@ -172,7 +180,7 @@ fn map_combine() -> Result<(), JobError> {
     writer.finish()
 }
 
-/// Emits what has been summed so far and empties the map.
+/// Writes the current sums and makes the map empty.
 fn flush(writer: &mut JobWriter, counts: &mut HashMap<Vec<u8>, i64>) -> Result<(), JobError> {
     for (word, count) in counts.drain() {
         writer.write(0, &WordCount { word: &word, count })?;
@@ -180,7 +188,7 @@ fn flush(writer: &mut JobWriter, counts: &mut HashMap<Vec<u8>, i64>) -> Result<(
     Ok(())
 }
 
-/// Sums the counts within each `reduce_by` group.
+/// Adds the counts in each `reduce_by` group.
 fn reduce() -> Result<(), JobError> {
     let mut reader = JobReader::from_stdin();
     let mut writer = JobWriter::descriptors(1)?;
@@ -193,15 +201,16 @@ fn reduce() -> Result<(), JobError> {
         while let Some(row) = group.next_row()? {
             let entry: WordCount = row.parse()?;
             if word.is_none() {
-                // Every row in a group shares the reduce key, so the first one
-                // decides the word.
+                // All rows in a group have the same reduce key, thus the first
+                // row gives the word.
                 word = Some(entry.word.to_vec());
             }
             total += entry.count;
         }
 
-        // A group always has at least one row, but a `None` here would mean an
-        // empty group; skipping it is better than emitting a row with no word.
+        // A group always has a minimum of one row. `None` here is an empty
+        // group, and it is better to ignore it than to write a row with no
+        // word.
         if let Some(word) = word {
             writer.write(0, &Total { word, count: total })?;
         }
@@ -210,10 +219,10 @@ fn reduce() -> Result<(), JobError> {
     writer.finish()
 }
 
-/// Splits on anything that is not an ASCII letter, digit or apostrophe.
+/// Divides at each byte that is not an ASCII letter, digit or apostrophe.
 ///
-/// Deliberately byte-oriented: the input is not required to be UTF-8, and a
-/// naive `str::split_whitespace` would need a lossy conversion first.
+/// It operates on bytes by design: the input is not necessarily UTF-8, and
+/// `str::split_whitespace` must have a lossy conversion first.
 fn split_words(text: &[u8]) -> impl Iterator<Item = &[u8]> {
     text.split(|b| !(b.is_ascii_alphanumeric() || *b == b'\''))
         .filter(|w| !w.is_empty())
@@ -251,7 +260,8 @@ mod tests {
         assert_eq!(split_words(b"").count(), 0);
         assert_eq!(split_words(b"   ,,, ").count(), 0);
 
-        // Invalid UTF-8 must not be dropped or panic.
+        // The function must not discard bytes that are not UTF-8, and must
+        // not panic.
         let words: Vec<&[u8]> = split_words(&[b'a', 0xFF, b'b']).collect();
         assert_eq!(words, vec![b"a".as_slice(), b"b".as_slice()]);
     }

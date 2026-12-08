@@ -1,8 +1,8 @@
-//! `launch`: runs a whole operation with no Python on the machine.
+//! `launch`: runs a full operation with no Python on the machine.
 //!
-//! What `tests/cluster-e2e/run_e2e.sh` does through the `yt` CLI: creates
-//! tables, uploads the worker, writes input, starts a map, waits for it, and
-//! checks that the output reproduces the input.
+//! It does what `tests/cluster-e2e/run_e2e.sh` does through the `yt` CLI. It
+//! makes tables, uploads the worker, writes input, starts a map and waits
+//! for it. Then it makes sure that the output is the same as the input.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -10,7 +10,7 @@
 //! cargo run -p ytsaurus-client --example launch
 //! ```
 //!
-//! This binary is a launcher, built for the host; the worker is the musl build.
+//! This binary is a launcher for the host. The worker is the musl build.
 
 use std::process::ExitCode;
 
@@ -18,16 +18,17 @@ use serde::Serialize;
 use ytsaurus_client::{Client, MapSpec};
 use ytsaurus_yson::{Scan, YsonFormat, YsonNode, YsonValue, from_slice, scan::scan_value};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_launch";
 
-/// The worker this launches, as produced by `scripts/build-worker.sh cat`.
+/// The worker that this example starts, as `scripts/build-worker.sh cat`
+/// makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/cat";
 
-/// The rows the map reads.
+/// The rows that the map reads.
 ///
-/// Chosen for the values an encoder gets wrong: an empty string, a negative
-/// count, the largest `i64` there is, and a blob with nothing in it.
+/// They have the values that an encoder gets incorrect: an empty string, a
+/// negative count, the largest `i64`, and an empty blob.
 const SAMPLE: [Row; 3] = [
     Row {
         key: "alpha",
@@ -57,7 +58,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("\nlaunch failed: {e}");
-            // The chain is where the cluster's actual complaint lives.
+            // The chain of causes has the error text of the cluster.
             let mut source = std::error::Error::source(&e);
             while let Some(cause) = source {
                 eprintln!("  caused by: {cause}");
@@ -114,9 +115,10 @@ fn run() -> Result<(), ytsaurus_client::ClientError> {
     done("completed");
 
     step("Checking the result");
-    // `cat` is the identity, so both tables read back the same way must give
-    // identical bytes. The cluster re-encodes rows on ingest, so the rows this
-    // wrote are not the reference.
+    // `cat` is the identity. Thus the two tables, read back by the same
+    // method, must give the same bytes. The cluster encodes rows again when
+    // it gets them, thus the rows that this example wrote are not the
+    // reference.
     let before = client.read_table(format!("{BASE}/input"))?;
     let after = client.read_table(format!("{BASE}/output"))?;
 
@@ -133,8 +135,8 @@ fn run() -> Result<(), ytsaurus_client::ClientError> {
     done(&format!("identical ({} bytes)", after.len()));
 
     step("Decoding a row, to prove it is real data");
-    // Two empty tables are identical too, so the first record must be a map
-    // with the columns that went in.
+    // Two empty tables are also the same. Thus the first record must be a map
+    // with the columns that the example wrote.
     let first = first_record(&after).ok_or_else(|| {
         ytsaurus_client::ClientError::Config("the output table has no first row".to_owned())
     })?;
@@ -149,7 +151,8 @@ fn run() -> Result<(), ytsaurus_client::ClientError> {
         .keys()
         .map(|k| String::from_utf8_lossy(k).into_owned())
         .collect();
-    // Compared as a set: column order comes from the cluster's name table.
+    // A set comparison: the column sequence comes from the name table of the
+    // cluster.
     let mut found = columns.clone();
     found.sort();
     if found != ["blob", "count", "flag", "key", "ratio"] {
@@ -182,7 +185,7 @@ fn first_record(data: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// A row of the input table, serialised by the client.
+/// A row of the input table. The client serializes it.
 #[derive(Serialize)]
 struct Row {
     key: &'static str,

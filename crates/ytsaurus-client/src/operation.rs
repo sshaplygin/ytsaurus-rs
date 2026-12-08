@@ -1,5 +1,6 @@
-//! [`Operation`], a client and an id with the [`Client`] lifecycle commands on
-//! it, and the filters and parameters they take. Reattaching from elsewhere:
+//! [`Operation`] is a client and an ID that has the lifecycle commands of
+//! [`Client`]. This module also has the filters and parameters of those
+//! commands. This example attaches to an operation from a different process:
 //!
 //! ```no_run
 //! # use ytsaurus_client::{Client, VanillaSpec, VanillaTask};
@@ -15,9 +16,10 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! Suspend is idempotent; resume and complete are not, and once the scheduler
-//! has let an operation go every lifecycle command answers `No such operation`.
-//! See [The operation lifecycle](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#the-operation-lifecycle).
+//! Suspend is idempotent, and resume and complete are not. After the
+//! scheduler releases an operation, each lifecycle command answers
+//! `No such operation` (refer to
+//! [The operation lifecycle](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#the-operation-lifecycle)).
 
 use ytsaurus_yson::{YsonNode, YsonValue};
 
@@ -26,9 +28,10 @@ use crate::jobs::{JobInfo, field, text};
 use crate::stream::ResponseReader;
 use crate::{Client, yson_build};
 
-/// An operation and its client, from [`Client::attach_operation`]. Each method
-/// is the [`Client`] method of the same name with the id filled in; dropping it
-/// does nothing, since an operation may outlive the process that started it.
+/// An operation and its client, from [`Client::attach_operation`]. Each
+/// method is the [`Client`] method of the same name with the ID supplied. A
+/// drop of the handle does nothing, because an operation can continue after
+/// the process that started it stops.
 #[derive(Debug, Clone)]
 pub struct Operation {
     client: Client,
@@ -40,232 +43,251 @@ impl Operation {
         Self { client, id }
     }
 
-    /// The operation's ID: shown in the web UI, and what [`Client::attach_operation`] takes.
+    /// The ID of the operation. The web UI shows it, and
+    /// [`Client::attach_operation`] gets it.
     #[must_use]
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// The client this handle sends its commands through.
+    /// The client through which this handle sends its commands.
     #[must_use]
     pub fn client(&self) -> &Client {
         &self.client
     }
 
-    /// The whole operation document. See [`Client::get_operation`].
+    /// The full operation document (refer to [`Client::get_operation`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn get(&self, attributes: &[&str]) -> Result<YsonValue> {
         self.client.get_operation(&self.id, attributes)
     }
 
-    /// The current state, e.g. `running` or `completed`. A suspended operation
-    /// still reports `running`; see [`Operation::suspended`] or
-    /// [`Operation::status`].
+    /// The current state, for example `running` or `completed`. A suspended
+    /// operation also gives `running` (refer to [`Operation::suspended`] or
+    /// [`Operation::status`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn state(&self) -> Result<String> {
         self.client.operation_state(&self.id)
     }
 
-    /// Whether the operation is suspended. See [`Client::operation_suspended`].
+    /// Tells if the operation is suspended (refer to
+    /// [`Client::operation_suspended`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn suspended(&self) -> Result<bool> {
         self.client.operation_suspended(&self.id)
     }
 
-    /// The state and the suspension, in one request. See [`Client::operation_status`].
+    /// The state and the suspension, in one request (refer to
+    /// [`Client::operation_status`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn status(&self) -> Result<OperationStatus> {
         self.client.operation_status(&self.id)
     }
 
-    /// Polls until the operation finishes. See [`Client::wait_for_operation`].
+    /// Polls until the operation ends (refer to
+    /// [`Client::wait_for_operation`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::OperationFailed`] if it ends other than `completed`.
+    /// Returns [`ClientError::OperationFailed`] if the last state is not
+    /// `completed`.
     pub fn wait(&self) -> Result<()> {
         self.client.wait_for_operation(&self.id)
     }
 
-    /// Stops the operation. See [`Client::abort_operation`].
+    /// Stops the operation (refer to [`Client::abort_operation`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn abort(&self, reason: Option<&str>) -> Result<()> {
         self.client.abort_operation(&self.id, reason)
     }
 
-    /// Pauses the operation. See [`Client::suspend_operation`].
+    /// Suspends the operation (refer to [`Client::suspend_operation`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn suspend(&self, abort_running_jobs: bool) -> Result<()> {
         self.client.suspend_operation(&self.id, abort_running_jobs)
     }
 
-    /// Lets a suspended operation run again. See [`Client::resume_operation`].
+    /// Lets a suspended operation run again (refer to
+    /// [`Client::resume_operation`]).
     ///
     /// # Errors
     ///
     /// Returns [`ClientError::Cluster`] with code 201 (`Operation is in "running"
-    /// state`) if it was not suspended, or [`ClientError`] if the request fails.
+    /// state`) if the operation was not suspended, or [`ClientError`] if the
+    /// request gives an error.
     pub fn resume(&self) -> Result<()> {
         self.client.resume_operation(&self.id)
     }
 
-    /// Finishes the operation as `completed`. See [`Client::complete_operation`].
+    /// Ends the operation as `completed` (refer to
+    /// [`Client::complete_operation`]).
     ///
     /// # Errors
     ///
     /// Returns [`ClientError::Cluster`] (`No such operation`) on a second
-    /// complete, or [`ClientError`] if the request fails.
+    /// complete, or [`ClientError`] if the request gives an error.
     pub fn complete(&self) -> Result<()> {
         self.client.complete_operation(&self.id)
     }
 
-    /// Changes scheduling parameters. See [`Client::update_operation_parameters`].
+    /// Changes scheduling parameters (refer to
+    /// [`Client::update_operation_parameters`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails; [`ClientError::Config`] if
-    /// `parameters` is empty.
+    /// Returns [`ClientError`] if the request gives an error, and
+    /// [`ClientError::Config`] if `parameters` is empty.
     pub fn update_parameters(&self, parameters: &OperationParameters) -> Result<()> {
         self.client
             .update_operation_parameters(&self.id, parameters)
     }
 
-    /// Why the operation ended as it did. See [`Client::operation_result_error`].
+    /// The cause of the last state of the operation (refer to
+    /// [`Client::operation_result_error`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn error(&self) -> Result<Option<String>> {
         self.client.operation_result_error(&self.id)
     }
 
-    /// The operation's jobs. See [`Client::list_jobs`].
+    /// The jobs of the operation (refer to [`Client::list_jobs`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn jobs(&self, state: Option<&str>, limit: u32) -> Result<Vec<JobInfo>> {
         self.client.list_jobs(&self.id, state, limit)
     }
 
-    /// One job of the operation. See [`Client::get_job`].
+    /// One job of the operation (refer to [`Client::get_job`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn job(&self, job_id: &str) -> Result<JobInfo> {
         self.client.get_job(&self.id, job_id)
     }
 
-    /// What a job read. See [`Client::get_job_input`].
+    /// The input that a job read (refer to [`Client::get_job_input`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn job_input(&self, job_id: &str) -> Result<ResponseReader> {
         self.client.get_job_input(&self.id, job_id)
     }
 
-    /// What a job wrote to stderr. See [`Client::get_job_stderr`].
+    /// The text that a job wrote to stderr (refer to
+    /// [`Client::get_job_stderr`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn job_stderr(&self, job_id: &str) -> Result<Vec<u8>> {
         self.client.get_job_stderr(&self.id, job_id)
     }
 
-    /// The operation's event log. See [`Client::list_operation_events`].
+    /// The event log of the operation (refer to
+    /// [`Client::list_operation_events`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn events(&self) -> Result<Vec<OperationEvent>> {
         self.client.list_operation_events(&self.id)
     }
 
-    /// Everything the scheduler recorded about the jobs. See [`Client::job_statistics`].
+    /// All that the scheduler recorded about the jobs (refer to
+    /// [`Client::job_statistics`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn statistics(&self) -> Result<YsonValue> {
         self.client.job_statistics(&self.id)
     }
 
-    /// The statistics the jobs reported themselves. See [`Client::custom_statistics`].
+    /// The statistics that the jobs reported (refer to
+    /// [`Client::custom_statistics`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn custom_statistics(&self) -> Result<YsonValue> {
         self.client.custom_statistics(&self.id)
     }
 
-    /// The total of one custom statistic. See [`Client::statistic_sum`].
+    /// The total of one custom statistic (refer to
+    /// [`Client::statistic_sum`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn statistic_sum(&self, name: &str) -> Result<Option<i64>> {
         self.client.statistic_sum(&self.id, name)
     }
 
-    /// The total of one built-in statistic. See [`Client::job_statistic_sum`].
+    /// The total of one built-in statistic (refer to
+    /// [`Client::job_statistic_sum`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails.
+    /// Returns [`ClientError`] if the request gives an error.
     pub fn job_statistic_sum(&self, path: &str) -> Result<Option<i64>> {
         self.client.job_statistic_sum(&self.id, path)
     }
 }
 
-/// One operation from [`Client::list_operations`]; [`Client::get_operation`] reads the rest.
+/// One operation from [`Client::list_operations`]. [`Client::get_operation`]
+/// reads the other data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OperationInfo {
-    /// Operation ID, in the form every other command here expects.
+    /// Operation ID, in the form that each other command here uses.
     pub id: String,
-    /// The operation type (`map`, `vanilla`, `sort`, …): the cluster's `type`.
+    /// The operation type (`map`, `vanilla`, `sort`, …): the `type` of the
+    /// cluster.
     pub kind: String,
     /// `running`, `completed`, `failed`, `aborted`, `pending`, …
     pub state: String,
-    /// Who started it.
+    /// The user that started the operation.
     pub user: Option<String>,
-    /// When it started, in the cluster's ISO 8601 spelling.
+    /// The start time, in the ISO 8601 form of the cluster.
     pub start_time: Option<String>,
-    /// When it finished; `None` while it has not.
+    /// The end time. `None` before the operation ends.
     pub finish_time: Option<String>,
-    /// Whether it is paused; `state` still says `running` then.
+    /// Tells if the operation is suspended. `state` says `running` then.
     pub suspended: bool,
 }
 
-/// The state and the suspension, which [`Client::operation_status`] reads in one request.
+/// The state and the suspension, which [`Client::operation_status`] reads in
+/// one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OperationStatus {
     /// `running`, `completed`, `failed`, `aborted`, `pending`, …
     pub state: String,
-    /// Whether it is paused.
+    /// Tells if the operation is suspended.
     pub suspended: bool,
 }
 
@@ -273,26 +295,30 @@ pub struct OperationStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OperationList {
-    /// The operations the filter matched.
+    /// The operations that agree with the filter.
     pub operations: Vec<OperationInfo>,
-    /// Whether more matched than the limit allowed; page by moving the time window.
+    /// Tells if more operations agreed with the filter than the limit
+    /// permitted. A caller gets the next page with a different time window.
     pub incomplete: bool,
 }
 
-/// An event-log entry from `list_operation_events`; none without an operations archive.
+/// An event-log entry from `list_operation_events`. There are none without
+/// an operations archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OperationEvent {
-    /// What happened, e.g. `started_running` or `incarnation_started`.
+    /// The event, for example `started_running` or `incarnation_started`.
     pub event_type: String,
-    /// When, in the cluster's ISO 8601 spelling.
+    /// The time of the event, in the ISO 8601 form of the cluster.
     pub timestamp: Option<String>,
-    /// The incarnation, for an operation the controller agent restarted.
+    /// The incarnation, for an operation that the controller agent started
+    /// again.
     pub incarnation: Option<String>,
 }
 
-/// Which operations [`Client::list_operations`] returns. Filters combine; with
-/// none, the cluster answers with its most recent operations, up to its limit.
+/// The operations that [`Client::list_operations`] returns. The cluster
+/// applies all the filters together. With no filter, the cluster answers with
+/// its most recent operations, to a maximum of its limit.
 ///
 /// ```
 /// use ytsaurus_client::OperationFilter;
@@ -313,7 +339,7 @@ impl Default for OperationFilter {
 }
 
 impl OperationFilter {
-    /// No filter at all.
+    /// No filter.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -326,13 +352,13 @@ impl OperationFilter {
         self
     }
 
-    /// Only operations started by this user.
+    /// Only operations that this user started.
     #[must_use]
     pub fn with_user(self, user: impl AsRef<str>) -> Self {
         self.set("user", yson_build::string(user.as_ref()))
     }
 
-    /// Only operations in this state — `running`, `completed`, `failed`, …
+    /// Only operations in this state: `running`, `completed`, `failed`, …
     #[must_use]
     pub fn with_state(self, state: impl AsRef<str>) -> Self {
         self.set("state", yson_build::string(state.as_ref()))
@@ -356,60 +382,64 @@ impl OperationFilter {
         self.set("pool_tree", yson_build::string(tree.as_ref()))
     }
 
-    /// Only operations whose id, alias, user or spec contains this text (`filter`).
+    /// Only operations with this text in the ID, alias, user or
+    /// specification (`filter`).
     #[must_use]
     pub fn with_substring(self, text: impl AsRef<str>) -> Self {
         self.set("filter", yson_build::string(text.as_ref()))
     }
 
-    /// Only operations that started at or after this time, as ISO 8601 text like
-    /// [`OperationInfo::start_time`]: `2026-08-06T09:21:23.534387Z`.
+    /// Only operations that started at this time or after it. The time is
+    /// ISO 8601 text, as in [`OperationInfo::start_time`]:
+    /// `2026-08-06T09:21:23.534387Z`.
     #[must_use]
     pub fn with_from_time(self, time: impl AsRef<str>) -> Self {
         self.set("from_time", yson_build::string(time.as_ref()))
     }
 
-    /// Only operations started at or before this time; see [`OperationFilter::with_from_time`].
+    /// Only operations that started at this time or before it (refer to
+    /// [`OperationFilter::with_from_time`]).
     #[must_use]
     pub fn with_to_time(self, time: impl AsRef<str>) -> Self {
         self.set("to_time", yson_build::string(time.as_ref()))
     }
 
-    /// Only operations that have failed jobs.
+    /// Only operations with failed jobs.
     #[must_use]
     pub fn with_failed_jobs(self, with_failed_jobs: bool) -> Self {
         self.set("with_failed_jobs", yson_build::boolean(with_failed_jobs))
     }
 
-    /// Also searches the operations archive, which is how an operation that
-    /// finished a while ago is found. A local cluster has no archive.
+    /// Also searches the operations archive. The cluster finds there an
+    /// operation that ended some time before. A local cluster has no archive.
     #[must_use]
     pub fn with_archive(self, include: bool) -> Self {
         self.set("include_archive", yson_build::boolean(include))
     }
 
-    /// At most this many operations.
+    /// A maximum of this number of operations.
     #[must_use]
     pub fn with_limit(self, limit: u32) -> Self {
         self.set("limit", yson_build::int(i64::from(limit)))
     }
 
-    /// Sets any filter this builder does not model — `cursor_time`,
-    /// `cursor_direction`, `include_counters`.
+    /// Sets a filter that this builder does not have, for example
+    /// `cursor_time`, `cursor_direction`, `include_counters`.
     #[must_use]
     pub fn with_raw(self, key: impl AsRef<str>, value: YsonValue) -> Self {
         self.set(key.as_ref(), value)
     }
 
-    /// The filter as `list_operations` wants it.
+    /// The filter in the form that `list_operations` uses.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         self.params.clone()
     }
 }
 
-/// What [`Client::update_operation_parameters`] changes on a running
-/// operation: its pool and its share of it. Everything else is fixed at start.
+/// The items that [`Client::update_operation_parameters`] changes on an
+/// operation that runs: its pool and its share of the pool. All other items
+/// are set at the start.
 ///
 /// ```
 /// use ytsaurus_client::OperationParameters;
@@ -428,7 +458,7 @@ impl Default for OperationParameters {
 }
 
 impl OperationParameters {
-    /// Changes nothing yet.
+    /// Changes nothing until a method adds a change.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -441,23 +471,27 @@ impl OperationParameters {
         self
     }
 
-    /// Moves the operation into another pool in every pool tree it runs in: the
-    /// key lands under `runtime_parameters/scheduling_options_per_pool_tree/<tree>`
-    /// once per tree. [`OperationParameters::with_pool_in_tree`] names one tree.
+    /// Moves the operation into a different pool in each pool tree that it
+    /// runs in. The key goes below
+    /// `runtime_parameters/scheduling_options_per_pool_tree/<tree>` one time
+    /// for each tree. [`OperationParameters::with_pool_in_tree`] names one
+    /// tree.
     #[must_use]
     pub fn with_pool(self, pool: impl AsRef<str>) -> Self {
         self.set("pool", yson_build::string(pool.as_ref()))
     }
 
-    /// Changes the operation's share of its pool: `1.0` is the default, `2.0` twice that.
+    /// Changes the share that the operation has of its pool: `1.0` is the
+    /// default, and `2.0` is two times the default.
     #[must_use]
     pub fn with_weight(self, weight: f64) -> Self {
         self.set("weight", yson_build::double(weight))
     }
 
-    /// Moves the operation into another pool of one tree, leaving it where it
-    /// is in the others. It adds to that tree's entry rather than replacing it:
-    /// the update assigns, so a `weight` dropped from the entry would be reset.
+    /// Moves the operation into a different pool of one tree, and does not
+    /// move it in the other trees. It adds to the entry of that tree and
+    /// does not replace the entry. The update assigns, so the cluster resets
+    /// a `weight` that is not in the entry.
     #[must_use]
     pub fn with_pool_in_tree(mut self, tree: impl AsRef<str>, pool: impl AsRef<str>) -> Self {
         let mut trees = map_or_empty(tree_options(&self.params));
@@ -469,15 +503,15 @@ impl OperationParameters {
         self
     }
 
-    /// Sets any parameter this builder does not model — `acl`, `annotations`,
-    /// `scheduling_tag_filter`.
+    /// Sets a parameter that this builder does not have, for example `acl`,
+    /// `annotations`, `scheduling_tag_filter`.
     #[must_use]
     pub fn with_raw(self, key: impl AsRef<str>, value: YsonValue) -> Self {
         self.set(key.as_ref(), value)
     }
 
-    /// Whether this changes nothing. [`Client::update_operation_parameters`]
-    /// refuses that, since the cluster answers 200 and does nothing.
+    /// Tells if this changes nothing. [`Client::update_operation_parameters`]
+    /// refuses that, because the cluster answers 200 and does nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         match &self.params.node {
@@ -486,20 +520,21 @@ impl OperationParameters {
         }
     }
 
-    /// The parameters as `update_operation_parameters` wants them.
+    /// The parameters in the form that `update_operation_parameters` uses.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         self.params.clone()
     }
 }
 
-/// The `scheduling_options_per_pool_tree` already in a parameters document.
+/// The `scheduling_options_per_pool_tree` that is in a parameters document.
 fn tree_options(params: &YsonValue) -> Option<&YsonValue> {
     field(params, "scheduling_options_per_pool_tree")
 }
 
-/// A value if it is a dict, else an empty dict: [`yson_build::insert`] panics
-/// on a non-dict, and `with_raw` can put anything under any key.
+/// The value if it is a YSON map, and an empty YSON map if it is not.
+/// [`yson_build::insert`] panics on a value that is not a YSON map, and
+/// `with_raw` can put each value below each key.
 fn map_or_empty(value: Option<&YsonValue>) -> YsonValue {
     match value {
         Some(existing) if matches!(existing.node, YsonNode::Map(_)) => existing.clone(),
@@ -507,15 +542,16 @@ fn map_or_empty(value: Option<&YsonValue>) -> YsonValue {
     }
 }
 
-/// Reads a `list_operations` response. An operation with no id is dropped. A
-/// response with no `operations` list is an error, never "no operations".
+/// Reads a `list_operations` response. Does not include an operation with no
+/// ID. A response with no `operations` list is an error, not "no operations".
 pub(crate) fn parse_operations(response: &YsonValue) -> Result<OperationList> {
     let Some(YsonNode::List(items)) = field(response, "operations").map(|ops| &ops.node) else {
         return Err(ClientError::Decode {
             command: "list_operations".to_owned(),
             reason: format!(
                 "the answer carries no `operations` list: {}",
-                // Truncated: a listing is large, wrong-shaped or not.
+                // Truncated: a list of operations is large, with a correct
+                // or an incorrect structure.
                 crate::error::truncate(&format!("{:?}", response.node), 300)
             ),
         });
@@ -532,10 +568,11 @@ fn parse_operation(operation: &YsonValue) -> Option<OperationInfo> {
 
     Some(OperationInfo {
         id,
-        // `type`, else `operation_type`, which API v4 also answers with.
+        // `type`, and if not, `operation_type`, which API v4 also answers
+        // with.
         kind: field(operation, "type")
             .and_then(text)
-            // Also when `type` is present but does not decode.
+            // Also when `type` is there but does not decode.
             .or_else(|| field(operation, "operation_type").and_then(text))
             .unwrap_or_default(),
         state: field(operation, "state").and_then(text).unwrap_or_default(),
@@ -546,9 +583,10 @@ fn parse_operation(operation: &YsonValue) -> Option<OperationInfo> {
     })
 }
 
-/// Reads a `list_operation_events` response: a bare list as observed, or
-/// `{events=[…]}`, since only the empty list has been seen. Anything else is an
-/// error, so an unknown shape cannot read as "no events".
+/// Reads a `list_operation_events` response. It is a bare list as observed,
+/// or `{events=[…]}`, because only the empty list was observed. All other
+/// structures are an error, so an unknown structure cannot read as "no
+/// events".
 pub(crate) fn parse_events(response: &YsonValue) -> Result<Vec<OperationEvent>> {
     let items = match &response.node {
         YsonNode::List(items) => items,
@@ -577,7 +615,7 @@ fn parse_event(event: &YsonValue) -> Option<OperationEvent> {
     })
 }
 
-/// A boolean field, absent-or-not-a-boolean being `None`.
+/// A boolean field. `None` if the field is absent or is not a boolean.
 pub(crate) fn flag(value: Option<&YsonValue>) -> Option<bool> {
     match value?.node {
         YsonNode::Boolean(b) => Some(b),
@@ -585,7 +623,7 @@ pub(crate) fn flag(value: Option<&YsonValue>) -> Option<bool> {
     }
 }
 
-// `get_operation` readers, as functions for the fixture test in `lib.rs`.
+// Readers of `get_operation`, as functions for the fixture test in `lib.rs`.
 
 /// The `state` of a `get_operation` answer.
 pub(crate) fn state_of(document: &YsonValue) -> Result<String> {
@@ -598,9 +636,10 @@ pub(crate) fn state_of(document: &YsonValue) -> Result<String> {
     }
 }
 
-/// Whether a `get_operation` answer says the operation is paused. Absent is
-/// `false`, as in [`parse_operation`], since an archived operation may lack it;
-/// present and not a boolean is an error.
+/// Tells if a `get_operation` answer says that the operation is suspended.
+/// An absent field is `false`, as in [`parse_operation`], because an archived
+/// operation possibly does not have it. A field that is there and is not a
+/// boolean is an error.
 pub(crate) fn suspended_of(document: &YsonValue) -> Result<bool> {
     match field(document, "suspended") {
         None => Ok(false),
@@ -611,11 +650,13 @@ pub(crate) fn suspended_of(document: &YsonValue) -> Result<bool> {
     }
 }
 
-/// Why an operation ended, from its `result`; `None` if it succeeded or is running.
+/// The cause that an operation ended, from its `result`. `None` if the
+/// operation completed with no error or if it runs.
 pub(crate) fn result_error_of(document: &YsonValue) -> Option<String> {
     let error = field(document, "result").and_then(|result| field(result, "error"))?;
 
-    // A success has an error document too, code 0: not `Some("")`.
+    // A success also has an error document, with code 0. The result for it
+    // is not `Some("")`.
     if field(error, "code").and_then(YsonValue::as_i64) == Some(0) {
         return None;
     }
@@ -623,7 +664,8 @@ pub(crate) fn result_error_of(document: &YsonValue) -> Option<String> {
     crate::jobs::error_summary(error)
 }
 
-/// `progress/job_statistics`; an empty dict before the operation has run a job.
+/// `progress/job_statistics`. It is an empty YSON map before the operation
+/// runs a job.
 pub(crate) fn statistics_of(document: &YsonValue) -> YsonValue {
     field(document, "progress")
         .and_then(|progress| field(progress, "job_statistics"))
@@ -644,8 +686,8 @@ mod tests {
         to_string(value, YsonFormat::Text).expect("encodes")
     }
 
-    /// A real `list_operations` response, captured from the local cluster with
-    /// one operation running and one already completed.
+    /// A `list_operations` response from the local cluster, recorded with one
+    /// operation in the `running` state and one completed operation.
     const LIST_OPERATIONS: &str = include_str!("../tests/fixtures/list_operations.yson");
 
     fn operations(text: &str) -> OperationList {
@@ -676,8 +718,8 @@ mod tests {
         assert!(finished.finish_time.is_some());
     }
 
-    /// The cluster reports suspension beside the state, not in it — an
-    /// operation that is paused still says `running`.
+    /// The cluster gives the suspension adjacent to the state, not in it. A
+    /// suspended operation says `running`.
     #[test]
     fn suspension_is_read_from_its_own_field() {
         let list =
@@ -696,10 +738,10 @@ mod tests {
         assert!(list.incomplete, "a truncated listing must say so");
     }
 
-    /// The listing a supervisor reads to decide whether its own operation is
-    /// still alive. An answer this cannot read must say so, rather than come
-    /// back as "the cluster is idle" and have a duplicate started on the
-    /// strength of it.
+    /// The list that a supervisor reads to find if its own operation is
+    /// alive. When this function cannot read an answer, it must say that. If
+    /// the answer comes back as "the cluster is idle", the supervisor starts
+    /// a duplicate.
     #[test]
     fn a_response_without_an_operation_list_is_an_error() {
         assert!(parse_operations(&parse(r#"{"operations"=#}"#)).is_err());
@@ -712,16 +754,17 @@ mod tests {
 
     #[test]
     fn the_type_falls_back_when_it_is_present_but_unreadable() {
-        // `or_else` on the field would short-circuit on presence and never
-        // reach the fallback, leaving the kind empty for an operation the
-        // cluster named perfectly well under its other key.
+        // `or_else` on the field stops when the field is there and does not
+        // get to the fallback. `kind` is then empty for an operation that
+        // the cluster named correctly with its other key.
         let list =
             operations(r#"{"operations"=[{"id"="a-b-c-d";"type"=#;"operation_type"="map"}]}"#);
         assert_eq!(list.operations[0].kind, "map");
     }
 
     /// The documented `TOperationEvent`: a timestamp, an event type, and the
-    /// incarnation fields an operation restarted by its controller agent gets.
+    /// incarnation fields of an operation that its controller agent started
+    /// again.
     #[test]
     fn reads_the_documented_event_list() {
         let events = parse_events(&parse(
@@ -739,9 +782,11 @@ mod tests {
         assert_eq!(events[1].incarnation.as_deref(), Some("8fd0b4a1-…"));
     }
 
-    /// The bare list is the shape the local cluster answers with, and the only
-    /// one anyone here has seen — it has no operations archive, so it is always
-    /// empty. An installation that has one may well wrap it, so both are read.
+    /// The local cluster answers with the bare list, and no other structure
+    /// was observed here. The local cluster has no operations archive, so
+    /// the list is always empty. An installation that has an archive
+    /// possibly puts a wrapper around the list, so the client reads the two
+    /// structures.
     #[test]
     fn an_enveloped_event_list_is_read_rather_than_dropped() {
         let events = parse_events(&parse(r#"{"events"=[{"event_type"="started_running"}]}"#))
@@ -749,8 +794,8 @@ mod tests {
         assert_eq!(events.len(), 1, "an envelope must not read as no events");
     }
 
-    /// A cluster with no operations archive answers with an empty list rather
-    /// than an error, which is what the local one does.
+    /// A cluster with no operations archive answers with an empty list and
+    /// not with an error. The local cluster does this.
     #[test]
     fn an_empty_event_list_is_not_a_failure() {
         assert!(
@@ -760,20 +805,21 @@ mod tests {
         );
     }
 
-    /// The one command here whose non-empty shape could not be checked against
-    /// a cluster. An answer that is neither shape must be an error: "no events"
-    /// is the normal answer, so a wrong shape that reads as one would be
-    /// indistinguishable from it forever.
+    /// For this one command here, the structure of an answer that is not
+    /// empty has no check against a cluster. An answer that has not one of
+    /// the two structures must be an error. "No events" is the usual answer.
+    /// Thus the caller cannot tell an incorrect structure that reads as "no
+    /// events" from the usual answer.
     #[test]
     fn an_event_answer_of_neither_shape_is_an_error() {
         assert!(parse_events(&parse(r#"{"event_list"=[]}"#)).is_err());
         assert!(parse_events(&parse(r#""not a list""#)).is_err());
     }
 
-    /// Compared whole rather than by `contains`: these values are fixed
-    /// literals, so their rendering is stable — and the text writer drops the
-    /// quotes around a string that looks like an identifier, which is exactly
-    /// the sort of thing a `contains` check would let past.
+    /// The comparison is with the full text, not with `contains`. These
+    /// values are literals, so their text form is stable. The text writer
+    /// removes the quotation marks from a string that looks like an
+    /// identifier, and a `contains` check does not find that.
     #[test]
     fn a_filter_renders_the_keys_the_command_expects() {
         let filter = OperationFilter::new()
@@ -822,10 +868,10 @@ mod tests {
         );
     }
 
-    /// `update_operation_parameters` assigns rather than merges, so an entry
-    /// that loses a field here loses it on the cluster too — and is answered
-    /// 200. The builder must add to the tree's options rather than replace
-    /// them, however they got there.
+    /// `update_operation_parameters` assigns and does not merge. Thus an
+    /// entry without a field here is without that field on the cluster too,
+    /// and the answer is 200. The builder must add to the options of the
+    /// tree and not replace them, for each source of the options.
     #[test]
     fn a_pool_is_added_to_what_the_tree_already_carries() {
         let out = rendered(
@@ -846,9 +892,10 @@ mod tests {
         );
     }
 
-    /// `with_raw` is the documented escape hatch and takes any value, so the
-    /// builder cannot assume the shape of what it finds under a key. This used
-    /// to abort the caller's process inside `yson_build::insert`.
+    /// `with_raw` is the documented method for other parameters and accepts
+    /// each value. Thus the builder cannot be sure of the structure of the
+    /// value below a key. A value that is not a YSON map must not cause a
+    /// panic in `yson_build::insert`.
     #[test]
     fn a_tree_option_that_is_not_a_dict_is_replaced_rather_than_panicked_on() {
         let out = rendered(

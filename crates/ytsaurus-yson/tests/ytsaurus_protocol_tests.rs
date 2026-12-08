@@ -1,10 +1,10 @@
-//! Tests for the parts of YSON that the YTsaurus job protocol actually leans on.
+//! Tests for the parts of YSON that the YTsaurus job protocol uses.
 //!
-//! Golden byte sequences here are derived from the official documentation:
+//! The golden byte sequences here come from the official documentation:
 //!   - <https://ytsaurus.tech/docs/en/user-guide/storage/yson> (binary markers)
 //!   - <https://ytsaurus.tech/docs/en/user-guide/storage/io-configuration> (control records)
 //!
-//! Binary markers, per the spec:
+//! Binary markers, as the specification gives them:
 //!   `0x01` string (`sint32` zigzag length + raw bytes), `0x02` int64 (`sint64`
 //!   zigzag), `0x03` double (8 bytes little-endian), `0x04` false, `0x05` true,
 //!   `0x06` uint64 (unsigned varint), and the literal ASCII bytes
@@ -15,8 +15,8 @@ use ytsaurus_yson::{
     to_vec,
 };
 
-// --- binary encoding helpers, written out by hand so the tests do not depend
-// --- on the serializer they are meant to check.
+// --- Helpers for binary encoding. They do not use the serializer, so the
+// --- tests are independent of the serializer that they examine.
 
 fn zigzag(v: i64) -> u64 {
     ((v << 1) ^ (v >> 63)) as u64
@@ -41,7 +41,7 @@ fn bin_i64(v: i64, out: &mut Vec<u8>) {
     uvarint(zigzag(v), out);
 }
 
-/// `<key=value>#` — the shape of every YTsaurus control record.
+/// `<key=value>#`: the shape of each YTsaurus control record.
 fn bin_control_i64(key: &[u8], value: i64) -> Vec<u8> {
     let mut out = vec![b'<'];
     bin_string(key, &mut out);
@@ -70,20 +70,20 @@ fn attr_i64(value: &YsonValue, key: &str) -> Option<i64> {
 
 #[test]
 fn control_record_golden_bytes_match_the_spec() {
-    // <table_index=0>#  — "table_index" is 11 bytes, zigzag(11) = 22 = 0x16.
+    // `<table_index=0>#`: "table_index" is 11 bytes, zigzag(11) = 22 = 0x16.
     let mut expected = vec![b'<', 0x01, 0x16];
     expected.extend_from_slice(b"table_index");
     expected.extend_from_slice(&[b'=', 0x02, 0x00, b'>', b'#']);
     assert_eq!(bin_control_i64(b"table_index", 0), expected);
 
-    // <key_switch=%true>#  — "key_switch" is 10 bytes, zigzag(10) = 20 = 0x14.
+    // `<key_switch=%true>#`: "key_switch" is 10 bytes, zigzag(10) = 20 = 0x14.
     let mut expected = vec![b'<', 0x01, 0x14];
     expected.extend_from_slice(b"key_switch");
     expected.extend_from_slice(&[b'=', 0x05, b'>', b'#']);
     assert_eq!(bin_control_true(b"key_switch"), expected);
 
-    // <row_index=2>#  — "row_index" is 9 bytes, zigzag(9) = 18 = 0x12;
-    // the value 2 encodes as zigzag(2) = 4.
+    // `<row_index=2>#`: "row_index" is 9 bytes, zigzag(9) = 18 = 0x12. The
+    // encoding of the value 2 is zigzag(2) = 4.
     let mut expected = vec![b'<', 0x01, 0x12];
     expected.extend_from_slice(b"row_index");
     expected.extend_from_slice(&[b'=', 0x02, 0x04, b'>', b'#']);
@@ -112,7 +112,7 @@ fn each_documented_control_record_parses_in_binary() {
 
 #[test]
 fn each_documented_control_record_parses_in_text() {
-    // Exactly the spellings used in the io-configuration docs.
+    // The same text as in the io-configuration documentation.
     let cases: [(&[u8], &str, i64); 3] = [
         (br#"<"table_index"=0;>#"#, "table_index", 0),
         (br#"<"range_index"=0;>#"#, "range_index", 0),
@@ -134,8 +134,8 @@ fn each_documented_control_record_parses_in_text() {
     );
 }
 
-/// The complete reduce-job input stream printed in the YTsaurus docs, parsed as
-/// a list fragment. This is the exact byte sequence a reducer sees on fd 0 when
+/// The complete input stream of a reduce job from the YTsaurus documentation,
+/// parsed as a list fragment. A reducer gets this byte sequence on fd 0 when
 /// all four control attributes are enabled.
 #[test]
 fn documented_reduce_stream_parses_as_a_list_fragment() {
@@ -187,7 +187,7 @@ fn documented_reduce_stream_parses_as_a_list_fragment() {
     assert_eq!(attr_i64(&items[7], "row_index"), Some(0));
 }
 
-/// The same stream in binary, which is what `<format=binary>yson` actually delivers.
+/// The same stream in binary, which is the data that `<format=binary>yson` gives.
 #[test]
 fn documented_reduce_stream_parses_in_binary() {
     let mut input = Vec::new();
@@ -244,7 +244,7 @@ fn documented_reduce_stream_parses_in_binary() {
     );
 }
 
-/// A trailing `;` after the last record is legal (and is what YT emits).
+/// A `;` after the last record is permitted (and YTsaurus writes it).
 #[test]
 fn list_fragment_tolerates_a_trailing_separator() {
     for (input, binary) in [
@@ -273,8 +273,8 @@ fn empty_input_yields_no_records() {
 
 // ------------------------------------------------------------ non-UTF-8 bytes
 
-/// YTsaurus string columns are arbitrary byte strings, not UTF-8. Losing bytes
-/// here would silently corrupt user data.
+/// YTsaurus string columns are arbitrary byte strings, not UTF-8. A reader
+/// that drops bytes here causes damage to user data with no error.
 #[test]
 fn non_utf8_strings_survive_binary_round_trip() {
     let payloads: [&[u8]; 5] = [
@@ -306,7 +306,7 @@ fn non_utf8_strings_survive_binary_round_trip() {
 fn non_utf8_strings_survive_text_round_trip() {
     let payload: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF, 0x42];
 
-    // Raw non-UTF-8 bytes inside a quoted text string.
+    // Raw bytes that are not UTF-8 in a quoted text string.
     let mut raw = vec![b'"'];
     raw.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
     raw.extend_from_slice(br"\0\377B");
@@ -314,12 +314,13 @@ fn non_utf8_strings_survive_text_round_trip() {
     let parsed: YsonValue = from_slice(&raw, YsonFormat::Text).expect("raw bytes parse");
     assert_eq!(parsed.node, YsonNode::String(payload.to_vec()));
 
-    // The same value written with hex escapes.
+    // The same value with hex escapes.
     let escaped = br#""\xDE\xAD\xBE\xEF\x00\xFF\x42""#;
     let parsed: YsonValue = from_slice(escaped, YsonFormat::Text).expect("hex escapes parse");
     assert_eq!(parsed.node, YsonNode::String(payload.to_vec()));
 
-    // And it must survive our own text encoder.
+    // The value must also stay the same through the text encoder of this
+    // crate.
     let reencoded = to_vec(&parsed, YsonFormat::Text).expect("re-encode");
     let reparsed: YsonValue = from_slice(&reencoded, YsonFormat::Text).expect("re-parse");
     assert_eq!(reparsed.node, YsonNode::String(payload.to_vec()));
@@ -375,9 +376,10 @@ fn non_utf8_attribute_names_survive_binary_round_trip() {
 
 // ----------------------------------------------------------- large payloads
 
-/// Length prefixes are `sint32` zigzag varints, so a string larger than the
-/// single-byte / two-byte varint ranges exercises multi-byte length decoding.
-/// 64 MiB is the size called out as a risk in the research doc.
+/// Length prefixes are `sint32` zigzag varints. A string larger than the
+/// ranges of a 1-byte varint and a 2-byte varint is thus a test of
+/// multi-byte length decoding. The string of this test is one byte larger
+/// than 64 MiB.
 #[test]
 fn strings_larger_than_64_mib_round_trip() {
     const SIZE: usize = 64 * 1024 * 1024 + 1;
@@ -386,8 +388,9 @@ fn strings_larger_than_64_mib_round_trip() {
     let mut bytes = Vec::with_capacity(SIZE + 16);
     bin_string(&payload, &mut bytes);
 
-    // zigzag(67108865) = 134217730, which is under 2^28 and so needs a 4-byte
-    // varint — well past the single-byte range the small tests cover.
+    // zigzag(67108865) = 134217730, which is less than 2^28 and thus uses a
+    // 4-byte varint. That is much more than the 1-byte range of the small
+    // tests.
     let mut len_bytes = Vec::new();
     uvarint(zigzag(SIZE as i64), &mut len_bytes);
     assert_eq!(len_bytes.len(), 4, "expected a 4-byte length varint");
@@ -405,7 +408,8 @@ fn strings_larger_than_64_mib_round_trip() {
     assert_eq!(reencoded, bytes, "large string changed on re-encode");
 }
 
-/// A row wider than the read buffer used by the job runtime, with many columns.
+/// A row with many columns that is wider than the read buffer of the job
+/// runtime.
 #[test]
 fn wide_rows_round_trip() {
     const COLUMNS: usize = 10_000;
@@ -435,10 +439,10 @@ fn wide_rows_round_trip() {
     }
 }
 
-// ------------------------------------------------------------ malformed input
+// ------------------------------------------------------------ incorrect input
 
-/// The parser must reject rather than panic on damaged input; a job that reads
-/// a truncated stream should fail cleanly.
+/// The parser must reject damaged input and must not panic. A job that reads
+/// a truncated stream must fail with an error.
 #[test]
 fn malformed_binary_input_errors_without_panicking() {
     let cases: Vec<Vec<u8>> = vec![
@@ -451,7 +455,7 @@ fn malformed_binary_input_errors_without_panicking() {
         vec![b'['],                         // unterminated list
         vec![b'<'],                         // unterminated attributes
         vec![0x07],                         // undefined marker
-        vec![0xFF, 0xFF],                   // garbage
+        vec![0xFF, 0xFF],                   // incorrect bytes
         vec![b'{', 0x01, 0x02, b'a', b'='], // key with no value
     ];
 
@@ -465,11 +469,12 @@ fn malformed_binary_input_errors_without_panicking() {
     }
 }
 
-/// Text input holding a `/` that opens no comment, or an unterminated `/*`,
-/// makes the parser return rather than hang. If no branch of `skip_ignored`
-/// advanced the cursor past such a byte, the parser would spin forever.
+/// The parser must return for text input with a `/` that starts no comment,
+/// or with a `/*` that has no end. If no branch of `skip_ignored` moves the
+/// cursor after such a byte, the parser stays in an endless loop.
 ///
-/// Guarded by a worker thread so a regression fails the test instead of hanging CI.
+/// A worker thread runs the parser, so a regression fails the test and does
+/// not stop CI.
 #[test]
 fn stray_slash_in_text_input_errors_instead_of_hanging() {
     use std::{sync::mpsc, thread, time::Duration};
@@ -497,8 +502,8 @@ fn stray_slash_in_text_input_errors_instead_of_hanging() {
     );
 }
 
-/// `//` and `/* */` comments are skipped around a value: leading, trailing,
-/// and several in a row.
+/// The parser ignores `//` and `/* */` comments around a value: before it,
+/// after it, and more than one in sequence.
 #[test]
 fn text_comments_are_still_skipped() {
     let cases: [(&[u8], i64); 4] = [
@@ -514,10 +519,10 @@ fn text_comments_are_still_skipped() {
     }
 }
 
-/// Runs `check` on a 16 MiB stack. `from_slice` recurses once per level, and
-/// an unoptimised build takes up to 5 MiB of stack for 256 levels (measured
-/// on macOS aarch64), more than a 2 MiB test thread has; a release build
-/// takes under 512 KiB.
+/// Runs `check` on a 16 MiB stack. `from_slice` recurses one time for each
+/// level. A build without optimization uses a maximum of 5 MiB of stack for
+/// 256 levels (measured on macOS aarch64), which is more than the 2 MiB of a
+/// test thread. A release build uses less than 512 KiB.
 fn on_a_large_stack(check: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(16 << 20)
@@ -527,7 +532,8 @@ fn on_a_large_stack(check: impl FnOnce() + Send + 'static) {
         .expect("the check passes");
 }
 
-/// Deeply nested input must hit the recursion limit instead of blowing the stack.
+/// Deeply nested input must get to the recursion limit and must not overflow
+/// the stack.
 #[test]
 fn deeply_nested_input_is_rejected() {
     let depth = 10_000;
@@ -540,9 +546,10 @@ fn deeply_nested_input_is_rejected() {
     });
 }
 
-/// `scan_value`, `from_slice` and `parse_value` share upstream's limit of 256
-/// nodes, the innermost counted and an attribute value one level below its
-/// node (`yt/yt/core/yson/parser_detail.h:171-177`, ytsaurus/ytsaurus@b335ac7).
+/// `scan_value`, `from_slice` and `parse_value` have the limit of upstream:
+/// 256 nodes. The count includes the innermost node, and an attribute value
+/// is one level below its node (`yt/yt/core/yson/parser_detail.h:171-177`,
+/// ytsaurus/ytsaurus@b335ac7).
 #[test]
 fn every_reader_limits_nesting_at_the_same_depth() {
     let nested = |open: &str, inner: &str, close: &str, depth: usize| {
@@ -555,10 +562,10 @@ fn every_reader_limits_nesting_at_the_same_depth() {
         (nested("[", "1", "]", 256), false),
         (nested("{a=", "1", "}", 255), true),
         (nested("{a=", "1", "}", 256), false),
-        // The list carrying the attribute is one node; its items are below it.
+        // The list that has the attribute is one node. Its items are below it.
         (nested("<x=1>[", "1", "]", 255), true),
         (nested("<x=1>[", "1", "]", 256), false),
-        // An attribute value is one level below the node that carries it.
+        // An attribute value is one level below the node that has it.
         (nested("<x=", "1", ">#", 255), true),
         (nested("<x=", "1", ">#", 256), false),
         (nested("[", "<x=1>1", "]", 254), true),
@@ -585,8 +592,8 @@ fn every_reader_limits_nesting_at_the_same_depth() {
     }
 }
 
-/// Far past the limit, every reader returns an error rather than overflowing
-/// the stack.
+/// With many more levels than the limit, each reader returns an error and
+/// does not overflow the stack.
 #[test]
 fn very_deep_input_is_an_error_in_every_reader() {
     let deep = vec![b'['; 200_000];

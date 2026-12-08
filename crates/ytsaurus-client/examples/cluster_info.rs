@@ -1,22 +1,29 @@
-//! `cluster_info`: connect, and ask the cluster about itself.
+//! `cluster_info`: connects, and asks the cluster for data about itself.
 //!
-//! The Go SDK's `yt/go/examples/cypress-example`: one config, one typed read of
-//! `//@`, one line saying when the cluster was created. This example also
-//! checks that the struct's three attributes are a projection of the dozens
-//! the node carries, that `get` and `get_as` agree, that the same struct reads
-//! `//tmp/@`, that a scalar attribute reads into a `String`, and that a type
-//! the answer cannot fit is a `ClientError::Decode`. It writes nothing.
+//! This is `yt/go/examples/cypress-example` of the Go SDK: one configuration,
+//! one typed read of `//@`, one line that gives the creation time of the
+//! cluster. This example also makes sure of these items:
 //!
-//! - **Transport.** Go's `-use-rpc` flag builds an `ythttp` or `ytrpc` client
-//!   from one config. This example reads Cypress, which only the HTTP `Client`
-//!   does; the RPC proxy client (`create_rpc_client`, the `rpc` feature)
-//!   serves dynamic tables through `TableClient`.
-//! - **TLS.** Go's `-use-tls` has no counterpart: the `tls` feature is on by
-//!   default, so an `https://` proxy needs no flag. Musl worker builds turn it
-//!   off, because `ring` needs a C cross-compiler there.
-//! - **Token.** Go's `ReadTokenFromFile: true`; [`Client::from_env`] tries
-//!   `YT_TOKEN`, then the file named by `YT_TOKEN_PATH`, then `~/.yt/token`,
-//!   where the `yt` CLI looks.
+//! - The three attributes of the struct are a projection of the dozens that
+//!   the node has.
+//! - `get` and `get_as` agree.
+//! - The same struct reads `//tmp/@`.
+//! - A scalar attribute reads into a `String`.
+//! - A type that the answer cannot go into is a `ClientError::Decode`.
+//!
+//! The example writes nothing.
+//!
+//! - Transport: the `-use-rpc` flag of Go makes an `ythttp` or `ytrpc` client
+//!   from one configuration. This example reads Cypress, which only the HTTP
+//!   `Client` does. The RPC proxy client (`create_rpc_client`, the `rpc`
+//!   feature) serves dynamic tables through `TableClient`.
+//! - TLS: the `-use-tls` flag of Go has no equivalent. The `tls` feature is
+//!   on by default, thus a flag is not necessary for an `https://` proxy.
+//!   Musl worker builds set it to off, because a C cross-compiler is
+//!   necessary for `ring` there.
+//! - Token: Go has `ReadTokenFromFile: true`. [`Client::from_env`] tries
+//!   `YT_TOKEN`, then the file that `YT_TOKEN_PATH` names, then
+//!   `~/.yt/token`, where the `yt` CLI looks.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -44,11 +51,11 @@ fn run() -> Result<(), ClientError> {
 
     step("Asking the root node when the cluster was created");
     let root: NodeInfo = client.get_as("//@")?;
-    // The one line the Go program prints.
+    // The one line that the Go program prints.
     println!("   cluster was created at {}", root.creation_time);
 
-    // Go decodes this into `yson.Time`. Here it stays the ISO 8601 instant the
-    // cluster sent, checked for that shape.
+    // Go decodes this value into `yson.Time`. Here it stays the ISO 8601
+    // instant that the cluster sent, and the code does a check of that shape.
     check(
         "the creation time came back as a timestamp",
         !root.creation_time.is_empty()
@@ -58,7 +65,7 @@ fn run() -> Result<(), ClientError> {
     done(&format!("in account {}", root.account));
 
     step("What the struct did not ask for");
-    // The same attributes untyped, only to be counted.
+    // The same attributes with no type, only to count them.
     let all = client.get("//@")?;
     let offered = match &all.node {
         YsonNode::Map(attributes) => attributes.len(),
@@ -69,8 +76,8 @@ fn run() -> Result<(), ClientError> {
         offered > 3,
     )?;
 
-    // `get` returns a document to walk; `get_as` the shape it is walked into.
-    // Both must agree on one attribute.
+    // `get` returns a document that the caller reads. `get_as` returns the
+    // type that the document goes into. The two must agree on one attribute.
     let asked_directly = client.get("//@type")?;
     check(
         &format!("//@ is a {} whichever way it is read", root.node_type),
@@ -78,7 +85,7 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("The same struct, a different path");
-    // Type, creation time and account are on every Cypress node.
+    // Each Cypress node has a type, a creation time and an account.
     let tmp: NodeInfo = client.get_as("//tmp/@")?;
     check(
         &format!(
@@ -89,8 +96,9 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("And one attribute on its own, which is no struct at all");
-    // A path ending in a scalar attribute answers with the scalar, which
-    // `get_as` reads into a `String`. A cluster need not have a name.
+    // A path that ends in a scalar attribute gives the scalar, which `get_as`
+    // reads into a `String`. It is not necessary for a cluster to have a
+    // name.
     if client.exists("//sys/@cluster_name")? {
         let name: String = client.get_as("//sys/@cluster_name")?;
         check(
@@ -102,8 +110,9 @@ fn run() -> Result<(), ClientError> {
     }
 
     step("Asking for a type the answer cannot fit");
-    // `creation_time` is a timestamp string and `Impossible` wants a number, so
-    // this must be an error naming the path, not a panic and not a zero.
+    // `creation_time` is a timestamp string and `Impossible` wants a number.
+    // Thus the result must be an error that names the path, not a panic and
+    // not a zero.
     match client.get_as::<Impossible>("//@") {
         Ok(_) => {
             return Err(ClientError::Config(
@@ -125,10 +134,10 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The three attributes this program has a use for, from a node that has dozens.
+/// The three attributes that this program uses, from a node that has dozens.
 ///
-/// Go uses `yson:"…"` tags and a `yt.NodeType`; here the type is the `String`
-/// the cluster sends, renamed because `type` is a keyword.
+/// Go uses `yson:"…"` tags and a `yt.NodeType`. Here the type is the `String`
+/// that the cluster sends, with a different name because `type` is a keyword.
 #[derive(serde::Deserialize)]
 struct NodeInfo {
     #[serde(rename = "type")]
@@ -137,9 +146,9 @@ struct NodeInfo {
     account: String,
 }
 
-/// The same attribute, asked for as something it can never be.
+/// The same attribute, with a type that it cannot have.
 ///
-/// Exists to be refused.
+/// The function of this struct is to cause an error.
 #[derive(serde::Deserialize)]
 #[expect(dead_code)]
 struct Impossible {

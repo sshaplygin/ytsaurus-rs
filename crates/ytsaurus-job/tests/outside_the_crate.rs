@@ -1,13 +1,14 @@
-//! The interface as another crate sees it.
+//! The interface as a different crate sees it.
 //!
-//! `#[non_exhaustive]` only bites outside the defining crate, so these are an
-//! integration test: inside the crate a `match` without a `_` arm compiles
-//! whatever the attribute says. Without the attribute each `_` arm below is
-//! unreachable, which `deny(unreachable_patterns)` makes a compile error.
+//! `#[non_exhaustive]` has an effect only in a crate that does not declare the
+//! type, thus these tests are an integration test. In the crate that declares
+//! the type, a `match` without a `_` arm compiles with or without the
+//! attribute. Without the attribute, each `_` arm in this file is unreachable,
+//! and `deny(unreachable_patterns)` makes that a compile error.
 //!
-//! The struct variants of `JobError` are checked by the `compile_fail` doctests
-//! in `src/non_exhaustive_variants.rs` instead: no lint, rustc's or clippy's,
-//! flags a `..` that a variant pattern does not need.
+//! The `compile_fail` doctests in `src/non_exhaustive_variants.rs` examine the
+//! struct variants of `JobError`. No lint of rustc or of clippy finds a `..`
+//! that is not necessary in a variant pattern.
 
 #![deny(unreachable_patterns)]
 
@@ -20,8 +21,8 @@ use ytsaurus_yson::YsonFormat;
 
 const STREAM: &[u8] = b"{a=1};<key_switch=%true>#;{a=2};";
 
-/// A `match` on `Event` here needs the `_` arm: YTsaurus can add control
-/// records.
+/// A `match` on `Event` here must have the `_` arm, because YTsaurus can add
+/// control records.
 #[test]
 fn a_match_on_an_event_needs_a_wildcard_arm() {
     let mut reader = JobReader::text(Cursor::new(STREAM));
@@ -36,8 +37,9 @@ fn a_match_on_an_event_needs_a_wildcard_arm() {
     assert_eq!(seen, ["row", "key switch", "row"]);
 }
 
-/// The worker enums wrap one variant per [`ytsaurus_format::DataFormat`],
-/// which is itself `#[non_exhaustive]`: a third format adds a variant to each.
+/// Each worker enum has one variant for each [`ytsaurus_format::DataFormat`],
+/// which is itself `#[non_exhaustive]`. A third format adds a variant to each
+/// enum.
 #[test]
 fn a_match_on_a_worker_enum_needs_a_wildcard_arm() {
     let mut reader = WorkerReader::new(

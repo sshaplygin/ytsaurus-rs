@@ -1,30 +1,33 @@
-//! What the client says about itself while it works: a command is being sent
-//! again, the file cache will not take this caller's worker, or `/hosts` named
-//! no usable heavy proxy.
+//! The messages that the client gives about itself while it operates. There
+//! are three messages. The client sends a command again. The file cache does
+//! not accept the worker of this caller. `/hosts` named no heavy proxy that
+//! the client can use.
 //!
-//! - With the `tracing` feature off (the default), each is a line on
-//!   stderr. No dependency.
-//! - With it on, every attempt runs in a span carrying the command, the
-//!   attempt number and its duration, and each message is a `WARN` event with
-//!   the same facts as fields. With no subscriber installed the stderr line is
-//!   still printed: Cargo unifies features across the graph, so a launcher may
-//!   get the feature without asking for it.
+//! - With the `tracing` feature off (the default), each message is a line on
+//!   stderr. There is no dependency.
+//! - With the feature on, each attempt runs in a span. The span has the
+//!   command, the attempt number and the time of the attempt. Each message
+//!   is a `WARN` event with the same facts as fields. With no subscriber
+//!   installed, the client also prints the stderr line. Cargo unifies
+//!   features across the graph, so a launcher can get the feature although
+//!   it did not ask for it.
 //!
-//! The retry event is outside the attempt's span, because the attempt has
-//! ended, so it names the command itself. The feature is off by default for the
-//! reason `tls` is: worker binaries cross-compile to musl with only the Rust
-//! toolchain. What the cluster records needs no dependency: see
-//! [`TraceContext`](crate::TraceContext).
+//! The retry event is not in the span of the attempt, because the attempt is
+//! ended, so the event names the command. The feature is off by default for
+//! the same cause as `tls`: worker binaries cross-compile to musl with only
+//! the Rust toolchain. The data that the cluster records has no dependency
+//! (refer to [`TraceContext`](crate::TraceContext)).
 
 use std::time::Duration;
 
 use crate::error::{ClientError, Result};
 
-/// Runs one attempt of `command`, timed.
+/// Runs one attempt of `command` and measures its time.
 ///
-/// One span per attempt, not per command, so a retried command shows each
-/// attempt's duration. For a streaming command the span ends when the response
-/// headers arrive; the caller reads the body afterwards.
+/// There is one span for each attempt, not for each command. Thus a command
+/// that the client sends again shows the time of each attempt. For a
+/// streaming command the span ends when the response headers come. The
+/// caller reads the body after that.
 #[cfg(feature = "tracing")]
 pub(crate) fn attempt<T>(
     command: &str,
@@ -44,8 +47,8 @@ pub(crate) fn attempt<T>(
     span.record("elapsed_ms", started.elapsed().as_secs_f64() * 1e3);
 
     if let Err(error) = &result {
-        // `DEBUG`: a failure that will be retried is reported by `retrying`,
-        // and one that will not is returned to the caller.
+        // `DEBUG`: `retrying` reports an error that the client tries again,
+        // and the caller gets an error that the client does not try again.
         tracing::debug!(error = %error, "the attempt failed");
     }
 
@@ -61,14 +64,15 @@ pub(crate) fn attempt<T>(
     action()
 }
 
-/// Announces that `command` failed and is about to be sent again.
+/// Says that `command` gave an error and that the client sends it again.
 ///
-/// `attempt` is the one that just failed and `of` is how many are allowed,
-/// counted as the span's `attempt` field is.
+/// `attempt` is the attempt that gave the error and `of` is the permitted
+/// number of attempts. The count is the same as the `attempt` field of the
+/// span.
 ///
-/// Not called under [`RetryPolicy::quiet`], which is the default inside a job:
-/// a job's stderr is a bounded buffer, and a subscriber there likely writes to
-/// it.
+/// The client does not call this function when [`RetryPolicy::quiet`] is
+/// set, which is the default in a job. The stderr of a job is a buffer with
+/// a limit, and a subscriber there usually writes to it.
 ///
 /// [`RetryPolicy::quiet`]: crate::RetryPolicy::quiet
 #[cfg(feature = "tracing")]
@@ -87,11 +91,12 @@ pub(crate) fn retrying(command: &str, error: &ClientError, wait: Duration, attem
     }
 }
 
-/// What to print on stderr after emitting the event, if anything.
+/// The text to print on stderr after the event, if there is one.
 ///
-/// `Some` when no subscriber is installed, since the feature may have been
-/// turned on by another crate in the graph; `None` when one is, so the message
-/// is not said twice. Returned rather than printed so a test can check it.
+/// `Some` when no subscriber is installed, because a different crate in the
+/// graph possibly set the feature on. `None` when a subscriber is installed,
+/// so that the message does not occur two times. The function returns the
+/// text and does not print it, so that a test can examine it.
 #[cfg(feature = "tracing")]
 fn stderr_fallback(
     command: &str,
@@ -103,10 +108,10 @@ fn stderr_fallback(
     unheard().then(|| retry_message(command, error, wait, attempt, of))
 }
 
-/// Whether the event just emitted went nowhere.
+/// Tells if no subscriber got the event.
 ///
-/// True when the current dispatcher, global or thread-local, is `tracing`'s
-/// `NoSubscriber`.
+/// True when the current dispatcher, global or thread-local, is the
+/// `NoSubscriber` of `tracing`.
 #[cfg(feature = "tracing")]
 fn unheard() -> bool {
     tracing::dispatcher::get_default(tracing::Dispatch::is::<tracing::subscriber::NoSubscriber>)
@@ -117,12 +122,13 @@ pub(crate) fn retrying(command: &str, error: &ClientError, wait: Duration, attem
     eprintln!("{}", retry_message(command, error, wait, attempt, of));
 }
 
-/// Announces that the file cache will not have this caller's worker, and that
-/// it is going up uncached.
+/// Says that the file cache does not accept the worker of this caller, and
+/// that the client uploads the worker with no cache.
 ///
-/// Otherwise every launch re-sends the whole binary with no sign of why; the
-/// fix is [`Client::with_file_cache`] pointed somewhere this caller may write.
-/// Said once per upload by a launcher, so not muted by [`RetryPolicy::quiet`].
+/// Without this message, each launch sends the full binary again with no
+/// sign of the cause. The correction is [`Client::with_file_cache`] with a
+/// path that this caller can write to. A launcher gives the message one time
+/// for each upload, so [`RetryPolicy::quiet`] does not mute it.
 ///
 /// [`Client::with_file_cache`]: crate::Client::with_file_cache
 /// [`RetryPolicy::quiet`]: crate::RetryPolicy::quiet
@@ -139,10 +145,10 @@ pub(crate) fn cache_refused(cache: &str, error: &ClientError) {
     }
 }
 
-/// What to say on stderr about the cache, if anything.
+/// The text to give on stderr about the cache, if there is one.
 ///
-/// The same rule as [`stderr_fallback`], in both feature configurations, and
-/// tested in both.
+/// The rule is the same as for [`stderr_fallback`], in the two feature
+/// configurations, and each configuration has a test.
 #[cfg(feature = "tracing")]
 fn cache_fallback(cache: &str, error: &ClientError) -> Option<String> {
     unheard().then(|| cache_message(cache, error))
@@ -150,14 +156,14 @@ fn cache_fallback(cache: &str, error: &ClientError) -> Option<String> {
 
 #[cfg(not(feature = "tracing"))]
 fn cache_fallback(cache: &str, error: &ClientError) -> Option<String> {
-    // No subscriber exists in this build.
+    // This build has no subscriber.
     Some(cache_message(cache, error))
 }
 
-/// The fallback announcement as a line of text.
+/// The fallback message as a line of text.
 ///
-/// Names the refused path, the cluster's error (an ACL failure is not a network
-/// one), and the setter that fixes it.
+/// Names the refused path, the error of the cluster (an ACL error is not a
+/// network error), and the setter that corrects it.
 fn cache_message(cache: &str, error: &ClientError) -> String {
     format!(
         "ytsaurus-client: the file cache at {cache} cannot be written to \
@@ -167,9 +173,9 @@ fn cache_message(cache: &str, error: &ClientError) -> String {
     )
 }
 
-/// The retry announcement as a line of text.
+/// The retry message as a line of text.
 ///
-/// Split from the `eprintln!` so that a test can assert on it.
+/// It is not in the `eprintln!` so that a test can assert on it.
 fn retry_message(
     command: &str,
     error: &ClientError,
@@ -184,16 +190,18 @@ fn retry_message(
     )
 }
 
-/// How many refused names the message spells out before counting the rest.
+/// The number of refused names that the message gives in full before it
+/// counts the others.
 const NAMED_REFUSALS: usize = 3;
 
 /// Says that `/hosts` named heavy proxies and this client used none of them.
 ///
-/// Said at most once per client, when its first lookup refuses every name.
-/// Otherwise the only symptom is a later `Control proxy may not serve heavy
-/// requests with input data`, which names neither `/hosts` nor the names this
-/// client refused. `refused` is one rendered clause per name, with its reason.
-/// Muted by [`RetryPolicy::quiet`], as [`retrying`] is.
+/// The client says this a maximum of one time for each client, when its
+/// first lookup refuses all the names. Without the message, the only symptom
+/// is a subsequent `Control proxy may not serve heavy
+/// requests with input data`. That error does not name `/hosts` or the names
+/// that this client refused. `refused` is one clause for each name, with its
+/// cause. [`RetryPolicy::quiet`] mutes it, as it mutes [`retrying`].
 ///
 /// [`RetryPolicy::quiet`]: crate::RetryPolicy::quiet
 #[cfg(feature = "tracing")]
@@ -205,7 +213,7 @@ pub(crate) fn declined(configured: &str, refused: &[String]) {
         "no proxy from /hosts was used; heavy commands stay on the configured address"
     );
 
-    // As for a retry: stderr only when no subscriber is listening.
+    // As for a retry: stderr only when no subscriber listens.
     let listening = !tracing::dispatcher::get_default(
         tracing::Dispatch::is::<tracing::subscriber::NoSubscriber>,
     );
@@ -219,7 +227,7 @@ pub(crate) fn declined(configured: &str, refused: &[String]) {
     eprintln!("{}", declined_message(configured, refused));
 }
 
-/// The announcement as a line of text, split out for tests.
+/// The message as a line of text, in its own function for tests.
 fn declined_message(configured: &str, refused: &[String]) -> String {
     let named = refused
         .iter()
@@ -251,8 +259,8 @@ fn declined_message(configured: &str, refused: &[String]) -> String {
     )
 }
 
-/// The stderr spelling, which a default build prints. Not gated on the
-/// feature, unlike the module below.
+/// The stderr text, which a default build prints. The feature does not gate
+/// this module, and it gates the module after this one.
 #[cfg(test)]
 mod message_tests {
     use super::*;
@@ -277,12 +285,13 @@ mod message_tests {
         );
 
         assert!(line.contains("start_operation"), "{line}");
-        // The reason is what makes the message worth having; a pause with no
-        // explanation is the thing it exists to avoid.
+        // The cause makes the message useful. The message is there to
+        // prevent a pause with no explanation.
         assert!(line.contains("Master is not connected"), "{line}");
         assert!(line.contains("1.5s"), "the wait is not in seconds: {line}");
-        // Counted the same way the span's `attempt` field is, and in that
-        // order: swapping the two reads as a retry budget four times too big.
+        // The count is the same as the `attempt` field of the span, and in
+        // that sequence. With the two exchanged, the text shows a retry
+        // budget that is four times too large.
         assert!(line.contains("attempt 2 of 5"), "{line}");
     }
 
@@ -304,23 +313,23 @@ mod message_tests {
             line.contains("//tmp/yt_wrapper/file_storage/new_cache"),
             "{line}"
         );
-        // The cluster's own words: without them an ACL refusal is
-        // indistinguishable from a proxy that was down for a moment, and only
-        // one of those is worth acting on.
+        // The words of the cluster. Without them, the reader cannot tell an
+        // ACL refusal from a proxy that was down for a moment. Only one of
+        // the two is a cause for an action.
         assert!(line.contains("Access denied"), "{line}");
-        // The whole reason this is a warning rather than silence. A caller told
-        // only that the cache is gone has nothing to do about it; this is the
-        // one line that puts it back.
+        // This is the cause that the message is a warning and not silence.
+        // A caller that knows only that the cache is gone can do nothing.
+        // This one line tells the caller how to get the cache back.
         assert!(line.contains("Client::with_file_cache"), "{line}");
-        // And what it costs until then, which is what makes it worth reading.
+        // And the cost until then, which makes the line useful to read.
         assert!(line.contains("every launch"), "{line}");
     }
 
     #[test]
     fn the_cache_warning_is_owed_to_stderr_when_nothing_else_carries_it() {
-        // The default build's entire announcement. Asserted here rather than
-        // in the module below because this module is compiled without
-        // `tracing` too.
+        // The full message of the default build. The assertion is here and
+        // not in the module after this one, because the compiler also builds
+        // this module without `tracing`.
         let denied = ClientError::Cluster {
             command: "create".to_owned(),
             code: 901,
@@ -346,21 +355,21 @@ mod message_tests {
             ],
         );
 
-        // The address the uploads are now going to, which is the address that
-        // is about to refuse them.
+        // The address that the uploads go to at this time, which is the
+        // address that will refuse them.
         assert!(line.contains("https://hume"), "{line}");
-        // The name that was declined, and why — the two facts that are
-        // otherwise nowhere at all.
+        // The name that the client declined, and the cause. No other place
+        // gives these two facts.
         assert!(line.contains("n0008-sas.hume.yt.example.net"), "{line}");
         assert!(line.contains("not under the domain of hume"), "{line}");
-        // And what to do about it — all three answers, because this line is
-        // the only place an operator meets them. The middle one is what an
-        // installation whose proxies live in a second domain needs.
+        // And the corrections: all three, because an operator gets them only
+        // in this line. The second is necessary for an installation that
+        // has its proxies in a second domain.
         assert!(line.contains("with_heavy_proxies_under"), "{line}");
         assert!(line.contains("with_heavy_proxies_in"), "{line}");
         assert!(line.contains("with_heavy_proxies_anywhere"), "{line}");
-        // Every example builds its client with `from_env`, so the Rust name
-        // alone is advice the reader cannot take.
+        // Each example makes its client with `from_env`, so the reader
+        // cannot use advice that has only the Rust name.
         assert!(line.contains("YT_HEAVY_PROXY_DOMAINS"), "{line}");
         assert!(line.contains("YT_HEAVY_PROXIES_ANYWHERE"), "{line}");
     }
@@ -368,8 +377,8 @@ mod message_tests {
     #[test]
     fn a_long_refusal_list_is_counted_rather_than_recited() {
         // `/hosts` on a large installation names tens of proxies. A message
-        // that spelled every one of them out would be unreadable exactly where
-        // it matters most.
+        // that gives each name is not readable in the place where it is
+        // most important.
         let many: Vec<String> = (0..12)
             .map(|i| format!("{i:?} is not a host name"))
             .collect();
@@ -382,8 +391,8 @@ mod message_tests {
 
     #[test]
     fn the_wait_is_rounded_rather_than_spelled_out() {
-        // A backoff is a float, and an unrounded one puts sixteen digits in a
-        // line whose whole job is to be read at a glance.
+        // A backoff is a float. Without rounding, it puts sixteen digits in
+        // a line that a person must read quickly.
         let line = retry_message(
             "get",
             &unavailable(),
@@ -397,11 +406,11 @@ mod message_tests {
     }
 }
 
-/// What a subscriber is handed, checked against what the client promises.
+/// The data that a subscriber gets, compared with the contract of the client.
 ///
-/// The subscriber is written out by hand rather than pulled in: `tracing` is
-/// the facade, `tracing-subscriber` is a second dependency, and this needs
-/// nothing but somewhere to put the fields.
+/// The subscriber is written in this file and is not a dependency. `tracing`
+/// is the facade, `tracing-subscriber` is a second dependency, and this
+/// module must have only a place for the fields.
 #[cfg(all(test, feature = "tracing"))]
 mod tests {
     use super::*;
@@ -413,12 +422,12 @@ mod tests {
 
     use crate::retry::{Repeatable, RetryPolicy};
 
-    /// Every span and event that reached the subscriber, as flat text.
+    /// Each span and event that the subscriber got, as flat text.
     ///
-    /// The **level is part of the line**, and deliberately so: without it a
-    /// test cannot tell a `WARN` from a `TRACE`, and demoting the retry event
-    /// to a level nobody's filter passes would be exactly the regression this
-    /// module exists to prevent — invisible, and green.
+    /// The level is part of the line, and that is intended. Without it, a
+    /// test cannot tell a `WARN` from a `TRACE`. A retry event at a level
+    /// that no filter passes is the regression that this module must
+    /// prevent. No reader gets that event, and the tests pass.
     #[derive(Default)]
     struct Recorder(Mutex<Vec<String>>);
 
@@ -471,7 +480,8 @@ mod tests {
         fn exit(&self, _span: &Id) {}
     }
 
-    /// Runs `work` with a subscriber attached, and returns what it collected.
+    /// Runs `work` with a subscriber attached, and returns the lines that
+    /// the subscriber collected.
     fn recorded(work: impl FnOnce()) -> Vec<String> {
         let recorder = Arc::new(Recorder::default());
         tracing::subscriber::with_default(Arc::clone(&recorder), work);
@@ -487,7 +497,7 @@ mod tests {
         }
     }
 
-    /// The command spans in `lines`, in the order they were opened.
+    /// The command spans in `lines`, in the sequence in which they opened.
     fn spans(lines: &[String]) -> Vec<&String> {
         lines
             .iter()
@@ -497,11 +507,11 @@ mod tests {
 
     #[test]
     fn an_attempt_is_a_span_naming_the_command_the_try_and_the_time() {
-        // Driven through `retry::run` rather than by calling `attempt`
+        // The test goes through `retry::run` and does not call `attempt`
         // directly, so the command name and the attempt number come from the
-        // real call site. Called directly, this test would pass just as
-        // happily against a `run` that had stopped opening spans at all, or
-        // that passed a constant where the command should be.
+        // real call site. With a direct call, this test also passes for a
+        // `run` that opens no spans. It also passes for a `run` that passes
+        // a constant in the place of the command.
         let mut tries = 0;
         let lines = recorded(|| {
             crate::retry::run(
@@ -524,13 +534,14 @@ mod tests {
         assert_eq!(spans.len(), 3, "one span per attempt: {lines:?}");
         for (index, span) in spans.iter().enumerate() {
             assert!(span.contains("command=start_operation"), "{span}");
-            // Counted from one, and rising: an attempt number frozen at 1 is
-            // exactly what a retried command must not report.
+            // The count starts from one and increases. An attempt number
+            // that stays at 1 is the value that a command which the client
+            // sends again must not report.
             assert!(span.contains(&format!("attempt={}", index + 1)), "{span}");
         }
 
-        // Recorded at the end rather than declared at the start: the duration
-        // is not known when the span opens.
+        // Recorded at the end and not declared at the start: the time is not
+        // known when the span opens.
         assert_eq!(
             lines
                 .iter()
@@ -543,11 +554,10 @@ mod tests {
 
     #[test]
     fn the_span_is_at_info_and_the_retry_at_warn() {
-        // Levels are the whole of how a subscriber filters, so they are part
-        // of the contract rather than a detail of the macro that was reached
-        // for. Nothing else here would notice a span demoted to `TRACE`: it
-        // would still carry every field this file asserts on, and no default
-        // filter would ever show it again.
+        // A subscriber filters only by level, so the levels are part of the
+        // contract and not a property of the macro. No other check here
+        // finds a span that changed to `TRACE`. The span keeps each field
+        // that this file asserts on, and no default filter shows it.
         let lines = recorded(|| {
             crate::retry::run(
                 RetryPolicy::new(2, Duration::ZERO, Duration::ZERO),
@@ -574,13 +584,13 @@ mod tests {
 
     #[test]
     fn the_send_once_commands_get_a_span_of_their_own() {
-        // `read_table` and `write_table` never reach `retry::run` — they are
-        // sent once — so their spans are opened in `http.rs` instead. Deleting
-        // those two wrappers is invisible to every other test in this file,
-        // and they are the commands whose duration a user most wants.
+        // `read_table` and `write_table` do not get to `retry::run`, because
+        // the client sends them one time. Thus `http.rs` opens their spans.
+        // No other test in this file finds the removal of those two
+        // wrappers, and a user most wants the time of these commands.
         //
-        // Nothing listens on port 1, so both calls fail; a span that was
-        // opened is recorded whichever way the attempt went.
+        // Nothing listens on port 1, so the two calls give an error. The
+        // subscriber records an opened span for each result of the attempt.
         let transport = crate::http::Transport::new(
             "http://127.0.0.1:1",
             None,
@@ -616,8 +626,8 @@ mod tests {
 
     #[test]
     fn a_retry_says_so_through_tracing_instead_of_on_stderr() {
-        // With the feature on, the stderr message is an event with the same
-        // facts in fields.
+        // With the feature on, the stderr message is an event that has the
+        // same facts in fields.
         let lines = recorded(|| {
             crate::retry::run(
                 RetryPolicy::new(3, Duration::ZERO, Duration::ZERO),
@@ -635,10 +645,10 @@ mod tests {
 
         assert_eq!(retries.len(), 2, "three attempts, two retries: {lines:?}");
         assert!(retries[0].contains("command=get"), "{}", retries[0]);
-        // Attempts, not retries — the same counting the span uses, so that the
-        // two can be read side by side. Three allowed attempts means the
-        // second retry says `attempt=2 of=3`, and nothing ever says `of=2`
-        // next to a span whose `attempt` reached 3.
+        // Attempts, not retries: the same count as the span, so that a
+        // reader can compare the two. With three permitted attempts, the
+        // second retry says `attempt=2 of=3`. No line says `of=2` adjacent
+        // to a span with an `attempt` of 3.
         assert!(retries[0].contains("attempt=1"), "{}", retries[0]);
         assert!(retries[0].contains("of=3"), "{}", retries[0]);
         assert!(retries[1].contains("attempt=2"), "{}", retries[1]);
@@ -652,22 +662,22 @@ mod tests {
 
     #[test]
     fn the_stderr_message_survives_the_feature_being_turned_on_for_us() {
-        // Cargo unifies features across the graph, so `tracing` can be turned
-        // on for this crate by some unrelated dependency of a launcher that
-        // installed no subscriber. Replacing the `eprintln!` outright would
-        // then delete that launcher's only sign of a retry, with nothing in
-        // its own manifest to explain the silence — so the fallback is what
-        // makes this feature additive rather than substitutive.
+        // Cargo unifies features across the graph. Thus an unrelated
+        // dependency of a launcher can set `tracing` on for this crate, and
+        // that launcher installed no subscriber. If the event replaces the
+        // `eprintln!`, that launcher gets no sign of a retry, and its
+        // manifest does not show the cause. The fallback makes this feature
+        // an addition and not a replacement.
         let fallback = || stderr_fallback("get", &unavailable(), Duration::from_secs(2), 1, 3);
 
-        // No subscriber: the event went nowhere, so the line is still owed.
+        // No subscriber: no item got the event, so the line is necessary.
         let unheard = fallback().expect("nothing is listening, so stderr is the fallback");
         assert!(unheard.contains("get"), "{unheard}");
         assert!(unheard.contains("attempt 1 of 3"), "{unheard}");
         assert!(unheard.contains("Master is not connected"), "{unheard}");
 
-        // A subscriber: the event *is* the message, and saying it twice on a
-        // subscriber that writes to stderr is the noise `quiet` exists to stop.
+        // A subscriber: the event is the message. A second copy on a
+        // subscriber that writes to stderr is the noise that `quiet` stops.
         let heard = tracing::subscriber::with_default(Arc::new(Recorder::default()), fallback);
         assert_eq!(
             heard, None,
@@ -677,10 +687,10 @@ mod tests {
 
     #[test]
     fn an_unusable_file_cache_is_a_warning_here_too() {
-        // The fallback is silent apart from this, and a deployment uploading
-        // uncached for ever is otherwise indistinguishable from a slow one. At
-        // `WARN`, beside the retry event, because both are "this worked, but
-        // not the way you meant".
+        // The fallback gives no other sign. Without the event, a deployment
+        // that always uploads with no cache looks the same as a slow
+        // deployment. The level is `WARN`, as for the retry event, because
+        // the two say "the call completed, but not as you intended".
         let denied = ClientError::Cluster {
             command: "create".to_owned(),
             code: 901,
@@ -698,17 +708,18 @@ mod tests {
             warning.contains("uploading the worker uncached"),
             "{warning}"
         );
-        // Which cache, and why — as fields, so a collector can group by the
-        // path rather than by matching on a sentence.
+        // Which cache, and the cause, as fields. A collector can then group
+        // by the path and not by a comparison with a sentence.
         assert!(
             warning.contains("cache=//tmp/yt_wrapper/file_storage/new_cache"),
             "{warning}"
         );
         assert!(warning.contains("Access denied"), "{warning}");
 
-        // And said once. The event carries everything the stderr line does, so
-        // a subscriber that writes to stderr would otherwise print the warning
-        // twice — the same rule `stderr_fallback` follows for a retry.
+        // And one time only. The event has all that the stderr line has.
+        // Thus, without this rule, a subscriber that writes to stderr prints
+        // the warning two times. `stderr_fallback` obeys the same rule for a
+        // retry.
         assert_eq!(
             tracing::subscriber::with_default(Arc::new(Recorder::default()), || cache_fallback(
                 "//tmp/yt_wrapper/file_storage/new_cache",
@@ -721,10 +732,11 @@ mod tests {
 
     #[test]
     fn a_declined_hosts_answer_is_a_warning_with_the_names_in_it() {
-        // The one thing this client says that is not about a retry, and it says
-        // it once per client: a `/hosts` answer it refused in full, which is
-        // otherwise indistinguishable from a cluster that has no heavy proxies
-        // until a control proxy refuses an upload much later.
+        // The one message of this client that is not about a retry, and the
+        // client gives it one time for each client. It is for a `/hosts`
+        // answer that the client refused fully. Without the message, that
+        // looks the same as a cluster with no heavy proxies, until a control
+        // proxy refuses an upload after a long time.
         let lines = recorded(|| {
             declined(
                 "https://hume",
@@ -747,10 +759,10 @@ mod tests {
 
     #[test]
     fn a_quiet_policy_is_quiet_in_this_spelling_too() {
-        // The muting that a job depends on: its stderr is the cluster's
-        // bounded diagnostic buffer, and a subscriber installed in a job is
-        // very likely writing to it. Routing the message through `tracing`
-        // must not route it around the mute.
+        // A job must have this muting. Its stderr is the diagnostic buffer
+        // of the cluster, which has a limit, and a subscriber in a job
+        // usually writes to it. The path of the message through `tracing`
+        // must not go around the mute.
         let policy = RetryPolicy::new(3, Duration::ZERO, Duration::ZERO);
 
         let attempt_it = |policy: RetryPolicy| {
@@ -775,8 +787,8 @@ mod tests {
             "a loud policy said nothing"
         );
 
-        // Quiet is about the announcement, not the attempts: the spans are
-        // still there, which is what a collector would want either way.
+        // Quiet applies to the message, not to the attempts. The spans stay,
+        // and a collector wants them in the two conditions.
         assert!(
             attempt_it(policy.quiet())
                 .iter()

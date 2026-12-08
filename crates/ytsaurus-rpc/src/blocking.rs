@@ -1,20 +1,22 @@
-//! A blocking facade, in the shape `reqwest::blocking` uses.
+//! A blocking facade, with the structure that `reqwest::blocking` uses.
 //!
-//! The RPC client is `async` because multiplexed in-flight requests are the
-//! entire reason to speak this protocol. But a MapReduce job is a synchronous,
-//! single-purpose process, and enriching rows from a dynamic table mid-map is
-//! the obvious use — so there has to be a way in that does not ask the caller
-//! for a runtime.
+//! The RPC client is `async` because multiplexed requests in progress are the
+//! full cause to use this protocol. But a MapReduce job is a synchronous
+//! process with one function. Its usual use of a dynamic table is to add data
+//! to rows during the map. Thus the crate must have an entry point that does
+//! not ask the caller for a runtime.
 //!
-//! This owns a current-thread runtime and drives each call to completion on it.
-//! It is what implements [`ytsaurus_api::TableClient`], so a caller can hold one
-//! interface and choose the transport at construction, as the C++ client does.
+//! This module owns a current-thread runtime and runs each call on it until
+//! the call is complete. It implements [`ytsaurus_api::TableClient`]. Thus a
+//! caller can have one interface and select the transport when it makes the
+//! client, as the C++ client does.
 //!
-//! Calls from several threads are correct and overlap on the one connection:
-//! each thread blocks on its own call, and the connection's reader and writer
-//! tasks run on whichever of those threads holds the runtime at the time. One
-//! thread at a time drives the runtime's I/O. For many requests in flight, use
-//! [`crate::Client`] directly with a runtime of your own.
+//! Calls from more than one thread are correct and occur together on the one
+//! connection. Each thread blocks on its call. The reader task and the writer
+//! task of the connection run on the thread that has the runtime at that
+//! time. One thread at a time does the I/O of the runtime. For many requests
+//! in progress, [`crate::Client`] with a runtime of the caller is the
+//! alternative.
 
 use std::sync::Arc;
 
@@ -32,10 +34,11 @@ mod convert;
 
 pub use convert::{row_from_wire, row_to_wire};
 
-/// A synchronous client bound to one RPC proxy; it does no discovery.
+/// A synchronous client for one RPC proxy. It does no discovery.
 ///
-/// `Send + Sync`: share one across threads behind an `Arc`. Concurrent calls
-/// overlap on its connection, as the [module docs](self) describe.
+/// `Send + Sync`: threads can share one client in an `Arc`. Calls at the same
+/// time occur together on its connection (refer to the
+/// [module documentation](self)).
 pub struct Client {
     runtime: Arc<Runtime>,
     inner: AsyncClient,
@@ -47,7 +50,7 @@ impl Client {
         Self::builder(address).connect()
     }
 
-    /// Starts configuring a client.
+    /// Starts the configuration of a client.
     pub fn builder(address: &str) -> ClientBuilder {
         ClientBuilder {
             address: address.to_owned(),
@@ -65,22 +68,23 @@ pub struct ClientBuilder {
 }
 
 impl ClientBuilder {
-    /// The token sent with every request.
+    /// The token that the client sends with each request.
     pub fn token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
     }
 
-    /// The per-request deadline.
+    /// The deadline for each request.
     pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.timeout = Some(timeout);
         self
     }
 
     pub fn connect(self) -> ApiResult<Client> {
-        // Current-thread: the calling threads drive it, one at a time, and it
-        // starts no threads of its own. `enable_all` because the connection
-        // needs the timer and the network driver.
+        // Current-thread: the threads that call the client run the runtime,
+        // one at a time, and the runtime starts no threads. `enable_all` is
+        // necessary because the connection uses the timer and the network
+        // driver.
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -105,17 +109,19 @@ impl ClientBuilder {
     }
 }
 
-/// Maps this crate's error onto the interface's.
+/// Changes the error of this crate into the error of the interface.
 ///
-/// [`ApiError::is_retryable`] is true only for `Transport` and `Timeout`, so
-/// only a failure of the connection lands there:
+/// [`ApiError::is_retryable`] is true only for `Transport` and `Timeout`.
+/// Only a timeout of a request and a failure of the connection become one of
+/// those:
 ///
-/// - `Response` is `Cluster`, with every code of the server's nested error;
-/// - `Timeout` is `Timeout`;
-/// - `Connect`, `Io` and `ConnectionClosed` are `Transport`;
-/// - `Wire`, a rowset that does not encode or decode, is `Conversion`;
-/// - `Decode`, `Protocol` and `Packet`, an answer this client will not
-///   accept, are `Local`: the same peer answers the same way again.
+/// - `Response` is `Cluster`, with each code of the nested error of the
+///   server.
+/// - `Timeout` is `Timeout`.
+/// - `Connect`, `Io` and `ConnectionClosed` are `Transport`.
+/// - `Wire`, a rowset that does not encode or decode, is `Conversion`.
+/// - `Decode`, `Protocol` and `Packet`, an answer that this client does not
+///   accept, are `Local`: the same peer gives the same answer again.
 fn map_error(operation: &str, error: crate::Error) -> ApiError {
     match &error {
         crate::Error::Response {
@@ -135,11 +141,12 @@ fn map_error(operation: &str, error: crate::Error) -> ApiError {
     }
 }
 
-/// The columns a set of rows mentions, in first-seen order.
+/// The columns that a set of rows contains, in the sequence of first
+/// occurrence.
 ///
-/// The wire format numbers values and resolves them through a name table, so
-/// every row in one request has to agree on that table. Rows that name their
-/// columns individually are folded into one here.
+/// The wire format gives numbers to values and resolves them through a name
+/// table, so all rows in one request must use the same table. This function
+/// makes one table from rows that name their columns independently.
 fn column_names(rows: &[Row]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for row in rows {
@@ -152,8 +159,8 @@ fn column_names(rows: &[Row]) -> Vec<String> {
     names
 }
 
-/// Puts the interface's `operation` into a conversion failure from
-/// [`row_to_wire`] or [`row_from_wire`], which name themselves.
+/// Puts the `operation` of the interface into a conversion error from
+/// [`row_to_wire`] or [`row_from_wire`], which give their own names.
 fn in_call(operation: &str) -> impl Fn(ApiError) -> ApiError + '_ {
     move |error| match error {
         ApiError::Conversion {
@@ -165,7 +172,8 @@ fn in_call(operation: &str) -> impl Fn(ApiError) -> ApiError + '_ {
     }
 }
 
-/// Rows converted for the wire, with the name table that numbers them.
+/// Rows after conversion for the wire, with the name table that gives them
+/// numbers.
 struct WireRows {
     columns: Vec<String>,
     rows: Vec<wire::Row>,
@@ -201,7 +209,7 @@ fn from_wire_rows(
         .collect()
 }
 
-/// A rowset that has no null rows, as `select_rows` answers.
+/// A rowset that has no null rows, which is the answer of `select_rows`.
 fn present_rows_from_wire(
     operation: &str,
     rows: Vec<MaybeRowWire>,
@@ -215,9 +223,9 @@ fn present_rows_from_wire(
 
 type MaybeRowWire = Option<wire::Row>;
 
-/// Maps the common options onto the RPC request without changing the query
-/// text. `TReqSelectRows` has `output_row_limit` and
-/// `fail_on_incomplete_result` fields for exactly this.
+/// Changes the common options into the options of the RPC request and does
+/// not change the query text. `TReqSelectRows` has the fields
+/// `output_row_limit` and `fail_on_incomplete_result` for this function.
 fn rpc_select_options(options: &SelectOptions) -> crate::client::SelectOptions {
     crate::client::SelectOptions {
         timestamp: options.timestamp,
@@ -226,9 +234,9 @@ fn rpc_select_options(options: &SelectOptions) -> crate::client::SelectOptions {
     }
 }
 
-/// Maps the common lookup options onto the RPC ones. Inside a transaction the
-/// timestamp is the transaction's, which
-/// [`Transaction::lookup_rows_with_columns`] sets.
+/// Changes the common lookup options into the RPC options. In a transaction,
+/// the timestamp is that of the transaction, and
+/// [`Transaction::lookup_rows_with_columns`] sets it.
 fn rpc_lookup_options(options: &LookupOptions) -> crate::client::LookupOptions {
     crate::client::LookupOptions {
         timestamp: options.timestamp,
@@ -236,7 +244,7 @@ fn rpc_lookup_options(options: &LookupOptions) -> crate::client::LookupOptions {
     }
 }
 
-/// The rpc options a transaction starts with.
+/// The RPC options that a transaction starts with.
 fn rpc_start_options(options: &ApiStartTransactionOptions) -> StartTransactionOptions {
     let rpc = StartTransactionOptions::default().with_atomicity(options.atomicity);
     match options.timeout {
@@ -245,9 +253,10 @@ fn rpc_start_options(options: &ApiStartTransactionOptions) -> StartTransactionOp
     }
 }
 
-/// `update = Some(false)` asks for a left-out column to become null. Over RPC
-/// that means sending the nulls, and naming them needs the table schema, which
-/// this client does not fetch.
+/// `update = Some(false)` asks that a column that the row does not have
+/// becomes null. Through RPC, the client must send the nulls for that. To
+/// name them, the table schema is necessary, and this client does not get
+/// the schema.
 fn refuse_null_filling(options: &InsertOptions) -> ApiResult<()> {
     if options.update == Some(false) {
         return Err(ApiError::unsupported(
@@ -258,7 +267,7 @@ fn refuse_null_filling(options: &InsertOptions) -> ApiResult<()> {
     Ok(())
 }
 
-/// Inside a transaction the atomicity is the transaction's own.
+/// In a transaction, the atomicity is that of the transaction.
 fn refuse_atomicity_in_a_transaction(
     operation: &str,
     atomicity: Option<ytsaurus_api::Atomicity>,
@@ -273,7 +282,7 @@ fn refuse_atomicity_in_a_transaction(
 }
 
 impl Client {
-    /// Starts a tablet transaction, driven synchronously. A failure names
+    /// Starts a tablet transaction with synchronous calls. An error names
     /// `operation`.
     fn begin(
         &self,
@@ -293,12 +302,12 @@ impl Client {
         })
     }
 
-    /// One write outside a transaction: a tablet transaction with
-    /// `atomicity`, `send` inside it, then the commit. Every failure names
-    /// `operation`, as HTTP's standalone command does. If `send` fails the
-    /// transaction is aborted, so it does not stay open on the proxy until
-    /// its timeout; the abort's own result is dropped and `send`'s error is
-    /// returned.
+    /// One write that is not in a transaction: a tablet transaction with
+    /// `atomicity`, `send` in it, then the commit. Each error names
+    /// `operation`, as the standalone command of HTTP does. If `send` gives
+    /// an error, the function aborts the transaction, so that it does not
+    /// stay open on the proxy until its timeout. The function drops the
+    /// result of the abort and returns the error of `send`.
     fn write_alone(
         &self,
         operation: &str,
@@ -352,10 +361,11 @@ impl TableClient for Client {
     }
 
     fn insert_rows(&self, path: &str, rows: &[Row], options: &InsertOptions) -> ApiResult<()> {
-        // The RPC proxy has no standalone insert: writes belong to a tablet
-        // transaction. HTTP's `insert_rows` opens one implicitly, with the
-        // request's atomicity, so this does the same. The rows are converted
-        // first, so a row that cannot be sent starts no transaction.
+        // The RPC proxy has no standalone insert: a write is part of a tablet
+        // transaction. The `insert_rows` of HTTP opens one implicitly, with
+        // the atomicity of the request, so this function does the same. The
+        // conversion of the rows comes first, so that a row that the client
+        // cannot send starts no transaction.
         refuse_null_filling(options)?;
         let rows = WireRows::new("insert_rows", rows)?;
         self.write_alone("insert_rows", options.atomicity, |transaction| {
@@ -380,7 +390,7 @@ impl TableClient for Client {
     }
 }
 
-/// A tablet transaction, driven synchronously.
+/// A tablet transaction with synchronous calls.
 struct BlockingTransaction {
     runtime: Arc<Runtime>,
     transaction: Transaction,
@@ -405,7 +415,7 @@ impl BlockingTransaction {
             .map_err(|error| map_error("delete_rows", error))
     }
 
-    /// Commits; a failure names `operation`.
+    /// Commits. An error names `operation`.
     fn finish(self, operation: &str) -> ApiResult<()> {
         self.runtime
             .block_on(self.transaction.commit())
@@ -514,8 +524,9 @@ mod tests {
         assert!(!mapped.is_retryable());
     }
 
-    /// The facade owns its runtime and its transaction owns its `Client`, so
-    /// neither borrows anything that would pin it to a thread or a scope.
+    /// The facade owns its runtime and its transaction owns its `Client`.
+    /// Thus they borrow nothing that keeps them on one thread or in one
+    /// scope.
     #[test]
     fn the_facade_and_its_transaction_cross_threads() {
         fn send_sync_static<T: Send + Sync + 'static>() {}

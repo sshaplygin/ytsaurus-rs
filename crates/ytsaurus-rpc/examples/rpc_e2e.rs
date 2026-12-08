@@ -1,22 +1,23 @@
-//! End to end against a real RPC proxy: create a dynamic table, write to it in
-//! a transaction, look the rows up, select them, delete one, and check every
-//! answer.
+//! An end-to-end run against an actual RPC proxy. The example makes a dynamic
+//! table and writes to it in a transaction. Then it does a lookup of the
+//! rows, selects them, deletes one, and examines each answer.
 //!
-//! This is the check that the four layers actually work — everything below it
-//! is verified against golden vectors and stubs, and this is where a real proxy
-//! gets a vote. Start the repository's local cluster script, which enables an
-//! RPC proxy on port 8011, then run:
+//! This example is the check that the four layers operate together. All
+//! other tests use golden vectors and stubs, and only this example uses an
+//! actual proxy. To run the example, start the local cluster script of the
+//! repository, which enables an RPC proxy on port 8011. Then run the example:
 //!
 //! ```sh
 //! tests/cluster-e2e/run_local_cluster.sh
 //! cargo run -p ytsaurus-rpc --example rpc_e2e
 //! ```
 //!
-//! `YT_RPC_PROXY` overrides the address, `YT_TOKEN` supplies a token for a
-//! cluster with authentication on. The table is created over HTTP, at
-//! `YT_PROXY` (`host:port`, no scheme; `localhost:8000` by default), because
-//! creating and mounting tables is Cypress work this crate deliberately does
-//! not wrap — the RPC path here is exactly the subset it claims.
+//! `YT_RPC_PROXY` overrides the address. `YT_TOKEN` gives a token for a
+//! cluster that has authentication on. The example makes the table through
+//! HTTP, at `YT_PROXY` (`host:port`, no scheme, `localhost:8000` by default).
+//! The work to make and mount tables is Cypress work, which this crate does
+//! not wrap by design. The RPC path here is only the subset that the crate
+//! implements.
 
 use std::time::Duration;
 
@@ -137,8 +138,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let transaction = client
         .start_transaction(TransactionType::Tablet, StartTransactionOptions::default())
         .await?;
-    // A read inside a tablet transaction is expressed purely as its start
-    // timestamp; there is no transaction_id field on LookupRows at all.
+    // A read in a tablet transaction uses only the start timestamp of the
+    // transaction. LookupRows has no transaction_id field.
     let in_transaction = transaction
         .lookup_rows(
             TABLE,
@@ -159,11 +160,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Creates and mounts the table over HTTP API v4 with `curl`.
+/// Makes and mounts the table through HTTP API v4 with `curl`.
 ///
-/// Deliberately not through this crate: Cypress and tablet management are out
-/// of its scope, and doing it here would blur what the RPC path was actually
-/// asked to do.
+/// By design, this function does not use this crate. Cypress and tablet
+/// management are not in the scope of the crate. With that work in the
+/// crate, it is not clear which work the RPC path did.
 fn prepare_table(http: &str, token: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let schema = r#"[
         {"name":"key","type":"int64","sort_order":"ascending"},
@@ -191,8 +192,8 @@ fn prepare_table(http: &str, token: Option<&str>) -> Result<(), Box<dyn std::err
         &format!(r#"{{"path":"{TABLE}"}}"#),
     )?;
 
-    // Mounting is asynchronous; the table must be mounted before a tablet
-    // transaction can write to it.
+    // The mount is asynchronous. The mount must be complete before a tablet
+    // transaction can write to the table.
     for _ in 0..60 {
         let state = command(
             http,
@@ -222,8 +223,8 @@ fn command(
         .arg(format!("http://{http}/api/v4/{name}"))
         .arg("-H")
         .arg("Content-Type: application/json")
-        // The header is itself parsed as JSON when the request is JSON, so the
-        // format has to be a JSON string rather than the YSON spelling.
+        // When the request is JSON, the proxy also parses the header as JSON.
+        // Thus the format must be a JSON string and not the YSON spelling.
         .arg("-H")
         .arg("X-YT-Output-Format: \"json\"")
         .arg("-d")
@@ -236,8 +237,9 @@ fn command(
 
     let output = request.output()?;
     if !output.status.success() {
-        // curl itself failing (connection refused, wrong address) must not be
-        // mistaken for a slow mount: fail immediately and say what happened.
+        // An error of curl itself (connection refused, incorrect address)
+        // must not look like a slow mount. The function returns the error
+        // immediately and tells the cause.
         return Err(format!(
             "curl to http://{http}/api/v4/{name} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
@@ -246,8 +248,9 @@ fn command(
     }
     let body = String::from_utf8_lossy(&output.stdout).into_owned();
     if body.contains("\"code\"") && body.contains("message") && !body.contains("mounted") {
-        // `remove` of a missing node is expected to fail; everything else is
-        // reported so a broken setup is not mistaken for a protocol bug.
+        // A `remove` of a missing node gives an error, which is expected. The
+        // function reports all other errors. Thus a cluster that is not
+        // prepared correctly does not look like a protocol defect.
         if name != "remove" {
             return Err(format!("HTTP {name} failed: {body}").into());
         }

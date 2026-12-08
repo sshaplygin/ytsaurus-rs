@@ -1,29 +1,36 @@
-//! `sessionize` — a production-shaped pilot: access-log sessionization.
+//! `sessionize` — a pilot that is almost the same as a production task:
+//! access-log sessionization.
 //!
-//! This exists to put `ytsaurus-job` under the kind of load a real task
-//! generates, rather than the tidy shape an example usually has. Specifically it
-//! wants: wide rows with mixed types, byte columns that are not UTF-8, several
-//! output tables, a reduce over a realistic key, and input that is partly
-//! malformed.
+//! Its function is to put on `ytsaurus-job` the type of load that an actual
+//! task makes. An example usually has a cleaner structure. This pilot has
+//! these properties:
+//!
+//! - Wide rows with mixed types.
+//! - Byte columns that are not UTF-8.
+//! - More than one output table.
+//! - A reduce on a realistic key.
+//! - Input that is partly malformed.
 //!
 //! ## Map phase
 //!
-//! Validates each event and routes it:
+//! The mapper validates each event and sends it to one of two tables:
 //!
-//! - table 0 `events`   — well-formed events, keyed for the reduce
-//! - table 1 `rejects`  — rows that failed validation, with the reason
+//! - Table 0 `events`: well-formed events, with the key for the reduce.
+//! - Table 1 `rejects`: rows that validation rejected, with the cause.
 //!
-//! A bad row must never fail the job. In a real pipeline one corrupt row in a
-//! billion should not cost the whole operation, so the mapper quarantines
-//! instead of panicking.
+//! A bad row must not fail the job. In an actual pipeline, one corrupt row in
+//! a billion must not cost the full operation. Thus the mapper puts the row in
+//! quarantine and does not panic.
 //!
 //! ## Reduce phase
 //!
-//! Groups by `user_id`, splits each user's events into sessions on a 30-minute
-//! inactivity gap, and emits:
+//! The reducer makes groups by `user_id`. It divides the events of each user
+//! into sessions at an inactivity interval of 30 minutes. It writes two
+//! tables:
 //!
-//! - table 0 `sessions` — one row per session
-//! - table 1 `users`    — one row per user, aggregating their sessions
+//! - Table 0 `sessions`: one row for each session.
+//! - Table 1 `users`: one row for each user, which aggregates the sessions of
+//!   the user.
 //!
 //! ```sh
 //! scripts/build-worker.sh sessionize
@@ -38,14 +45,14 @@ use ytsaurus_job::{DataFormat, WorkerEvent, WorkerReader, WorkerRow, WorkerWrite
 use ytsaurus_job::{Event, JobError, JobReader, JobWriter, Row, TableId};
 use ytsaurus_skiff::{Format, Schema, SchemaRef, Value, WireType};
 
-/// Inactivity gap that starts a new session, in microseconds.
+/// The inactivity interval that starts a new session, in microseconds.
 const SESSION_GAP_US: i64 = 30 * 60 * 1_000_000;
 
-/// A raw access-log event, as it arrives.
+/// A raw access-log event, as it comes.
 ///
-/// Deliberately wide and mixed-typed. `user_id` and `user_agent` are byte
-/// columns: user agents in real logs are routinely not valid UTF-8, and a job
-/// that declared them `String` would fail on those rows.
+/// It is wide, with mixed types, by design. `user_id` and `user_agent` are
+/// byte columns. A user agent in an actual log is frequently not UTF-8, and a
+/// job that declares these columns as `String` fails on those rows.
 #[derive(Deserialize)]
 struct RawEvent<'a> {
     #[serde(with = "serde_bytes", borrow)]
@@ -63,7 +70,7 @@ struct RawEvent<'a> {
     latency_ms: f64,
 }
 
-/// A validated event, as handed to the reducer.
+/// A validated event, as the reducer gets it.
 #[derive(Serialize, Deserialize)]
 struct CleanEvent<'a> {
     #[serde(with = "serde_bytes", borrow)]
@@ -77,16 +84,17 @@ struct CleanEvent<'a> {
     bytes_sent: u64,
     is_mobile: bool,
     latency_ms: f64,
-    /// Whether the request arrived from another site.
+    /// Tells if the request came from a different site.
     is_external: bool,
 }
 
-/// A row that failed validation, kept for inspection rather than dropped.
+/// A row that validation rejected. The job keeps it for examination and does
+/// not discard it.
 ///
-/// Borrows the offending row rather than copying it. The rejects path exists to
-/// be cheap when a fraction of a huge input is corrupt, and `raw: Vec<u8>` would
-/// copy every bad row for no reason — the value is serialized before the borrow
-/// ends.
+/// It borrows the bad row and does not copy it. The function of the rejects
+/// path is a small cost when a fraction of a very large input is corrupt.
+/// `raw: Vec<u8>` copies each bad row for no benefit, because the job
+/// serializes the value before the borrow ends.
 #[derive(Serialize)]
 struct Reject<'a> {
     #[serde(with = "serde_bytes")]
@@ -128,11 +136,11 @@ fn main() {
     match mode.as_str() {
         "map" => ytsaurus_job::run(map),
         "reduce" => ytsaurus_job::run(reduce),
-        // The same mapper, stopped early. Running all three over one table and
-        // comparing what the scheduler charged each is how the cost of decoding
-        // is separated from the cost of the work — see `examples/profile.rs` in
-        // ytsaurus-client, and docs/benchmarking.md for what the answer is
-        // worth.
+        // The same mapper, stopped early. To isolate the cost of decoding
+        // from the cost of the work, run all three on one table. Then compare
+        // the cost that the scheduler gives for each (refer to
+        // `examples/profile.rs` in `ytsaurus-client`). `docs/benchmarking.md`
+        // tells how much the result is worth.
         "map-frames" => ytsaurus_job::run(map_frames),
         "map-parse" => ytsaurus_job::run(map_parse),
         "map-one" => ytsaurus_job::run(map_one),
@@ -150,21 +158,21 @@ fn main() {
     }
 }
 
-/// The mapper with everything after framing removed.
+/// The mapper with all steps after framing removed.
 ///
-/// Reads the stream and finds record boundaries, decoding nothing. This is the
-/// floor: whatever a job cannot avoid paying to be handed its input.
+/// It reads the stream and finds the record boundaries, and decodes nothing.
+/// This is the minimum: the cost that each job has when it gets its input.
 fn map_frames() -> Result<(), JobError> {
     let mut reader = JobReader::from_stdin();
     let mut rows = 0u64;
 
     while let Some(event) = reader.next_event()? {
         if let Event::Row(row) = event {
-            // Reads the slice's length, not its contents — and that is enough,
-            // because `next_event` reads stdin and cannot be elided. An earlier
-            // comment here claimed this "touches the bytes"; it does not, and
-            // saying so mattered: this leg is the denominator's first bucket in
-            // every decode-share number the harness prints.
+            // Reads the length of the slice, and not its contents. That is
+            // sufficient, because `next_event` reads stdin and the compiler
+            // cannot remove that call. This line does not touch the bytes.
+            // This leg is the first part of the denominator in each
+            // decode-share number that the harness prints.
             rows += row.raw().len() as u64 & 1;
         }
     }
@@ -173,11 +181,12 @@ fn map_frames() -> Result<(), JobError> {
     Ok(())
 }
 
-/// The mapper with everything after decoding removed.
+/// The mapper with all steps after decoding removed.
 ///
-/// Decodes each row into the same `RawEvent` the real mapper uses, then drops
-/// it. The difference from `map-frames` is the cost of YSON decoding on this
-/// job's actual rows, which is the number the Skiff question turns on.
+/// It decodes each row into the same `RawEvent` that the full mapper uses,
+/// then discards it. The difference from `map-frames` is the cost of YSON
+/// decoding on the actual rows of this job. That number decides the Skiff
+/// question.
 fn map_parse() -> Result<(), JobError> {
     let mut reader = JobReader::from_stdin();
     let mut kept = 0u64;
@@ -195,23 +204,23 @@ fn map_parse() -> Result<(), JobError> {
     Ok(())
 }
 
-/// The mapper with one output instead of two.
+/// The mapper with one output and not two.
 ///
-/// The comparison task of `docs/format-comparison.md`: read nine mixed-type
-/// columns, validate, derive one, write the survivors — and **no shuffle**, so
-/// nothing about plan shape can get into the measurement. In the wordcount
-/// comparison the whole of a 1.8× gap was a combiner.
+/// It is the comparison task of `docs/format-comparison.md`: read nine columns
+/// of mixed types, validate, derive one column, write the rows that stay. It
+/// has no shuffle, thus the plan shape cannot change the measurement. In the
+/// wordcount comparison, a combiner was the full cause of a 1.8× difference.
 ///
-/// One output rather than two for the same reason as the reduce is absent: a
-/// second output descriptor is outside the single shape Skiff is
-/// cluster-verified in (`docs/skiff-compatibility.md`, required test 5, cluster fixtures), and
-/// the Skiff leg has to run the same job as this one or the legs are not
-/// comparable. Bad rows are counted and dropped instead of quarantined — the
-/// count goes to stderr, which the operation shows.
+/// It has one output for the same cause that it has no reduce. A second output
+/// descriptor is not in the one configuration in which Skiff is
+/// cluster-verified (`docs/skiff-compatibility.md`, required test 5, cluster
+/// fixtures). The Skiff leg must run the same job as this leg, or the legs are
+/// not comparable. The job counts and discards bad rows and does not put them
+/// in quarantine. The count goes to stderr, which the operation shows.
 ///
-/// Together with [`map_frames`] and [`map_parse`] this is the deepest of three
-/// stops over one table: frames, then decode, then the work. The differences
-/// are what each layer costs.
+/// With [`map_frames`] and [`map_parse`], this is the deepest of three stops
+/// on one table: frames, then decode, then the work. The differences give the
+/// cost of each layer.
 fn map_one() -> Result<(), JobError> {
     let mut reader = JobReader::from_stdin();
     let mut writer = JobWriter::descriptors(1)?;
@@ -259,24 +268,27 @@ fn map_one() -> Result<(), JobError> {
 
 // ------------------------------------------------------------ the Skiff legs
 //
-// The same job again, on a positional wire format. Written out by hand because
-// Skiff has no schema inference yet (`docs/skiff-compatibility.md` lists it as
-// planned), and positionally because that is what the format is: there are no
-// field names on the wire, so a column is wherever the schema says it is and
-// nowhere else. Get the order wrong and the job reads a timestamp as a status
-// without complaining — which is the trade this leg exists to price.
+// The same job again, on a positional wire format. The schema is hand-written
+// because Skiff has no schema inference at this time
+// (`docs/skiff-compatibility.md` lists it as planned). The code is positional
+// because the format is positional. There are no field names on the wire, thus
+// a column is only where the schema puts it. If the sequence is incorrect, the
+// job reads a timestamp as a status and gives no error. This leg gives the
+// price of that trade.
 //
-// There is deliberately no `map-frames-skiff`. A Skiff stream has no
-// self-describing record boundaries: finding the end of a row *is* decoding it
-// against the schema, so the frames-only stop that the YSON legs subtract
-// cannot exist here. That asymmetry is a fact about the formats, not a gap in
-// this file, and it is why the Skiff comparison is stop-to-stop against the
-// dynamic YSON legs rather than a subtraction of its own.
+// There is no `map-frames-skiff`, by design. A Skiff stream has no
+// self-describing record boundaries. To find the end of a row, it is
+// necessary to decode the row against the schema. Thus the frames-only stop,
+// which the YSON legs subtract, is not possible here. That asymmetry is a
+// property of the formats, and not a missing part of this file. Thus the
+// Skiff comparison is stop-to-stop against the dynamic YSON legs, and not a
+// subtraction of its own.
 
-/// The nine columns of the input table, in the order the schema fixes them.
+/// The nine columns of the input table, in the sequence that the schema sets.
 ///
-/// `referer` is `optional`, which on the wire is `variant8<nothing; string32>`
-/// — one tag byte on every row, present or not.
+/// `referer` is `optional`. On the wire, that is
+/// `variant8<nothing; string32>`: one tag byte on each row, with or without a
+/// value.
 fn input_format() -> DataFormat {
     DataFormat::skiff(
         Format::new(vec![SchemaRef::Inline(Schema::tuple([
@@ -294,7 +306,8 @@ fn input_format() -> DataFormat {
     )
 }
 
-/// What the mapper writes: the input's nine less `referer`, plus `is_external`.
+/// The row that the mapper writes: the nine input columns without `referer`,
+/// and `is_external`.
 fn output_format() -> DataFormat {
     DataFormat::skiff(
         Format::new(vec![SchemaRef::Inline(Schema::tuple([
@@ -312,7 +325,8 @@ fn output_format() -> DataFormat {
     )
 }
 
-/// Field positions in [`input_format`]. Named so the job reads like the others.
+/// Field positions in [`input_format`]. They have names so that the code of
+/// this job is almost the same as the code of the other jobs.
 mod at {
     pub const USER_ID: usize = 0;
     pub const TIMESTAMP: usize = 1;
@@ -320,17 +334,18 @@ mod at {
     pub const REFERER: usize = 3;
     pub const STATUS: usize = 5;
     pub const LATENCY_MS: usize = 8;
-    // `user_agent`, `bytes_sent` and `is_mobile` are not named because nothing
-    // reads them: they are validated by the schema on the way in and moved to
-    // the output without being looked at, which is what a positional format
-    // buys when a column only has to survive the trip.
+    // `user_agent`, `bytes_sent` and `is_mobile` have no name because nothing
+    // reads them. The schema validates them on input, and the job moves them
+    // to the output and does not examine them. That is the benefit of a
+    // positional format when a column must only go through the job.
 }
 
-/// [`map_parse_dynamic`]'s stop, on Skiff.
+/// The stop of [`map_parse_dynamic`], on Skiff.
 ///
-/// Decoding is not optional here — see the note above — so this measures the
-/// whole read path against the dynamic YSON leg's, which is the comparison the
-/// Skiff question actually needs.
+/// Decoding is not optional here, because a Skiff reader finds the end of a
+/// row only when it decodes the row with the schema. Thus this leg measures
+/// the full read path against the read path of the dynamic YSON leg. That
+/// comparison is necessary for the Skiff question.
 fn map_parse_skiff() -> Result<(), JobError> {
     let mut reader = WorkerReader::from_stdin(input_format())?;
     let mut kept = 0u64;
@@ -350,7 +365,8 @@ fn map_parse_skiff() -> Result<(), JobError> {
     Ok(())
 }
 
-/// [`map_one`] on Skiff: same five rules, same derived column, positional.
+/// [`map_one`] on Skiff: the same five rules, the same derived column, but
+/// positional.
 fn map_one_skiff() -> Result<(), JobError> {
     let mut reader = WorkerReader::from_stdin(input_format())?;
     let mut writer = WorkerWriter::descriptors(output_format(), 1)?;
@@ -362,11 +378,11 @@ fn map_one_skiff() -> Result<(), JobError> {
         let WorkerEvent::Skiff(row) = event else {
             unreachable!("the reader was configured for Skiff");
         };
-        // `into_value` rather than `value`: the row is already owned, and
-        // taking it lets the output tuple be built by moving the fields
-        // instead of cloning eight of them. Measured off-cluster, the clones
-        // this replaces were 3 allocations a row and 12 % of the leg — a
-        // self-inflicted handicap that made Skiff look worse than it is.
+        // `into_value` and not `value`: the row is owned. With `into_value`,
+        // the job moves the fields into the output tuple and does not clone
+        // eight of them. Measured off-cluster, the clones that this replaces
+        // were 3 allocations for each row and 12 % of the leg. That handicap
+        // came from this code, and it showed Skiff as worse than it is.
         let Value::Tuple(mut fields) = row.into_value() else {
             rejected += 1;
             continue;
@@ -401,7 +417,7 @@ fn map_one_skiff() -> Result<(), JobError> {
             continue;
         }
 
-        // An absent optional arrives as the nothing arm of the variant.
+        // An absent optional comes as the `nothing` arm of the variant.
         let is_external = match fields.get(at::REFERER) {
             Some(Value::Variant { value, .. }) => match value.as_ref() {
                 Value::Bytes(referer) => !referer.is_empty() && !referer.starts_with(b"/"),
@@ -410,9 +426,10 @@ fn map_one_skiff() -> Result<(), JobError> {
             _ => false,
         };
 
-        // The output schema is the input's less `referer`, plus `is_external`
-        // — which is exactly this: drop the optional, append the derived. A
-        // `remove` shifts five elements and allocates nothing.
+        // The output schema is the input schema without `referer`, and with
+        // `is_external`. This code does that: it removes the optional and
+        // adds the derived column at the end. A `remove` moves five elements
+        // and allocates nothing.
         fields.remove(at::REFERER);
         fields.push(Value::Boolean(is_external));
         let clean = Value::Tuple(fields);
@@ -427,22 +444,23 @@ fn map_one_skiff() -> Result<(), JobError> {
 
 // ------------------------------------------------- the dynamic control legs
 //
-// The same two stops again, through `YsonValue` instead of a typed struct.
+// The same two stops again, through `YsonValue` and not a typed struct.
 //
-// They exist to make a format comparison mean something. Skiff's job API has no
-// typed rows yet — `docs/skiff-compatibility.md` lists them as planned — so a
-// Skiff leg can only be dynamic, and putting it against the typed YSON legs
-// would compare two APIs while calling it a comparison of two formats. These
-// are the control: same format as the typed legs, same API level as the Skiff
-// one. `docs/benchmarking.md` already warns not to compare Skiff's dynamic
-// result with YSON's borrowed-serde one; this is how that warning is obeyed on
-// a cluster rather than in a benchmark harness.
+// Their function is to make the format comparison correct. The job API of
+// Skiff has no typed rows at this time (`docs/skiff-compatibility.md` lists
+// them as planned), thus a Skiff leg can only be dynamic. A comparison of a
+// Skiff leg with the typed YSON legs compares two APIs, and not two formats.
+// These legs are the control: the same format as the typed legs, and the same
+// API level as the Skiff leg. `docs/benchmarking.md` gives a warning not to
+// compare the dynamic result of Skiff with the borrowed-serde result of YSON.
+// These legs obey that warning on a cluster, and not in a benchmark harness.
 
-/// A dynamic value carrying no attributes.
+/// A dynamic value with no attributes.
 ///
-/// There is no builder for these, which is part of what the control measures:
-/// the dynamic path costs a `BTreeMap` per row and this much ceremony per
-/// field, against a `#[derive(Serialize)]` on the typed side.
+/// There is no builder for these values, and that is part of what the control
+/// measures. The dynamic path costs a `BTreeMap` for each row and this
+/// quantity of code for each field. The typed side has a
+/// `#[derive(Serialize)]`.
 fn node(node: YsonNode) -> YsonValue {
     YsonValue {
         attributes: None,
@@ -450,7 +468,8 @@ fn node(node: YsonNode) -> YsonValue {
     }
 }
 
-/// A field of a dynamic row, without the panic `Index` gives on a missing key.
+/// A field of a dynamic row, without the panic that `Index` gives on a missing
+/// key.
 fn field<'row>(row: &'row YsonValue, key: &str) -> Option<&'row YsonValue> {
     match &row.node {
         YsonNode::Map(fields) => fields.get(key.as_bytes()),
@@ -472,7 +491,7 @@ fn int_of(row: &YsonValue, key: &str) -> Option<i64> {
     }
 }
 
-/// [`map_parse`], decoding into a `YsonValue` DOM instead of a struct.
+/// [`map_parse`], which decodes into a `YsonValue` DOM and not into a struct.
 fn map_parse_dynamic() -> Result<(), JobError> {
     let mut reader = JobReader::from_stdin();
     let mut kept = 0u64;
@@ -480,7 +499,8 @@ fn map_parse_dynamic() -> Result<(), JobError> {
     while let Some(event) = reader.next_event()? {
         let Event::Row(row) = event else { continue };
         let value: YsonValue = row.value()?;
-        // Touch one field, so the DOM cannot be built and discarded unread.
+        // Read one field. Thus the code cannot make the DOM and discard it
+        // before a read.
         kept += int_of(&value, "timestamp").unwrap_or(0) as u64 & 1;
     }
 
@@ -488,18 +508,19 @@ fn map_parse_dynamic() -> Result<(), JobError> {
     Ok(())
 }
 
-/// The eight input columns the output carries, or `None` if a row is short one.
+/// The eight input columns that the output has, or `None` if a row does not
+/// have one of them.
 ///
-/// A function rather than the loop it replaces, because that loop's `continue`
-/// skipped the **column** and not the row: a row missing `user_agent` counted
-/// itself rejected and was then written anyway, eight columns wide, while
-/// [`map_one`]'s serde parse rejects the same row outright. Two legs disagreeing
-/// on a row is exactly what `format_compare`'s diff exists to catch, so the
-/// control leg must not be the one manufacturing the disagreement. `?` on a
-/// missing field is what makes the whole row the unit again.
+/// This is a function with `?`, and not a loop with `continue`. In a loop,
+/// `continue` ignores the column and not the row. Then the job counts a row
+/// without `user_agent` as rejected and also writes it, eight columns wide.
+/// The serde parse of [`map_one`] rejects the same row fully. The diff of
+/// `format_compare` finds rows on which two legs disagree, thus the control
+/// leg must not make the disagreement. `?` on a missing field makes the full
+/// row the unit.
 ///
-/// Never triggered by the comparison's own fixture, whose rows all have nine
-/// columns — which is why it survived a review and three cluster runs.
+/// The fixture of the comparison does not cause this condition, because all
+/// its rows have nine columns.
 fn carried(value: &YsonValue) -> Option<BTreeMap<Vec<u8>, YsonValue>> {
     const COLUMNS: [&str; 8] = [
         "user_id",
@@ -519,11 +540,11 @@ fn carried(value: &YsonValue) -> Option<BTreeMap<Vec<u8>, YsonValue>> {
     Some(out)
 }
 
-/// [`map_one`] through the dynamic value type, start to finish.
+/// [`map_one`] through the dynamic value type, from start to end.
 ///
-/// Reads a DOM, validates by walking it, and builds another DOM to write. No
-/// serde on either side — which is the point: this is what a job author writes
-/// when the format has no typed rows.
+/// It reads a DOM, examines the DOM to validate it, and makes a second DOM to
+/// write. There is no serde on the input side or the output side, by design.
+/// A job author writes this code when the format has no typed rows.
 fn map_one_dynamic() -> Result<(), JobError> {
     let mut reader = JobReader::from_stdin();
     let mut writer = JobWriter::descriptors(1)?;
@@ -560,7 +581,7 @@ fn map_one_dynamic() -> Result<(), JobError> {
             }
         };
 
-        // The same five rules as `validate`, spelled against the DOM.
+        // The same five rules as `validate`, written against the DOM.
         if user_id.is_empty()
             || timestamp <= 0
             || !(100..=599).contains(&status)
@@ -594,8 +615,8 @@ fn map_one_dynamic() -> Result<(), JobError> {
     writer.finish()
 }
 
-/// Why a row is unusable. Returning a reason rather than a bool means the
-/// rejects table explains itself.
+/// Gives the cause that makes a row unusable. Because the function returns a
+/// cause and not a `bool`, the rejects table gives the cause of each reject.
 fn validate(event: &RawEvent<'_>) -> Result<(), &'static str> {
     if event.user_id.is_empty() {
         return Err("empty user_id");
@@ -625,14 +646,15 @@ fn map() -> Result<(), JobError> {
     while let Some(event) = reader.next_event()? {
         let Event::Row(row) = event else { continue };
 
-        // Both failure modes yield a cheap, stable `&'static str`:
-        // `JobError::kind` for a decode failure, our own reason for an invalid
-        // row. Nothing is formatted and nothing is allocated per bad row, and
-        // the values are stable enough to group a rejects table by.
+        // The two failure modes give a stable `&'static str` at a small cost.
+        // `JobError::kind` gives it for a decode failure, and `validate` gives
+        // it for a row that it rejects. The job formats nothing and allocates
+        // nothing for a bad row. The values are stable, thus a query can group
+        // a rejects table by them.
         //
-        // `is_row_local` decides whether to carry on: a bad row is quarantined,
-        // but a truncated stream or a failed write means every later row is
-        // suspect, so the job stops.
+        // `is_row_local` decides if the job continues. The job puts a bad row
+        // in quarantine. But after a truncated stream or a failed write, each
+        // subsequent row is possibly incorrect, thus the job stops.
         let outcome: Result<CleanEvent, &'static str> = match row.parse::<RawEvent>() {
             Err(e) if !e.is_row_local() => return Err(e),
             Err(e) => Err(e.kind()),
@@ -666,12 +688,12 @@ fn map() -> Result<(), JobError> {
         }
     }
 
-    // stderr shows up in the operation UI, so this is the job explaining itself.
+    // The operation UI shows stderr, thus this line tells what the job did.
     eprintln!("sessionize map: kept {kept}, rejected {rejected}");
     writer.finish()
 }
 
-/// Writes a bad row to the rejects table, preserving the original bytes.
+/// Writes a bad row to the rejects table and keeps the initial bytes.
 fn quarantine(
     writer: &mut JobWriter,
     rejects: TableId,
@@ -697,8 +719,8 @@ fn reduce() -> Result<(), JobError> {
     let mut sessions_emitted = 0u64;
 
     while let Some(mut group) = groups.next_group()? {
-        // The reduce key comes from the group rather than being re-derived
-        // from the first row.
+        // The reduce key comes from the group. The job does not calculate it
+        // again from the first row.
         let user_id = group.key().bytes("user_id").unwrap_or_default().to_vec();
 
         let mut current: Option<SessionAcc> = None;
@@ -707,7 +729,8 @@ fn reduce() -> Result<(), JobError> {
         while let Some(row) = group.next_row()? {
             let event: CleanEvent = row.parse()?;
 
-            // A gap longer than the threshold closes the current session.
+            // An interval that is longer than the threshold closes the
+            // current session.
             let starts_new_session = match &current {
                 Some(acc) => event.timestamp - acc.ended_at > SESSION_GAP_US,
                 None => true,
@@ -753,10 +776,10 @@ fn reduce() -> Result<(), JobError> {
     writer.finish()
 }
 
-/// A session being accumulated.
+/// An incomplete session, to which the reducer adds events.
 ///
-/// Owned rather than borrowed: it outlives the row it started from, which is
-/// exactly the case the zero-copy reader cannot serve.
+/// It is owned and not borrowed. It lives longer than the row from which it
+/// started, and the zero-copy reader cannot supply that case.
 struct SessionAcc {
     user_id: Vec<u8>,
     started_at: i64,
@@ -785,8 +808,9 @@ impl SessionAcc {
     }
 
     fn push(&mut self, event: &CleanEvent<'_>) {
-        // Events within a group are not guaranteed sorted unless the operation
-        // sorts by timestamp, so track the extremes rather than assuming order.
+        // Events in a group are not necessarily sorted unless the operation
+        // sorts by timestamp. Thus the code keeps the minimum and the maximum,
+        // and does not use the sequence of the events.
         self.started_at = self.started_at.min(event.timestamp);
         self.ended_at = self.ended_at.max(event.timestamp);
         self.hits += 1;
@@ -939,12 +963,14 @@ mod tests {
         }
     }
 
-    /// A row short one column is a rejected row, not a row written short.
+    /// A row without one column is a rejected row, and not a row written with
+    /// fewer columns.
     ///
-    /// A loop that skipped the missing *column* and wrote the other eight would
-    /// make the dynamic leg emit a row the typed leg rejects outright: a
-    /// disagreement between two legs of a format comparison, manufactured by the
-    /// comparison itself. [`carried`] rejects the whole row.
+    /// A loop that ignores the missing column writes the other seven and
+    /// `is_external`. The dynamic leg then writes a row that the typed leg
+    /// rejects. That is a disagreement between two legs of a format
+    /// comparison, and the comparison itself causes it. [`carried`] rejects
+    /// the full row.
     #[test]
     fn a_row_missing_a_carried_column_is_rejected_whole() {
         let string = |text: &str| YsonValue {

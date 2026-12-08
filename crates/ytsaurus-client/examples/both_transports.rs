@@ -1,12 +1,13 @@
-//! `both_transports`: the same code over HTTP and over the RPC proxy.
+//! `both_transports`: the same code through HTTP and through the RPC proxy.
 //!
-//! The same `TableClient` calls (insert, lookup, select, delete, and a tablet
-//! transaction where the transport has one) run over each transport, and the
-//! final tables are compared. This is the only place the two are checked to
-//! agree; on the wire they are unrelated, YSON over HTTP against the row wire
-//! format over bus.
+//! The same `TableClient` calls run through each transport: insert, lookup,
+//! select, delete, and a tablet transaction where the transport has one. The
+//! example then compares the tables at the end. Only this example makes sure
+//! that the two transports agree. The wire formats are not related: YSON
+//! through HTTP, and the row wire format through bus.
 //!
-//! Needs a cluster with an RPC proxy, which the stock local one does not have:
+//! A cluster with an RPC proxy is necessary. The default local cluster does
+//! not have one:
 //!
 //! ```sh
 //! docker run -d --name yt.rpc -p 8010:80 -p 8011:8011 \
@@ -17,7 +18,7 @@
 //! cargo run -p ytsaurus-client --features rpc --example both_transports
 //! ```
 //!
-//! `YT_PROXY` and `YT_RPC_PROXY` override the addresses.
+//! `YT_PROXY` and `YT_RPC_PROXY` replace the default addresses.
 
 use ytsaurus_api::{
     DeleteOptions, InsertOptions, LookupOptions, Row, SelectOptions, StartTransactionOptions,
@@ -27,7 +28,8 @@ use ytsaurus_api::{
 const TABLE: &str = "//tmp/ytsaurus_both_transports";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // A bare host means HTTPS; a local cluster speaks plain HTTP.
+    // A host with no scheme means HTTPS. A local cluster uses HTTP without
+    // TLS.
     let http = std::env::var("YT_PROXY").unwrap_or_else(|_| "http://localhost:8010".to_owned());
     let rpc = std::env::var("YT_RPC_PROXY").unwrap_or_else(|_| "localhost:8011".to_owned());
 
@@ -58,8 +60,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Everything a caller can do through the shared interface, run against one
-/// client and reduced to something comparable.
+/// Does all that a caller can do through the shared interface, with one
+/// client. Returns a summary that the caller can compare.
 fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let rows: Vec<Row> = (1..=3)
         .map(|key| {
@@ -72,7 +74,8 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
     client.insert_rows(TABLE, &rows, &InsertOptions::default())?;
     println!("   wrote {} rows", rows.len());
 
-    // One answer per key asked for, including the key that is not there.
+    // One answer for each key in the request, also for the key that is not
+    // there.
     let keys: Vec<Row> = [1i64, 2, 99]
         .iter()
         .map(|key| Row::new().with("key", *key))
@@ -93,8 +96,9 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
     )?;
     println!("   selected {} rows", selected.len());
 
-    // Tablet transactions are sticky to one proxy, which an HTTP client cannot
-    // hold, so here the transports differ and the interface says so.
+    // A tablet transaction is sticky to one proxy, and an HTTP client cannot
+    // keep one proxy. Thus the transports are different here, and the
+    // interface says so.
     match client.start_transaction(&StartTransactionOptions::default()) {
         Ok(transaction) => {
             println!("   transaction {}", transaction.id());
@@ -129,7 +133,8 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
     )?;
     println!("   deleted key 2");
 
-    // Reduced to strings so two transports can be compared directly.
+    // The rows become strings, thus the caller can compare two transports
+    // directly.
     let mut summary: Vec<String> = client
         .select_rows(
             &format!("* from [{TABLE}] order by key limit 10"),
@@ -147,7 +152,7 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
     summary.sort();
     println!("   final table: {summary:?}");
 
-    // Left as the next transport found it.
+    // The table stays as this transport found it, for the next transport.
     client.delete_rows(
         TABLE,
         &[1i64, 2, 3]
@@ -160,8 +165,8 @@ fn exercise(client: &dyn TableClient) -> Result<Vec<String>, Box<dyn std::error:
     Ok(summary)
 }
 
-/// Creates and mounts the table. Cypress work, so it goes over HTTP whichever
-/// transport is being exercised.
+/// Makes and mounts the table. This is Cypress work, thus it goes through
+/// HTTP for each transport that the example uses.
 fn prepare(http: &str) -> Result<(), Box<dyn std::error::Error>> {
     let client = ytsaurus_client::Client::new(http);
     let _ = client.remove_tree(TABLE);
@@ -208,7 +213,8 @@ fn prepare(http: &str) -> Result<(), Box<dyn std::error::Error>> {
         None,
     )?;
 
-    // Mounting is asynchronous, and a write to an unmounted table fails.
+    // A mount is asynchronous, and a write to a table that is not mounted
+    // gives an error.
     for _ in 0..60 {
         let state = client.get(&format!("{TABLE}/@tablet_state"))?;
         if state.as_str() == Some("mounted") {

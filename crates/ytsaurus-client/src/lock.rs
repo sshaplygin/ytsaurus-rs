@@ -1,41 +1,47 @@
-//! Locks: what Cypress gives a transaction to coordinate with.
+//! Locks: the items that Cypress gives a transaction for coordination.
 //!
-//! A lock belongs to a transaction and is released when it ends. There is no
-//! way to take one without a transaction — the cluster answers `A valid master
-//! transaction is required` — so [`Client::lock`](crate::Client::lock) refuses
-//! before asking when the client is not in one.
+//! A lock belongs to a transaction, and the cluster releases the lock when
+//! the transaction ends. A lock without a transaction is not possible: the
+//! cluster answers `A valid master transaction is required`. Thus
+//! [`Client::lock`](crate::Client::lock) returns an error before it sends a
+//! request when the client is not in a transaction.
 //!
-//! Writing to a node takes an exclusive lock on its own; taking one explicitly
-//! is for saying *now* rather than later, which is what makes it a coordination
-//! primitive rather than an implementation detail.
+//! A write to a node gets an exclusive lock automatically. An explicit call
+//! gets the lock at the time of the call and not at a subsequent time. Thus
+//! a lock is a tool for coordination and not only a part of the
+//! implementation.
 
-/// What a lock leaves other transactions able to do.
+/// What other transactions can do while a transaction holds a lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockMode {
-    /// Nobody else may write to the node, and nobody else may take this lock.
+    /// No other transaction can write to the node or get this lock.
     ///
-    /// What a writer takes, and what the cluster takes on your behalf when you
-    /// write. Two transactions asking for it is the conflict worth designing
-    /// around: the loser is told which transaction won.
+    /// A writer gets this lock, and the cluster gets it for a transaction
+    /// that writes. A conflict occurs when two transactions ask for this
+    /// lock. The design of the caller must include that conflict: the cluster
+    /// tells the transaction without the lock which transaction got the lock.
     Exclusive,
 
-    /// Others may take this lock too; nobody may take an exclusive one.
+    /// Other transactions can get this lock too. No transaction can get an
+    /// exclusive lock.
     ///
-    /// Several writers of *different* parts of a node — different children of a
-    /// map node, different attributes — rather than several writers of the same
-    /// thing.
+    /// This lock is for more than one writer of different parts of a node
+    /// (for example, different children of a map node, or different
+    /// attributes). It is not for more than one writer of the same part.
     Shared,
 
-    /// Pins the node as it is now, for this transaction to read.
+    /// Pins the node in the condition that it has at the time of the lock,
+    /// for this transaction to read.
     ///
-    /// Compatible with somebody else's exclusive lock: they carry on writing,
-    /// and this transaction goes on seeing the version it pinned. What a long
-    /// read of a table that others keep replacing wants.
+    /// This lock is compatible with the exclusive lock of a different
+    /// transaction. That transaction continues to write, and this transaction
+    /// continues to read the version that it pinned. This lock is for a long
+    /// read of a table that other transactions replace again and again.
     Snapshot,
 }
 
 impl LockMode {
-    /// The spelling the cluster expects.
+    /// The text that the cluster uses for this mode.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -46,21 +52,23 @@ impl LockMode {
     }
 }
 
-/// A lock held by a transaction.
+/// A lock that a transaction holds.
 ///
-/// Released when the transaction ends, whichever way it ends. There is no
-/// method to drop it here: the lock's lifetime is the transaction's, which is
-/// the only thing that makes it safe to hold one across a failure.
+/// The cluster releases the lock when the transaction ends, and the cause of
+/// the end makes no difference. This type has no method that releases the
+/// lock. The lifetime of the lock is the lifetime of the transaction. Only
+/// that property makes it safe to hold a lock when an error occurs.
 ///
-/// The cluster also answers with a revision, which is `0` for a lock that is
-/// still queued and therefore says less than it appears to. It is left out
-/// rather than exposed as a number that means two different things.
+/// The answer of the cluster also has a revision. The revision is `0` for a
+/// lock that is in the queue, thus it gives less information than its name
+/// shows. This type does not have the revision, because the number has two
+/// different meanings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Lock {
-    /// The lock's own ID. `#<id>/@state` is how the cluster reports its state.
+    /// The ID of the lock. The cluster gives its state at `#<id>/@state`.
     pub id: String,
-    /// The node it is held on.
+    /// The node that the lock is on.
     pub node_id: String,
 }
 

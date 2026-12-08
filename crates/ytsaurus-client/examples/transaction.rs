@@ -1,11 +1,15 @@
-//! `transaction`: several commands, one all-or-nothing outcome.
+//! `transaction`: more than one command, and one result: all or nothing.
 //!
-//! Creating a table, uploading a worker and running an operation can each
-//! fail halfway and leave something behind. This runs that sequence inside a
-//! transaction and checks that nothing is visible until the commit and nothing
-//! survives an abort, including the one a dropped handle sends. It also checks
-//! that a command in an aborted transaction fails and that the handle's pings
-//! keep a short transaction alive.
+//! The creation of a table, the upload of a worker and the run of an
+//! operation can each fail before the end. After such a failure, incomplete
+//! results stay. This example does that sequence in a transaction. It makes
+//! sure that nothing is available to other clients before the commit, and
+//! that nothing stays after an abort. This includes the abort that a dropped
+//! handle sends.
+//!
+//! The example also makes sure that a command in an aborted transaction
+//! gives an error. The last check is that the pings of the handle keep a
+//! short transaction alive.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -19,19 +23,21 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use ytsaurus_client::{Client, ClientError, MapSpec};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_transaction";
 
-/// The worker this launches, as produced by `scripts/build-worker.sh cat`.
+/// The worker that this example starts, as `scripts/build-worker.sh cat`
+/// makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/cat";
 
-/// A transaction short enough that the ping thread is the only reason it lives.
+/// A transaction with a timeout so short that only the ping thread keeps it
+/// alive.
 const SHORT: Duration = Duration::from_secs(2);
 
-/// How long to hold that transaction — several timeouts' worth.
+/// The time to hold that transaction. It is three times `SHORT`.
 const HELD: Duration = Duration::from_secs(6);
 
-/// The rows the map reads.
+/// The rows that the map reads.
 const SAMPLE: [Row; 3] = [
     Row {
         key: "alpha",
@@ -47,7 +53,7 @@ const SAMPLE: [Row; 3] = [
     },
 ];
 
-/// What the output table holds before this run publishes anything.
+/// The contents of the output table before this run publishes data.
 const PREVIOUS: [Row; 1] = [Row {
     key: "last week",
     count: 0,
@@ -84,8 +90,8 @@ fn run() -> Result<(), ClientError> {
     client.create("table", &input)?;
     client.write_table_rows(&input, SAMPLE)?;
     client.create("table", &output)?;
-    // Stands in for the previous result, which readers keep seeing until the
-    // new one is published.
+    // These rows are the result before this run. Readers continue to get them
+    // until the example publishes the new result.
     client.write_table_rows(&output, PREVIOUS)?;
     done(&format!("{} rows in, an old result in place", SAMPLE.len()));
 
@@ -104,8 +110,8 @@ fn run() -> Result<(), ClientError> {
     let half = format!("{BASE}/half_written");
     let failure = publish_and_fail(&client, &half).expect_err("this one fails on purpose");
     println!("   the launcher failed: {failure}");
-    // That function has no abort: the `?` returned, and dropping the handle
-    // aborted it.
+    // That function has no abort: the `?` returned, and the drop of the
+    // handle aborted the transaction.
     check(
         "the half-written table is gone with it",
         !client.exists(&half)?,
@@ -124,8 +130,8 @@ fn run() -> Result<(), ClientError> {
     tx.wait_for_operation(&id)?;
     done(&format!("operation {id} completed"));
 
-    // The operation has run and written its rows; none of it, the upload
-    // included, is visible outside yet.
+    // The operation ran and wrote its rows. Not one part of it, the upload
+    // also, is available out of the transaction at this time.
     check(
         "outside the transaction the old result is still the result",
         client.read_table(&output)? == previous,
@@ -147,7 +153,7 @@ fn run() -> Result<(), ClientError> {
     let orphan = {
         let tx = client.start_transaction()?;
         tx.id().to_owned()
-    }; // aborted here, by the drop
+    }; // the drop aborts it here
     let rejoined = client.clone().with_transaction(&orphan);
     match rejoined.create("table", &format!("{BASE}/never")) {
         Ok(()) => return Err(ClientError::Config(
@@ -167,9 +173,9 @@ fn run() -> Result<(), ClientError> {
     let tx = client.start_transaction_with(SHORT)?;
     tx.create("table", &slow)?;
     std::thread::sleep(HELD);
-    // Nothing here pings: if the handle's thread did not, the cluster would
-    // have aborted this transaction after `SHORT` and the commit would fail
-    // with `No such transaction`.
+    // Nothing here sends a ping. If the thread of the handle sends no pings,
+    // the cluster aborts this transaction after `SHORT`, and the commit gives
+    // the error `No such transaction`.
     tx.commit()?;
     check(
         &format!("committed {:.0}s in", started.elapsed().as_secs_f64()),
@@ -181,10 +187,12 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// A launcher that gets halfway and then fails, the way a real one does.
+/// A launcher that does half of its work and then fails, as a real launcher
+/// does.
 ///
-/// No abort, no cleanup: `tx` drops on the way out, and the table it created
-/// is never visible to the rest of the cluster.
+/// There is no abort and no cleanup: `tx` drops when the function returns.
+/// The table that it made does not become available to the other clients of
+/// the cluster.
 fn publish_and_fail(client: &Client, path: &str) -> Result<(), ClientError> {
     let tx = client.start_transaction()?;
 
@@ -196,8 +204,9 @@ fn publish_and_fail(client: &Client, path: &str) -> Result<(), ClientError> {
     ))
 }
 
-/// A row of the tables this publishes, serialised by `write_table_rows`. The
-/// tables are still compared as raw bytes, to say "unchanged" without decoding.
+/// A row of the tables that this example publishes. `write_table_rows`
+/// serializes it. The example compares the tables as raw bytes, to show
+/// "not changed" without decoding.
 #[derive(Serialize)]
 struct Row {
     key: &'static str,

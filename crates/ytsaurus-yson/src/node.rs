@@ -1,26 +1,27 @@
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, SerializeStruct, Serializer};
 use std::{borrow::Cow, collections::BTreeMap};
 
-/// Represents a complete YSON value, including its optional attributes and data node.
+/// A complete YSON value: its optional attributes and its data node.
 ///
-/// Decoded by this crate, attributes come only from `<...>`: `{"@x"=1}` is a
-/// map with the key `@x`, as [`crate::parse_value`] reads it. The exception is
-/// a value serde buffers before decoding it (in an untagged or internally
-/// tagged enum, an adjacently tagged one with the content before the tag, or a
-/// `#[serde(flatten)]` field): there a key `@x` is an attribute and `$value`
-/// the body.
+/// When this crate decodes a value, attributes come only from `<...>`:
+/// `{"@x"=1}` is a map with the key `@x`, as [`crate::parse_value`] reads
+/// it. The exception is a value that serde keeps in a buffer before it
+/// decodes the value. That occurs in an untagged or internally tagged enum,
+/// in an adjacently tagged enum with the content before the tag, and in a
+/// `#[serde(flatten)]` field. There, a key `@x` is an attribute and `$value`
+/// is the body.
 #[derive(Debug, Clone, PartialEq)]
 pub struct YsonValue {
-    /// Optional attributes associated with this value.
-    /// In YSON, attributes are stored as a map of byte strings to other YSON values.
+    /// The optional attributes of this value.
+    /// In YSON, the attributes are a map from byte strings to other YSON values.
     pub attributes: Option<BTreeMap<Vec<u8>, YsonValue>>,
     /// The data content of this YSON node.
     pub node: YsonNode,
 }
 
 impl YsonValue {
-    /// Attempts to interpret the node as a UTF-8 string.
-    /// Returns `None` if the node is not a string or if the bytes are not valid UTF-8.
+    /// Returns the node as a UTF-8 string.
+    /// Returns `None` if the node is not a string or if the bytes are not correct UTF-8.
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         if let YsonNode::String(bytes) = &self.node {
@@ -30,7 +31,7 @@ impl YsonValue {
         }
     }
 
-    /// Attempts to interpret the node as a 64-bit signed integer.
+    /// Returns the node as a 64-bit signed integer.
     /// Returns `None` if the node is not an `Int64`.
     #[must_use]
     pub fn as_i64(&self) -> Option<i64> {
@@ -41,8 +42,8 @@ impl YsonValue {
         }
     }
 
-    /// Retrieves an attribute by its string key.
-    /// Returns `None` if attributes are missing or the key is not found.
+    /// Returns an attribute by its string key.
+    /// Returns `None` if the value has no attributes or does not have the key.
     #[must_use]
     pub fn attr(&self, key: &str) -> Option<&YsonValue> {
         self.attributes.as_ref()?.get(key.as_bytes())
@@ -52,10 +53,10 @@ impl YsonValue {
 impl<'a> std::ops::Index<&'a str> for YsonValue {
     type Output = YsonValue;
 
-    /// Provides convenient access to map elements or attributes using index notation.
+    /// Gives access to map elements or attributes with index notation.
     ///
     /// # Panics
-    /// Panics if the key is not found or if the value is not a map.
+    /// Panics if the value does not have the key or if the value is not a map.
     ///
     /// # Examples
     /// ```
@@ -85,33 +86,35 @@ impl<'a> std::ops::Index<&'a str> for YsonValue {
     }
 }
 
-/// Represents the data variants available in the YSON data model.
+/// The variants of data in the YSON data model.
 #[derive(Debug, Clone, PartialEq)]
 pub enum YsonNode {
-    /// An empty value, represented by `#` in text format.
+    /// An empty value. In text format, it is `#`.
     Entity,
     /// A boolean value (`%true` or `%false`).
     Boolean(bool),
     /// A signed 64-bit integer.
     Int64(i64),
-    /// An unsigned 64-bit integer, followed by `u` in text format (e.g., `42u`).
+    /// An unsigned 64-bit integer. In text format, `u` comes after it (for example, `42u`).
     Uint64(u64),
     /// A double-precision floating point number.
     Double(f64),
     /// A byte string.
     String(Vec<u8>),
-    /// A list of YSON values, enclosed in `[...]`.
+    /// A list of YSON values, in `[...]`.
     List(Vec<YsonValue>),
-    /// A map of byte strings to YSON values, enclosed in `{...}`.
+    /// A map from byte strings to YSON values, in `{...}`.
     Map(BTreeMap<Vec<u8>, YsonValue>),
 }
 
-/// Serializes a YSON string key/value, which is an arbitrary byte string.
+/// Serializes a key or a value that is a YSON string, which is an arbitrary
+/// byte string.
 ///
-/// Valid UTF-8 goes through `serialize_str` so that text output can use the
-/// unquoted-identifier form where possible; anything else goes through
-/// `serialize_bytes`, which never loses non-UTF-8 bytes. In binary format both
-/// paths emit exactly `0x01 + zigzag(len) + raw bytes`.
+/// Correct UTF-8 goes through `serialize_str`, so that text output can use
+/// the identifier form without quotation marks where possible. All other
+/// strings go through `serialize_bytes`, which keeps the bytes that are not
+/// UTF-8. In binary format, the two paths write only
+/// `0x01 + zigzag(len) + raw bytes`.
 struct ByteString<'a>(&'a [u8]);
 
 impl Serialize for ByteString<'_> {
@@ -123,7 +126,7 @@ impl Serialize for ByteString<'_> {
     }
 }
 
-/// Serializes a `BTreeMap<Vec<u8>, YsonValue>` preserving non-UTF-8 keys.
+/// Serializes a `BTreeMap<Vec<u8>, YsonValue>` and keeps the keys that are not UTF-8.
 struct ByteKeyedMap<'a>(&'a BTreeMap<Vec<u8>, YsonValue>);
 
 impl Serialize for ByteKeyedMap<'_> {
@@ -158,16 +161,17 @@ impl Serialize for YsonNode {
 }
 
 impl Serialize for YsonValue {
-    /// Round-trips through [`crate::to_vec`]/[`crate::from_slice`].
+    /// Makes a round trip through [`crate::to_vec`] and [`crate::from_slice`].
     ///
-    /// Note that maps are stored in a `BTreeMap`, so keys come back out in
-    /// sorted order rather than in the order they appeared in the input. The
-    /// round-trip therefore preserves the *value*, not the exact byte layout.
+    /// A `BTreeMap` holds each map, so the keys come out in sorted order,
+    /// not in the order of the input. Thus the round trip keeps the value,
+    /// but not the byte layout.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match &self.attributes {
             Some(attributes) if !attributes.is_empty() => {
-                // `$__yson_attributes` is the marker the serializer looks for to
-                // emit `<attrs>value` rather than a plain map; see `ser.rs`.
+                // `$__yson_attributes` is the marker that tells the serializer
+                // to write `<attrs>value` and not a plain map (refer to
+                // `ser.rs`).
                 let mut state = serializer.serialize_struct("$__yson_attributes", 2)?;
                 state.serialize_field("$attributes", &ByteKeyedMap(attributes))?;
                 state.serialize_field("$value", &self.node)?;
@@ -178,23 +182,23 @@ impl Serialize for YsonValue {
     }
 }
 
-/// Represents individual lexical units (tokens) produced by the YSON lexer.
+/// The lexical units (tokens) that the YSON lexer makes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token<'a> {
-    /// Opening bracket for attributes: `<`.
+    /// The bracket that starts attributes: `<`.
     BeginAttributes,
-    /// Closing bracket for attributes: `>`.
+    /// The bracket that ends attributes: `>`.
     EndAttributes,
-    /// Opening bracket for a list: `[`.
+    /// The bracket that starts a list: `[`.
     BeginList,
-    /// Closing bracket for a list: `]`.
+    /// The bracket that ends a list: `]`.
     EndList,
-    /// Opening bracket for a map: `{`.
+    /// The bracket that starts a map: `{`.
     BeginMap,
-    /// Closing bracket for a map: `}`.
+    /// The bracket that ends a map: `}`.
     EndMap,
 
-    /// A string literal, either quoted or unquoted. Uses `Cow` for zero-copy borrowing.
+    /// A string literal, with or without quotation marks. Uses `Cow` to borrow with no copy.
     String(Cow<'a, [u8]>),
     /// A signed 64-bit integer literal.
     Int64(i64),
@@ -207,8 +211,8 @@ pub enum Token<'a> {
     /// The entity literal: `#`.
     Entity,
 
-    /// Key-value separator: `=`.
+    /// The separator of a key and its value: `=`.
     KeyValueSeparator,
-    /// Item separator: `;`.
+    /// The separator of items: `;`.
     ItemSeparator,
 }

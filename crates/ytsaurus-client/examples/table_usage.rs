@@ -1,18 +1,29 @@
-//! `table_usage`: the Go SDK's table example, with rows as Rust values.
+//! `table_usage`: the table example of the Go SDK, with rows as Rust values.
 //!
-//! `yt/go/examples/table-usage` infers a schema from a struct, creates a table
-//! with it, writes a hundred structs, reads the row count back out of the
-//! table's attributes and scans every row into the struct again. This does the
-//! same, command for command, through `write_table_rows` and `read_table_rows`,
-//! so rows never appear as YSON. It checks that the schema derived from
-//! `Contact` is the one the cluster stored and enforces, that the rows come back
-//! in order, and that `Name`, a struct naming one of the four columns, reads as
-//! a projection. Tables are left under `//tmp/ytsaurus_rs_table_usage`.
+//! `yt/go/examples/table-usage` does these steps:
 //!
-//! The Go example carries a dead branch that writes the same rows as Skiff.
-//! Skiff table I/O here is `write_table_with_format` with `DataFormat::skiff`,
-//! or `write_skiff_table`, and takes an encoded Skiff stream rather than typed
-//! rows, so this example stays with YSON.
+//! 1. It infers a schema from a struct.
+//! 2. It makes a table with the schema.
+//! 3. It writes 100 structs.
+//! 4. It reads the row count from the attributes of the table.
+//! 5. It scans each row into the struct again.
+//!
+//! This example does the same, command for command, through
+//! `write_table_rows` and `read_table_rows`, thus the rows are not YSON in
+//! the code. It makes sure of these items:
+//!
+//! - The schema derived from `Contact` is the schema that the cluster keeps
+//!   and applies.
+//! - The rows come back in sequence.
+//! - `Name`, a struct that names one of the four columns, reads as a
+//!   projection.
+//!
+//! The tables stay in `//tmp/ytsaurus_rs_table_usage`.
+//!
+//! The Go example has a branch that does not run, which writes the same rows
+//! as Skiff. Skiff table I/O here is `write_table_with_format` with
+//! `DataFormat::skiff`, or `write_skiff_table`. It gets an encoded Skiff
+//! stream and not typed rows, thus this example uses only YSON.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -25,10 +36,10 @@ use serde::{Deserialize, Serialize};
 use ytsaurus_client::{Client, ClientError, TableRow};
 use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue, to_string};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_table_usage";
 
-/// As many rows as the Go example writes.
+/// The same number of rows that the Go example writes.
 const ROWS: usize = 100;
 
 fn main() -> ExitCode {
@@ -46,14 +57,16 @@ fn run() -> Result<(), ClientError> {
     let contacts = format!("{BASE}/contacts");
 
     step("Preparing Cypress");
-    // A fixed path where Go uses a fresh guid; the remove makes reruns alike.
+    // A fixed path, where Go uses a new GUID. The remove makes each run the
+    // same.
     client.remove_tree(BASE)?;
     client.create("map_node", BASE)?;
     done(BASE);
 
     step("Creating a table from the struct its rows have");
-    // `schema.Infer(Contact{})` in Go, the derive here: the column list is not
-    // written out a second time, so it cannot disagree with the rows.
+    // `schema.Infer(Contact{})` in Go, the derive here: the code does not
+    // write the column list a second time, thus the list cannot disagree with
+    // the rows.
     let schema = Contact::table_schema();
     println!("   {}", render(&schema.to_yson()));
     client.create_table(&contacts, &schema)?;
@@ -63,9 +76,9 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step(&format!("Writing {ROWS} rows, as Rust values"));
-    // Go pushes one struct at a time into a writer. This hands over an
-    // iterator, encoded inside the request body, so the rows are never all in
-    // memory.
+    // Go puts one struct at a time into a writer. This call gives an
+    // iterator, and the client encodes the rows in the request body. Thus all
+    // the rows are not in memory at the same time.
     client.write_table_rows(&contacts, (0..ROWS).map(contact))?;
     done(&format!("{ROWS} contacts written"));
 
@@ -73,8 +86,9 @@ fn run() -> Result<(), ClientError> {
     let counted = client.row_count(&contacts)?;
     check(&format!("row_count is {counted}"), counted == ROWS as i64)?;
 
-    // The same attribute, read the way Go reads it: `@` is the whole attribute
-    // map, deserialised into a one-field struct that drops the rest.
+    // The same attribute, read as Go reads it: `@` is the full attribute map.
+    // The code deserializes it into a struct of one field, which drops the
+    // other attributes.
     let attrs: Attrs = client.get_as(&format!("{contacts}/@"))?;
     check(
         "and the attribute map agrees, read into a one-field struct",
@@ -88,8 +102,9 @@ fn run() -> Result<(), ClientError> {
         read.len() == ROWS,
     )?;
 
-    // A static unsorted table keeps the order it was written in, so the round
-    // trip must be the identity; a failure names the first differing row.
+    // A static table that is not sorted keeps the sequence of the write. Thus
+    // the round trip must be the identity. An error names the first row that
+    // is different.
     let written: Vec<Contact> = (0..ROWS).map(contact).collect();
     if let Some(n) = read
         .iter()
@@ -110,8 +125,9 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("A struct naming one column is a projection");
-    // Columns `Name` does not mention are ignored on the way in. The cluster
-    // still sends all four: the projection is in the type, not the request.
+    // The decoder does not use the columns that `Name` does not have. The
+    // cluster sends all four: the projection is in the type, not in the
+    // request.
     let names = client.read_table_rows::<Name>(&contacts)?;
     let first = names.first().map(|row| row.name.as_str());
     check(
@@ -120,9 +136,10 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("The same projection, in the other direction");
-    // A projection does not write: the three columns it leaves out are
-    // required by the schema. On its own table, because a refused write keeps
-    // an upload transaction's lock for a moment afterwards.
+    // A projection does not write: the three columns that it does not have
+    // are required in the schema. It has its own table. A write that the
+    // cluster did not accept keeps the lock of an upload transaction for a
+    // short time after that.
     let partial = format!("{BASE}/partial");
     client.create_table(&partial, &Contact::table_schema())?;
     match client.write_table_rows(&partial, names.iter().take(1)) {
@@ -149,42 +166,46 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The rows the table holds — the Go example's `Contact`, field for field.
+/// The rows that the table holds: `Contact` of the Go example, field for
+/// field.
 ///
-/// The schema is derived from it, and rows are serialised from and
-/// deserialised into it. The field names are the column names, where Go needs
-/// a `yson:"name"` tag on each.
+/// The schema comes from this struct. serde serializes rows from it and
+/// deserializes rows into it. The field names are the column names, where a
+/// `yson:"name"` tag is necessary on each field in Go.
 ///
-/// The derive path is spelled out: with the client's `derive` feature on,
-/// `TableRow` is the trait and the macro, and importing both is a name clash.
+/// The code gives the derive path in full. With the `derive` feature of the
+/// client on, `TableRow` is the trait and the macro, and an import of the two
+/// is a name clash.
 #[derive(Serialize, Deserialize, PartialEq, Debug, ytsaurus_helpers::TableRow)]
 struct Contact {
     name: String,
     email: String,
     phone: String,
-    /// `int64`, because the Rust type is `i64` — as Go's `int` infers to.
+    /// `int64`, because the Rust type is `i64`. Go infers the same from
+    /// `int`.
     age: i64,
 }
 
-/// A projection: the same table, seen as one column.
+/// A projection: the same table, as one column.
 ///
-/// Both `Deserialize` and `Serialize`: the write below shows the difference
+/// It has `Deserialize` and `Serialize`: the write below shows the difference
 /// between the two directions.
 #[derive(Serialize, Deserialize)]
 struct Name {
     name: String,
 }
 
-/// What Go reads with `GetNode(ctx, tablePath.Attrs(), &attrs, nil)`.
+/// The value that Go reads with
+/// `GetNode(ctx, tablePath.Attrs(), &attrs, nil)`.
 #[derive(Deserialize)]
 struct Attrs {
     row_count: i64,
 }
 
-/// The `n`th contact.
+/// The contact with the number `n`.
 ///
-/// The values vary, unlike Go's, so the round trip shows whether order
-/// survived.
+/// The values change with `n`, which is different from Go. Thus the round
+/// trip shows if the sequence stayed the same.
 fn contact(n: usize) -> Contact {
     Contact {
         name: format!("Gopher {n}"),
@@ -194,7 +215,7 @@ fn contact(n: usize) -> Contact {
     }
 }
 
-/// The column names of a schema as the cluster gives it back.
+/// The column names of a schema as the cluster returns it.
 fn column_names(schema: &YsonValue) -> Vec<String> {
     let YsonNode::List(columns) = &schema.node else {
         return Vec::new();

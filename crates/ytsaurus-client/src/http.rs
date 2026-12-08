@@ -1,26 +1,27 @@
 //! HTTP transport for the YTsaurus API v4.
 //!
-//! The protocol, from
+//! The source of the protocol is
 //! <https://ytsaurus.tech/docs/en/user-guide/proxy/http-reference>:
 //!
-//! - commands live at `/api/v4/<command>`;
-//! - `X-YT-Header-Format` says how the other `X-YT-*` headers are encoded; this
-//!   client uses text YSON for all of them;
-//! - command parameters go in `X-YT-Parameters`, not the query string or body,
-//!   which keeps the body free for the data stream;
-//! - the body is the input stream for commands that take one;
-//! - failures are reported in `X-YT-Error`.
+//! - The address of a command is `/api/v4/<command>`.
+//! - `X-YT-Header-Format` gives the encoding of the other `X-YT-*` headers.
+//!   This client uses text YSON for all of them.
+//! - The parameters of a command are in `X-YT-Parameters`, not in the query
+//!   string or in the body. Thus the body is available for the data stream.
+//! - The body is the input stream of a command that has one.
+//! - `X-YT-Error` gives an error.
 //!
-//! A failure the proxy finds after it has begun streaming a 200 is reported in
-//! an `X-YT-Error` trailer, and `ureq` 3.3 exposes no trailers. A truncated
-//! stream is caught instead by checking for a complete YSON list fragment
-//! (`Client::read_table`), or on the streaming path by the decoder failing on
-//! the cut record. A mid-stream failure that still produces well-formed output
-//! goes unnoticed.
+//! The proxy can find an error after it starts to send a 200 response. The
+//! proxy then puts the error in an `X-YT-Error` trailer, and `ureq` 3.3 gives
+//! no trailers. `Client::read_table` finds a truncated stream because the
+//! stream is not a complete YSON list fragment. In a streaming read, the
+//! decoder gives an error on the truncated record. The client does not find an
+//! error in the middle of a stream if the output is correctly formed.
 //!
-//! A control proxy will not serve a heavy command, so heavy commands go where
-//! `/hosts` says: [`Transport::base_for`] decides and [`HeavyProxy`] remembers.
-//! What a control proxy answers instead is in [where a heavy command
+//! A control proxy does not serve a heavy command. Thus a heavy command goes to
+//! an address that `/hosts` gives: [`Transport::base_for`] selects the address
+//! and [`HeavyProxy`] keeps it. The answer of a control proxy to a heavy
+//! command is in [where a heavy command
 //! goes](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#where-a-heavy-command-goes).
 
 use std::path::Path;
@@ -38,46 +39,51 @@ use crate::yson_build::{boolean, insert, string};
 const HEADER_FORMAT: &str = "X-YT-Header-Format";
 const PARAMETERS: &str = "X-YT-Parameters";
 const ERROR: &str = "X-YT-Error";
-/// Where a redirect points. Read by this client, not `ureq`: see
-/// [`Transport::redirect`].
+/// The header that gives the target of a redirect. This client reads the
+/// header, and `ureq` does not (refer to [`Transport::redirect`]).
 const LOCATION: &str = "Location";
-/// How many redirects one request may follow before the chain is called a loop:
-/// `ureq`'s own default.
+/// The maximum number of redirects for one request. After this number, the
+/// client reports the chain as a loop. The value is the default of `ureq`.
 const MAX_REDIRECTS: usize = 10;
 
-/// How much of a response a buffered command will hold in memory: 512 MiB,
-/// counted after decompression.
+/// The maximum part of a response that a buffered command keeps in memory: 512
+/// MiB, counted after the client decompresses the response.
 ///
-/// Large enough not to truncate a modest table, which `ureq`'s default does
-/// silently. [`Client::read_table`](crate::Client::read_table) and
-/// [`Client::read_file`](crate::Client::read_file) each have a streaming half
-/// that holds nothing, and the error names it ([`body_failure`]).
+/// The limit is large, so that the client does not truncate a table of moderate
+/// size. The default of `ureq` truncates such a table and gives no error.
+/// [`Client::read_table`](crate::Client::read_table) and
+/// [`Client::read_file`](crate::Client::read_file) each have a streaming
+/// alternative that keeps nothing, and the error names it ([`body_failure`]).
 ///
-/// `ureq`'s `limit()` counts wire bytes beneath the gzip decoder, so
-/// [`CapReader`] counts above it. The cap is what is held, not a process
-/// budget: the growing `Vec` copies, so the peak resident set exceeds it. See
+/// The `limit()` of `ureq` counts the bytes on the wire, below the gzip
+/// decoder. Thus [`CapReader`] counts above the decoder. The limit applies to
+/// the bytes that the client keeps, not to the memory of the process. The `Vec`
+/// makes a copy when it grows, so the peak resident set is larger (refer to
 /// [response size
-/// limits](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#response-size-limits).
+/// limits](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#response-size-limits)).
 ///
-/// It covers every read of a response into memory: [`Transport::send`],
-/// [`Transport::upload`] and the `/hosts` answer in [`Transport::fetch`], read
-/// through [`read_capped`], and a non-2xx body in [`Transport::open`] and
-/// [`Transport::fetch`], read through [`error_body`].
+/// The limit applies to each read of a response into memory. [`read_capped`]
+/// reads for [`Transport::send`], [`Transport::upload`] and the `/hosts` answer
+/// in [`Transport::fetch`]. [`error_body`] reads a body that is not 2xx in
+/// [`Transport::open`] and [`Transport::fetch`].
 const RESPONSE_LIMIT: u64 = 512 * 1024 * 1024;
 
-/// The heavy commands this crate routes to a heavy proxy, plus
-/// `read_blob_table`, which has no method here and is reachable through
-/// [`Client::raw_command_streaming`](crate::Client::raw_command_streaming).
+/// The heavy commands that this crate sends to a heavy proxy, and
+/// `read_blob_table`. This crate has no method for `read_blob_table`, but
+/// [`Client::raw_command_streaming`](crate::Client::raw_command_streaming) can
+/// send it.
 ///
-/// Each is `isHeavy` in the driver's registry
+/// Each command is `isHeavy` in the registry of the driver
 /// ([`driver.cpp`](https://github.com/ytsaurus/ytsaurus/blob/main/yt/yt/client/driver/driver.cpp))
-/// and "Heavy" in the [command reference](https://ytsaurus.tech/docs/en/api/commands).
-/// It is not the whole registry: `get_job_spec` and others are `isHeavy` but
-/// carry no table, file or row data, and a batch accepts them as parts.
+/// and "Heavy" in the [command
+/// reference](https://ytsaurus.tech/docs/en/api/commands). The list is not the
+/// full registry. `get_job_spec` and other commands are `isHeavy`, but they
+/// carry no table data, file data or row data, and a batch accepts them as
+/// parts.
 ///
-/// Read through [`is_heavy`]. A unit test sends every modelled command through
-/// a stub control proxy and holds the commands that reach the heavy proxy
-/// equal to this list, less `read_blob_table`.
+/// [`is_heavy`] reads the list. A unit test sends each modeled command through
+/// a stub control proxy. The test makes sure that the commands that get to the
+/// heavy proxy are equal to this list without `read_blob_table`.
 const HEAVY: &[&str] = &[
     "read_table",
     "write_table",
@@ -92,57 +98,61 @@ const HEAVY: &[&str] = &[
     "delete_rows",
 ];
 
-/// Whether `command` is on [`HEAVY`].
+/// Returns `true` if `command` is in [`HEAVY`].
 ///
-/// Read by the redirect advice, and by
-/// [`BatchRequest::raw`](crate::BatchRequest::raw) for this crate's own policy
-/// that bulk data does not travel inline in a batch. Which commands the cluster
-/// accepts as batch parts depends on their data types, in
-/// `batch::NOT_A_BATCH_PART`.
+/// The redirect advice reads this function.
+/// [`BatchRequest::raw`](crate::BatchRequest::raw) also reads it, for the
+/// policy of this crate that a batch does not carry bulk data inline. The data
+/// types of a command control if the cluster accepts it as a batch part
+/// (`batch::NOT_A_BATCH_PART`).
 pub(crate) fn is_heavy(command: &str) -> bool {
     HEAVY.contains(&command)
 }
 
-/// The W3C trace context, in the spelling the proxy parses. See
-/// [`TraceContext`](crate::TraceContext).
+/// The header of the W3C trace context, written as the proxy parses it (refer
+/// to [`TraceContext`](crate::TraceContext)).
 const TRACEPARENT: &str = "traceparent";
-/// The vendor state the standard pairs with `traceparent`, forwarded with it.
+/// The vendor state that the standard uses together with `traceparent`. The
+/// client sends the two headers together.
 const TRACESTATE: &str = "tracestate";
 
-/// The parameter that puts a command inside a transaction.
+/// The parameter that puts a command in a transaction.
 const TRANSACTION_ID: &str = "transaction_id";
 
-/// A PEM file of root certificates to verify the cluster against, instead of
-/// the Mozilla bundle `ureq` compiles in. See [`root_certs`].
+/// A PEM file of root certificates. The client uses them to make sure that the
+/// cluster is authentic, as an alternative to the Mozilla bundle that `ureq`
+/// contains (refer to [`root_certs`]).
 #[cfg(feature = "tls")]
 const CA_BUNDLE: &str = "YT_CA_BUNDLE";
 
-/// The most a root bundle may weigh. Mozilla's
-/// `/etc/ssl/certs/ca-certificates.crt` is about 200 KB. Nothing else bounds
-/// the read, and [`Client::new`](crate::Client::new) is infallible, so a huge
-/// file named by accident would be paid for in memory before anyone was told.
+/// The maximum size of a root bundle. The `/etc/ssl/certs/ca-certificates.crt`
+/// of Mozilla is approximately 200 KB. No other limit applies to the read, and
+/// [`Client::new`](crate::Client::new) cannot return an error. Without this
+/// limit, a very large file that a caller named accidentally uses memory before
+/// the client can report it.
 #[cfg(feature = "tls")]
 const MAX_BUNDLE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The cluster's words when a control proxy refuses a heavy command, `Control
-/// proxy may not serve heavy requests with input data`
-/// (`TContext::TryRedirectHeavyRequests`). Read by
-/// [`crate::retry::worth_asking_again`], and by [`refusal_hint`] to explain the
-/// refusal at the configured address.
+/// The text of the cluster when a control proxy does not accept a heavy command
+/// (`TContext::TryRedirectHeavyRequests`):
+/// `Control proxy may not serve heavy requests with input data`.
+/// [`crate::retry::worth_asking_again`] reads it. [`refusal_hint`] also reads
+/// it, to give the cause of the refusal at the configured address.
 pub(crate) const CONTROL_REFUSAL: &str = "may not serve heavy requests";
 
-/// Commands that have no transaction to be in.
+/// Commands that cannot be in a transaction.
 ///
-/// These go to the scheduler and the controller agents, not the master, and
-/// take no `TTransactionalOptions`; stamping them works only while the proxy
-/// drops parameters it does not recognise. `start_operation` is not here: an
-/// operation can run inside a transaction, which keeps its output tables
-/// invisible until the launcher commits.
+/// These commands go to the scheduler and the controller agents, not to the
+/// master, and they have no `TTransactionalOptions`. A `transaction_id` on them
+/// operates only while the proxy discards parameters that it does not know.
+/// `start_operation` is not in the list: an operation can run in a transaction,
+/// and then nobody can see its output tables until the launcher commits.
 ///
-/// `execute_batch`'s options (`TExecuteBatchOptions : TMutatingOptions`) have
-/// no transactional half, and the cluster ignores an envelope `transaction_id`,
-/// so `Client::execute_batch` stamps each part instead. See [batched
-/// commands](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands).
+/// The options of `execute_batch` (`TExecuteBatchOptions : TMutatingOptions`)
+/// have no transactional part, and the cluster ignores a `transaction_id` on
+/// the envelope. Thus `Client::execute_batch` puts the `transaction_id` on each
+/// part (refer to [batched
+/// commands](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands)).
 const NO_TRANSACTION: &[&str] = &[
     "execute_batch",
     "get_operation",
@@ -161,19 +171,19 @@ const NO_TRANSACTION: &[&str] = &[
     "poll_job_shell",
 ];
 
-/// Commands whose `transaction_id` the proxy looks up only among its sticky
-/// transactions, so a client bound to a transaction is refused them before
-/// anything is sent ([`Transport::in_transaction`]).
+/// Commands for which the proxy looks for the `transaction_id` only in its
+/// sticky transactions. A client that is bound to a transaction gets an error
+/// for them before it sends a request ([`Transport::in_transaction`]).
 ///
-/// Read from `yt/yt/client/driver` at `ytsaurus/ytsaurus@b335ac7`: commands
-/// whose options derive from `TTabletTransactionOptions` resolve the id through
-/// `TTabletReadCommandBase::GetClientBase` or
-/// `TTabletWriteCommandBase::GetTransaction` (`command-inl.h`), and `lock_rows`
-/// reads the pool itself (`table_commands.cpp`). A master transaction from
-/// `Client::start_transaction` is never in that pool, so each would be answered
-/// with 11000 ([dynamic tables over
+/// The source is `yt/yt/client/driver` at `ytsaurus/ytsaurus@b335ac7`. A
+/// command with options that derive from `TTabletTransactionOptions` resolves
+/// the ID through `TTabletReadCommandBase::GetClientBase` or
+/// `TTabletWriteCommandBase::GetTransaction` (`command-inl.h`). `lock_rows`
+/// reads the pool directly (`table_commands.cpp`). A master transaction from
+/// `Client::start_transaction` is not in that pool, so the answer to each
+/// command is error 11000 ([dynamic tables through
 /// HTTP](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#dynamic-tables-over-http)).
-/// `advance_consumer` is the older name of `advance_queue_consumer`.
+/// `advance_consumer` is the name that `advance_queue_consumer` had before.
 const STICKY_TRANSACTION_ONLY: &[&str] = &[
     "lookup_rows",
     "select_rows",
@@ -186,16 +196,18 @@ const STICKY_TRANSACTION_ONLY: &[&str] = &[
     "advance_consumer",
 ];
 
-/// Whether `command` is one the blanket transaction stamp skips. Also read by
-/// `Client::execute_batch` for each part, so that the list exists once.
+/// Returns `true` if the transport adds no `transaction_id` to `command`.
+/// `Client::execute_batch` also reads this for each part, so that there is only
+/// one list.
 pub(crate) fn takes_no_transaction(command: &str) -> bool {
     NO_TRANSACTION.contains(&command)
 }
 
-/// Applies a header list to either builder flavour.
+/// Applies a list of headers to one of the two builder types.
 ///
-/// `ureq` gives requests with and without a body distinct builder types, so a
-/// plain function cannot decorate both. A macro can.
+/// `ureq` has different builder types for a request with a body and for a
+/// request without a body. Thus one function cannot add headers to the two
+/// types, but a macro can.
 macro_rules! with_headers {
     ($request:expr $(, $headers:expr)* $(,)?) => {{
         let mut request = $request;
@@ -208,46 +220,50 @@ macro_rules! with_headers {
     }};
 }
 
-/// How the command's payload is carried.
+/// The form in which the command carries its payload.
 pub(crate) enum Payload<'a> {
     /// No request body.
     None,
-    /// Raw bytes, for commands like `write_file`.
+    /// Raw bytes, for example for `write_file`.
     Bytes(&'a [u8]),
 }
 
-/// The request body, in a form one request can send more than once.
+/// The request body, in a form that one request can send more than one time.
 ///
-/// `ureq`'s [`SendBody`] is one-shot, so following a redirect needs a body that
-/// can produce a fresh one per hop. A redirect asks two things of it: can it be
-/// sent again ([`Outgoing::replayable`]; if not, [`RedirectRefusal::Body`]),
-/// and would sending it hand someone data ([`Outgoing::carries_data`]; see
-/// [`RedirectRefusal::Payload`]). An empty slice can be sent again and carries
-/// no data.
+/// A [`SendBody`] of `ureq` is for one use only. Thus, for a redirect, a body
+/// must make a new [`SendBody`] for each hop. A redirect asks two questions
+/// about the body. The first question is if the client can send it again
+/// ([`Outgoing::replayable`]): if not, the result is [`RedirectRefusal::Body`].
+/// The second question is if the body gives data to the target
+/// ([`Outgoing::carries_data`], refer to [`RedirectRefusal::Payload`]). The
+/// client can send an empty slice again, and an empty slice carries no data.
 enum Outgoing<'a> {
-    /// No body: neither `Content-Length` nor `Transfer-Encoding`.
-    /// [`Transport::open`]'s request. Unlike `Bytes(&[])`, a body of length
-    /// zero, it puts nothing on the wire.
+    /// No body: no `Content-Length` and no `Transfer-Encoding`.
+    /// [`Transport::open`] sends this request. `Bytes(&[])` is a body of length
+    /// zero, but `Empty` puts nothing on the wire.
     Empty,
-    /// Bytes held in memory, and so sent again to wherever a redirect points.
-    /// An empty slice, which most API v4 commands send, goes out as
-    /// `Content-Length: 0`.
+    /// Bytes in memory. Thus the client can send them again to the target of a
+    /// redirect. Most API v4 commands send an empty slice, and the client sends
+    /// it as `Content-Length: 0`.
     Bytes(&'a [u8]),
-    /// A body read as it is sent:
+    /// A body that the client reads while it sends the body:
     /// [`Client::write_table_rows`](crate::Client::write_table_rows) and
     /// [`Client::raw_command_upload`](crate::Client::raw_command_upload). A
-    /// reader cannot be rewound, so a redirect on one is refused.
+    /// reader cannot go back to its start, so the client does not accept a
+    /// redirect for this body.
     Stream(&'a mut dyn std::io::Read),
 }
 
 impl Outgoing<'_> {
-    /// Whether a redirect on this request could send the same request again.
+    /// Returns `true` if a redirect on this request can send the same request
+    /// again.
     fn replayable(&self) -> bool {
         !matches!(self, Outgoing::Stream(_))
     }
 
-    /// Whether there are bytes here that a redirect would be giving away. A
-    /// body of length zero, such as a `POST create`'s, is not data.
+    /// Returns `true` if the body has bytes that a redirect gives to its
+    /// target. A body of length zero, for example the body of a `POST create`,
+    /// is not data.
     fn carries_data(&self) -> bool {
         match self {
             Outgoing::Empty => false,
@@ -257,119 +273,129 @@ impl Outgoing<'_> {
     }
 }
 
-/// How long the whole `/hosts` lookup may take, in one attempt: not the
-/// client's request timeout or retry policy.
+/// The maximum time of the full `/hosts` lookup, which is one attempt. It is
+/// not the request timeout or the retry policy of the client.
 ///
-/// The lookup sits in front of the first heavy command, under the mutex, and
-/// failing it is not fatal: the command goes to the configured address. The
-/// client's policy would spend fifteen seconds on a 503 and ten minutes on a
-/// hang. A failed lookup is asked again after [`HOSTS_RETRY_AFTER`].
+/// The lookup comes before the first heavy command, with the mutex locked. An
+/// error from it is not fatal: the command goes to the configured address. The
+/// policy of the client uses fifteen seconds for a 503 and ten minutes for a
+/// proxy that does not answer. After a failed lookup, the client asks again
+/// after [`HOSTS_RETRY_AFTER`].
 const HOSTS_TIMEOUT: Duration = Duration::from_millis(800);
 
-/// How long the configured address serves heavy commands after a lookup that
-/// did not settle, before the cluster is asked again.
+/// The time for which the configured address serves heavy commands after a
+/// lookup that gave no answer. Then the client asks the cluster again.
 ///
-/// A failed heavy command does not come here: it drops its host from the pool
-/// ([`Transport::after_heavy`]), and only an empty pool falls back. Falling
-/// back at once would send the next uploads to a control proxy that refuses
-/// them. A failed refresh does not come here either: the pool still routes, so
-/// the question waits another [`HOST_LIST_REFRESH_INTERVAL`]
-/// ([`Transport::base_for`]) rather than putting a lookup stall, under the
-/// mutex, in front of heavy traffic several times a minute.
+/// A failed heavy command does not start this time: it removes its host from
+/// the pool ([`Transport::after_heavy`]), and only an empty pool causes the
+/// fallback. If the fallback occurs immediately, the subsequent uploads go to a
+/// control proxy that does not accept them. A failed refresh does not start
+/// this time also, because the pool continues to route. The client then asks
+/// after one more [`HOST_LIST_REFRESH_INTERVAL`] ([`Transport::base_for`]). If
+/// not, a slow lookup with the mutex locked delays heavy traffic more than one
+/// time each minute.
 ///
-/// Short, because it is how quickly routing returns; long enough that a broken
-/// `/hosts` costs [`HOSTS_TIMEOUT`] a few times a minute rather than per
-/// upload. Settable through [`Transport::set_hosts_retry_after`] so that a test
-/// can outlive a window.
+/// The value is short, because it is the time until routing comes back. With
+/// it, a broken `/hosts` uses [`HOSTS_TIMEOUT`] a small number of times each
+/// minute, not one time for each upload. [`Transport::set_hosts_retry_after`]
+/// sets it, so that a test can continue for longer than one window.
 const HOSTS_RETRY_AFTER: Duration = Duration::from_secs(10);
 
-/// How old a `/hosts` answer may grow before a heavy command re-asks.
+/// The maximum age of a `/hosts` answer before a heavy command asks again.
 ///
 /// The [proxy
 /// guide](https://ytsaurus.tech/docs/en/user-guide/proxy/http#upload) asks for
-/// a re-query "every minute or every few queries". Done lazily, by the heavy
-/// command that finds the list stale, as the C++ client's `THostManager` does,
-/// so no background thread. Settable through
-/// [`Transport::set_host_list_refresh_interval`] so that a test can observe it.
+/// a new query "every minute or every few queries". The heavy command that
+/// finds an expired list does the query, as `THostManager` of the C++ client
+/// does. Thus there is no background thread.
+/// [`Transport::set_host_list_refresh_interval`] sets the value, so that a test
+/// can show its effect.
 const HOST_LIST_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Where the cluster wants heavy commands sent.
+/// The address to which the cluster wants the client to send heavy commands.
 ///
-/// Resolved on the first heavy command and maintained after that: refreshed
-/// when old, a failed host dropped ([`Transport::base_for`]). Shared by every
-/// clone (`Client::with_transaction`, `Operation`, the diagnostics client), so
-/// that there is one lookup rather than one per command.
+/// The client resolves it on the first heavy command and then keeps it current.
+/// It does a refresh of an expired answer and removes a failed host
+/// ([`Transport::base_for`]). All clones share it (`Client::with_transaction`,
+/// `Operation`, the diagnostics client), so that there is one lookup and not
+/// one for each command.
 #[derive(Debug)]
 enum HeavyProxy {
-    /// The cluster has not been asked yet.
+    /// The client did not ask the cluster.
     Unasked,
-    /// The answer `/hosts` gave, kept whole and picked from at random.
+    /// The answer of `/hosts`. The client keeps all of it and selects from it
+    /// at random.
     Pool(HeavyPool),
-    /// The cluster was asked and named none this client may use, so the
-    /// configured address serves heavy commands too: a single-node cluster, an
-    /// installation without separate roles, or a `/hosts` answer refused by
-    /// [`heavy_base`].
+    /// The client asked the cluster, and the cluster named no proxy that this
+    /// client can use. Thus the configured address also serves heavy commands.
+    /// The cause is a cluster with one node, an installation with no division
+    /// into roles, or a `/hosts` answer that [`heavy_base`] did not accept.
     ///
-    /// Unlike [`HeavyProxy::FellBack`], re-asked on the lazy
-    /// [`HOST_LIST_REFRESH_INTERVAL`] rather than after [`HOSTS_RETRY_AFTER`].
-    /// It still expires, so that an empty answer caught during a rolling
-    /// restart is not kept for the client's life.
+    /// The client asks again after [`HOST_LIST_REFRESH_INTERVAL`], not after
+    /// [`HOSTS_RETRY_AFTER`] as for [`HeavyProxy::FellBack`]. This value also
+    /// expires, so that the client does not keep an empty answer from a rolling
+    /// restart for all of its life.
     Configured {
-        /// When the cluster gave this answer.
+        /// The time when the cluster gave this answer.
         asked: Instant,
     },
-    /// The question did not settle, or the whole pool has now been dropped.
+    /// The lookup gave no answer, or the client removed all hosts of the pool.
     ///
     /// The configured address serves heavy commands until `until`, and then the
-    /// cluster is asked once more. A waiting thread finds this rather than
-    /// repeating the failing lookup, and so does a heavy command once every
-    /// proxy in the pool has been dropped.
+    /// client asks the cluster one more time. A thread that waits finds this
+    /// value and does not do the failed lookup again. A heavy command also
+    /// finds this value after the client removed each proxy of the pool.
     FellBack {
-        /// When to ask again. See [`HOSTS_RETRY_AFTER`]. `None` when no
-        /// `Instant` can express the end:
-        /// `with_hosts_retry_after(Duration::MAX)` is a fallback that never
-        /// ends, not a panic.
+        /// The time to ask again (refer to [`HOSTS_RETRY_AFTER`]). The value is
+        /// `None` when no `Instant` can give the end:
+        /// `with_hosts_retry_after(Duration::MAX)` is a fallback that does not
+        /// end, not a panic.
         until: Option<Instant>,
     },
 }
 
-/// The heavy proxies this client is currently willing to use.
+/// The heavy proxies that this client uses at this time.
 ///
-/// As in the official clients (C++ `THostManager`, Go `ProxySet`): the whole
-/// `/hosts` answer, picked from at random per command. A host a command failed
-/// at is dropped, and the next refresh, after [`HOST_LIST_REFRESH_INTERVAL`],
-/// rebuilds the pool, restoring any host the cluster still lists. A
-/// persistently bad host therefore costs one failed command per interval; Go
-/// keeps a five-minute ban list instead.
+/// As in the official clients (C++ `THostManager`, Go `ProxySet`), the pool is
+/// the full `/hosts` answer, and each command selects from it at random. The
+/// client removes a host at which a command failed. The subsequent refresh,
+/// after [`HOST_LIST_REFRESH_INTERVAL`], makes the pool again with each host
+/// that the cluster continues to list. Thus a host that stays bad causes one
+/// failed command for each interval. As an alternative, Go keeps a ban list for
+/// five minutes.
 #[derive(Debug)]
 struct HeavyPool {
-    /// Usable base URLs from the last `/hosts` answer, minus any dropped since.
-    /// Never empty: [`HeavyPool::drop_host`] reports an emptied pool, and the
-    /// caller turns it into [`HeavyProxy::FellBack`].
+    /// The base URLs from the last `/hosts` answer that the client can use,
+    /// without those that the client removed after that. The list always has a
+    /// host: [`HeavyPool::drop_host`] reports an empty pool, and the caller
+    /// changes it to [`HeavyProxy::FellBack`].
     hosts: Vec<String>,
-    /// When the answer these came from arrived. Age is judged against each
-    /// transport's own interval when it asks, since clones share this state
-    /// and may configure different intervals, and an interval of `Duration::MAX` never elapses rather than panicking.
+    /// The time when the answer with these hosts arrived. Each transport
+    /// compares the age with its own interval when it asks, because clones
+    /// share this state and can have different intervals. An interval of
+    /// `Duration::MAX` does not elapse and does not panic.
     fetched: Instant,
 }
 
 impl HeavyPool {
-    /// One of the pool's hosts, picked at random.
+    /// Returns one host of the pool, selected at random.
     ///
-    /// Random per command, as both official clients pick. This needs load
-    /// spreading, not unpredictability, so `unique::word` is enough; the modulo
-    /// bias is negligible.
+    /// Each command selects at random, as the two official clients do. The
+    /// selection must spread the load. It is not necessary for the selection to
+    /// be unpredictable, so `unique::word` is sufficient. The modulo bias is
+    /// negligible.
     fn pick(&self) -> &str {
         let drawn = crate::unique::word(0) % self.hosts.len() as u64;
         &self.hosts[drawn as usize]
     }
 
-    /// Takes a failed host out of the pool until a refresh restores it, and
-    /// says whether the pool survived.
+    /// Removes a failed host from the pool until a refresh puts it back, and
+    /// returns `true` if the pool is not empty.
     ///
-    /// By value, not by position: two commands in flight may both have gone to
-    /// the failed host, and the second drop must not evict a neighbour. The
-    /// caller must handle `false`, or [`HeavyPool::pick`] would divide by zero.
+    /// The comparison is by value, not by position. Two commands in flight can
+    /// go to the same failed host, and the second removal must not remove a
+    /// different host. The caller must not ignore `false`. If the caller
+    /// ignores it, [`HeavyPool::pick`] divides by zero.
     #[must_use]
     fn drop_host(&mut self, base: &str) -> bool {
         self.hosts.retain(|host| host != base);
@@ -377,22 +403,22 @@ impl HeavyPool {
     }
 }
 
-/// Where one command was sent: an address this client chose out of `/hosts`, or
-/// the one the caller configured.
+/// The address to which the client sent one command: an address that this
+/// client selected from `/hosts`, or the address that the caller configured.
 ///
-/// Carried from [`Transport::base_for`] to [`Transport::after_heavy`] rather
-/// than inferred from the address: `/hosts` may list the configured host
-/// itself, and [`heavy_base`] then builds a byte-identical URL.
+/// [`Transport::base_for`] gives this value to [`Transport::after_heavy`]. The
+/// address does not show the variant: `/hosts` can list the configured host,
+/// and then [`heavy_base`] makes a URL with the same bytes.
 enum Destination<'a> {
-    /// An address picked from the `/hosts` pool, owned because the pool may be
-    /// gone by the time the failure is judged.
+    /// An address from the `/hosts` pool. The value is owned, because the pool
+    /// is possibly not there when the client examines the error.
     Discovered(String),
-    /// The address the caller gave, borrowed from the transport.
+    /// The address that the caller gave, borrowed from the transport.
     Configured(&'a str),
 }
 
 impl Destination<'_> {
-    /// The base URL to dial, whichever way it was arrived at.
+    /// The base URL to connect to, for each of the two variants.
     fn address(&self) -> &str {
         match self {
             Self::Discovered(base) => base,
@@ -401,41 +427,45 @@ impl Destination<'_> {
     }
 }
 
-/// Which of the names `/hosts` gives back this client is willing to use. See
-/// [`heavy_base`] for the rule and what it is worth.
+/// The names from `/hosts` that this client accepts. The rule and its value are
+/// in [`heavy_base`].
 #[derive(Clone, Debug)]
 enum HeavyHosts {
-    /// The configured address's own domain, the default. See [`same_domain`].
+    /// The domain of the configured address, which is the default (refer to
+    /// [`same_domain`]).
     SameDomain,
-    /// That domain and the ones named here: a cluster at `cluster.example.net`
-    /// whose `/hosts` answers `n0132-sas.rack7.proxy-zone.net` needs
-    /// `proxy-zone.net` added, not the rule removed. See [`under_domain`].
+    /// That domain and the domains in this variant. For a cluster at
+    /// `cluster.example.net` with a `/hosts` that answers
+    /// `n0132-sas.rack7.proxy-zone.net`, the caller adds `proxy-zone.net` and
+    /// does not remove the rule (refer to [`under_domain`]).
     Under {
-        /// The domains as [`Transport::set_heavy_proxies_under`] normalised
-        /// them: lowercased, without wildcard, scheme, port or stray dots, and
-        /// without duplicates.
+        /// The domains after [`Transport::set_heavy_proxies_under`] normalized
+        /// them: lowercase, with no wildcard, scheme, port or unwanted dots,
+        /// and with no duplicates.
         domains: Vec<String>,
-        /// Entries that could not be used: one with no dot left would admit a
-        /// whole top-level domain. Kept so that [`Declined::because`] can name
-        /// them, since the setter has no failure path and a dropped entry would
-        /// otherwise look like an ignored variable.
+        /// The entries that the client cannot use: an entry with no dot admits
+        /// a full top-level domain. The client keeps them so that
+        /// [`Declined::because`] can name them. The setter cannot return an
+        /// error, and a removed entry with no name looks like a variable that
+        /// the client ignored.
         ignored: Vec<String>,
     },
-    /// Wherever `/hosts` says, checked for being a host name and nothing else.
+    /// Each address that `/hosts` gives. The client only makes sure that the
+    /// address is a host name and nothing else.
     Anywhere,
-    /// Exactly these names, compared without case, and a port only where both
-    /// sides name one.
+    /// Only these names. The comparison ignores case, and it includes a port
+    /// only where the two sides give one.
     ///
-    /// An empty list admits nothing; [`Transport::set_proxy_discovery`] says
-    /// "route nowhere" plainly.
+    /// An empty list admits nothing. [`Transport::set_proxy_discovery`] is the
+    /// clear method for "route nowhere".
     Only(Vec<String>),
 }
 
 impl HeavyHosts {
-    /// Whether a discovered host is one this client may send a token to.
+    /// Returns `true` if this client can send a token to a discovered host.
     ///
-    /// `configured` is the base URL the caller gave; `discovered` is one entry
-    /// of the `/hosts` answer, trimmed and already known to be an authority.
+    /// `configured` is the base URL that the caller gave. `discovered` is one
+    /// entry of the `/hosts` answer, trimmed and known to be an authority.
     fn admits(&self, configured: &str, discovered: &str) -> bool {
         match self {
             Self::SameDomain => same_domain(host_of(configured), host_of(discovered)),
@@ -451,10 +481,12 @@ impl HeavyHosts {
     }
 }
 
-/// Whether a name a caller wrote out means the same proxy as a discovered one.
+/// Returns `true` if a name that a caller wrote and a discovered name are the
+/// same proxy.
 ///
-/// The host without case, and the port only where both name one: `/hosts`
-/// answers bare host names unless the coordinator's `ShowPorts` says otherwise.
+/// The comparison of the host ignores case, and the comparison includes the
+/// port only where the two names give one. `/hosts` answers host names with no
+/// port unless `ShowPorts` of the coordinator changes that.
 fn same_name(listed: &str, discovered: &str) -> bool {
     let listed = listed.trim();
 
@@ -467,31 +499,33 @@ fn same_name(listed: &str, discovered: &str) -> bool {
     }
 }
 
-/// Why a name from `/hosts` was passed over.
+/// The cause for which the client did not use a name from `/hosts`.
 ///
-/// Kept so the client can say which: an unreadable name is a broken cluster or
-/// a forged answer, and a declined one is a configuration the operator can
-/// change.
+/// The client keeps the cause so that it can report it. A name that the client
+/// cannot read shows a broken cluster or a forged answer. A declined name shows
+/// a configuration that the operator can change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Declined {
-    /// Not a host name: blank, or carrying a scheme, a path, userinfo,
-    /// whitespace, a bad port, or brackets around something that is not an
-    /// IPv6 literal.
+    /// Not a host name. The name is empty, or it has a scheme, a path,
+    /// userinfo, whitespace or an incorrect port. Or it has brackets around
+    /// text that is not an IPv6 literal.
     Malformed,
-    /// A perfectly good name somewhere this client was not pointed.
+    /// A correct name at a location that the configuration of this client does
+    /// not include.
     Elsewhere,
 }
 
 impl Declined {
-    /// The half-sentence an operator needs, which depends on what was allowed.
+    /// The part of a sentence that is necessary for an operator. It changes
+    /// with the hosts that the client accepts.
     fn because(self, allowed: &HeavyHosts, configured: &str) -> String {
         match (self, allowed) {
             (Self::Malformed, _) => "is not a host name".to_owned(),
             (Self::Elsewhere, HeavyHosts::Only(_)) => {
                 "is not one of the names with_heavy_proxies_in was given".to_owned()
             }
-            // Name the domains given and the entries ignored, so the operator
-            // can see the configuration was read.
+            // The text names the given domains and the ignored entries, so that
+            // the operator knows that the client read the configuration.
             (Self::Elsewhere, HeavyHosts::Under { domains, ignored })
                 if !domains.is_empty() || !ignored.is_empty() =>
             {
@@ -515,53 +549,60 @@ impl Declined {
 #[derive(Clone)]
 pub(crate) struct Transport {
     agent: ureq::Agent,
-    /// The address the caller gave. Every light command goes here, and so does
-    /// a heavy one until the cluster names somewhere better.
+    /// The address that the caller gave. Each light command goes to this
+    /// address. A heavy command also goes to it until the cluster names a
+    /// better address.
     base: String,
-    /// Where heavy commands go, once asked. See [`HeavyProxy`].
+    /// The address for heavy commands, after the client asked (refer to
+    /// [`HeavyProxy`]).
     heavy: Arc<Mutex<HeavyProxy>>,
-    /// Whether to ask at all. Off for a cluster on loopback — see
-    /// [`is_local`] — and settable either way by the caller.
+    /// `true` if the client asks. The value is `false` for a cluster on
+    /// loopback (refer to [`is_local`]), and the caller can set the value.
     discovery: bool,
-    /// Which discovered hosts may be used. The configured address's own domain
-    /// by default — see [`heavy_base`].
+    /// The discovered hosts that the client can use. The default is the domain
+    /// of the configured address (refer to [`heavy_base`]).
     hosts: HeavyHosts,
-    /// The whole budget for one `/hosts` lookup, [`HOSTS_TIMEOUT`] by default.
-    /// Its own field, not a minimum with `timeout`, so a cluster answering in
-    /// 900 ms can be routed to.
+    /// The full time limit for one `/hosts` lookup. The default is
+    /// [`HOSTS_TIMEOUT`]. It is a field of its own, not the smaller of this
+    /// value and `timeout`. Thus the client can route to a cluster that answers
+    /// in 900 ms.
     hosts_timeout: Duration,
-    /// How long a fallback lasts before the cluster is asked again. See
-    /// [`HOSTS_RETRY_AFTER`].
+    /// The time of a fallback before the client asks the cluster again (refer
+    /// to [`HOSTS_RETRY_AFTER`]).
     hosts_retry_after: Duration,
-    /// How old a `/hosts` answer may grow before a heavy command re-asks. See
-    /// [`HOST_LIST_REFRESH_INTERVAL`].
+    /// The maximum age of a `/hosts` answer before a heavy command asks again
+    /// (refer to [`HOST_LIST_REFRESH_INTERVAL`]).
     host_list_refresh: Duration,
     token: Option<String>,
     retries: RetryPolicy,
-    /// End-to-end limit for a buffered command's attempt, shared by its
-    /// redirect hops; per-phase limit for streaming commands. See
-    /// [`Transport::dispatch`].
+    /// The limit for one full attempt of a buffered command, which its redirect
+    /// hops share. For a streaming command, the limit applies to each phase
+    /// (refer to [`Transport::dispatch`]).
     timeout: Duration,
-    /// How much of any response this client will hold in memory:
-    /// [`RESPONSE_LIMIT`], after decompression. A field so that tests can reach
-    /// the cap through `Transport::set_response_limit`, which exists only under
+    /// The maximum part of a response that this client keeps in memory:
+    /// [`RESPONSE_LIMIT`], after the client decompresses the response. It is a
+    /// field so that tests can get to the limit through
+    /// `Transport::set_response_limit`, which is available only with
     /// `cfg(test)`.
     response_limit: u64,
-    /// Stamped onto every command, when the client is bound to a transaction.
+    /// The transaction that the client adds to each command, when the client is
+    /// bound to a transaction.
     transaction: Option<String>,
-    /// The `traceparent` header, when the client was given a trace to belong
-    /// to.
+    /// The `traceparent` header, when the caller gave the client a trace.
     trace: Option<String>,
-    /// The companion `tracestate`, carried unmodified when the context that
-    /// was joined had one. See [`crate::TraceContext::tracestate`].
+    /// The related `tracestate`. The client sends it without a change when the
+    /// trace context had one (refer to [`crate::TraceContext::tracestate`]).
     tracestate: Option<String>,
-    /// The headers that say who is asking, rendered once by
-    /// [`Transport::render_caller_headers`]: none changes between requests.
+    /// The headers that identify the caller.
+    /// [`Transport::render_caller_headers`] makes them one time, because they
+    /// do not change between requests.
     caller: Vec<(&'static str, String)>,
-    /// Why the requested TLS configuration could not be assembled: a
-    /// `YT_CA_BUNDLE` that names nothing readable, or nothing that parsed.
-    /// Carried until a request can fail with it ([`Transport::unusable`]). A
-    /// `String` because a `Transport` is `Clone` and an `io::Error` is not.
+    /// The cause for which the client cannot make the requested TLS
+    /// configuration. The cause is a `YT_CA_BUNDLE` that names no readable
+    /// file, or a file with no content that parses. The client keeps the cause
+    /// until a request can return it as an error ([`Transport::unusable`]). The
+    /// type is `String` because a `Transport` is `Clone` and an `io::Error` is
+    /// not.
     tls_refused: Option<String>,
 }
 
@@ -579,13 +620,14 @@ impl Transport {
         let base = if proxy.starts_with("http://") || proxy.starts_with("https://") {
             proxy.trim_end_matches('/').to_owned()
         } else {
-            // A bare host means TLS. Only an explicit `http://` opts out, which
-            // is how a local cluster is addressed.
+            // A host with no scheme means TLS. Only an explicit `http://`
+            // selects no TLS, and that is the address form of a local cluster.
             format!("https://{}", proxy.trim_end_matches('/'))
         };
 
-        // Quiet inside a job, where stderr is the cluster's diagnostic channel
-        // and not a terminal. See `retry::report_by_default`.
+        // There is no report in a job, where stderr is the diagnostic channel
+        // of the cluster and not a terminal (refer to
+        // `retry::report_by_default`).
         let retries = if crate::retry::report_by_default() {
             RetryPolicy::default()
         } else {
@@ -621,13 +663,13 @@ impl Transport {
         self.retries = policy;
     }
 
-    /// Turns the `/hosts` lookup on or off, forgetting anything it found.
+    /// Sets the `/hosts` lookup on or off, and discards its results.
     pub(crate) fn set_proxy_discovery(&mut self, enabled: bool) {
         self.discovery = enabled;
         self.forget_heavy();
     }
 
-    /// Lets a discovered host be one outside the configured address's domain.
+    /// Lets a discovered host be out of the domain of the configured address.
     pub(crate) fn set_heavy_proxies_anywhere(&mut self, enabled: bool) {
         self.hosts = if enabled {
             HeavyHosts::Anywhere
@@ -637,40 +679,43 @@ impl Transport {
         self.forget_heavy();
     }
 
-    /// Narrows discovered hosts to a list the caller wrote out.
+    /// Limits the discovered hosts to a list that the caller wrote.
     pub(crate) fn set_heavy_proxies_in(&mut self, names: Vec<String>) {
         self.hosts = HeavyHosts::Only(names);
         self.forget_heavy();
     }
 
-    /// Widens the domain rule by the domains named, keeping the configured
-    /// address's own.
+    /// Adds the named domains to the domain rule, and keeps the domain of the
+    /// configured address.
     ///
-    /// Normalised once, here: `*.Proxy-Zone.NET. `, `https://proxy-zone.net`
-    /// and `proxy-zone.net:443` all become `proxy-zone.net`, since
-    /// [`same_name`] tolerates scheme and port for
-    /// [`crate::Client::with_heavy_proxies_in`] too. Duplicates are dropped,
-    /// first mention winning.
+    /// This function normalizes the domains one time: `*.Proxy-Zone.NET. `,
+    /// `https://proxy-zone.net` and `proxy-zone.net:443` all become
+    /// `proxy-zone.net`. [`same_name`] also accepts a scheme and a port for
+    /// [`crate::Client::with_heavy_proxies_in`]. The function removes
+    /// duplicates and keeps the first one.
     ///
-    /// An entry with no dot left, such as `net`, is not used: it would admit
-    /// every host in a top-level domain, as [`same_domain`] never shortens
-    /// below two labels for the same reason. It is kept in `ignored` and named
-    /// in the refusal ([`Declined::because`]), since this builder has no
-    /// failure path. An empty entry is skipped without a report.
+    /// The function does not use an entry with no dot, for example `net`: such
+    /// an entry admits each host in a top-level domain. For the same cause,
+    /// [`same_domain`] does not make a domain shorter than two labels. The
+    /// entry stays in `ignored` and the refusal names it
+    /// ([`Declined::because`]), because this builder cannot return an error.
+    /// The function ignores an empty entry and gives no report.
     pub(crate) fn set_heavy_proxies_under(&mut self, domains: Vec<String>) {
         let mut kept: Vec<String> = Vec::with_capacity(domains.len());
         let mut ignored: Vec<String> = Vec::new();
 
         for domain in &domains {
-            // `host_of` first, then the dots: it reads a URL, so trimming first
-            // would leave the dot of `https://proxy-zone.net./` in place.
+            // `host_of` comes first, then the dots. `host_of` reads a URL, so
+            // if the trim comes first, the dot of `https://proxy-zone.net./`
+            // stays.
             let normalised = host_of(domain.trim())
                 .trim_start_matches('*')
                 .trim_matches('.')
                 .to_ascii_lowercase();
 
-            // An empty entry is a list artefact, such as a trailing comma in
-            // `YT_HEAVY_PROXY_DOMAINS`, and not worth reporting.
+            // An empty entry comes from the form of the list, for example a
+            // comma at the end of `YT_HEAVY_PROXY_DOMAINS`. A report is not
+            // necessary.
             if normalised.is_empty() {
                 continue;
             }
@@ -692,56 +737,57 @@ impl Transport {
         self.forget_heavy();
     }
 
-    /// Overrides the budget for one `/hosts` lookup.
+    /// Sets the time limit for one `/hosts` lookup.
     pub(crate) fn set_hosts_timeout(&mut self, timeout: Duration) {
         self.hosts_timeout = timeout;
     }
 
-    /// Overrides how long a fallback lasts before the cluster is asked again.
+    /// Sets the time of a fallback before the client asks the cluster again.
     pub(crate) fn set_hosts_retry_after(&mut self, after: Duration) {
         self.hosts_retry_after = after;
     }
 
-    /// Overrides how old a `/hosts` answer may grow before it is refreshed.
+    /// Sets the maximum age of a `/hosts` answer before a refresh.
     pub(crate) fn set_host_list_refresh_interval(&mut self, interval: Duration) {
         self.host_list_refresh = interval;
     }
 
-    /// The address the caller configured, for a test that has to see where a
-    /// client was pointed without sending anything to it.
+    /// The address that the caller configured. A test uses it to find the
+    /// address of a client, and sends nothing to that address.
     #[cfg(test)]
     pub(crate) fn configured_address(&self) -> &str {
         &self.base
     }
 
-    /// Which discovered hosts this transport would use, rendered as a string so
-    /// that [`HeavyHosts`] stays private to this module.
+    /// The discovered hosts that this transport uses, as a string, so that
+    /// [`HeavyHosts`] stays private to this module.
     #[cfg(test)]
     pub(crate) fn heavy_hosts_debug(&self) -> String {
         format!("{:?}", self.hosts)
     }
 
-    /// Lowers the buffered-response cap, so a test can reach it. Test-only: the
-    /// cap is not a knob.
+    /// Decreases the limit of a buffered response, so that a test can get to
+    /// it. This function is for tests only: the limit is not a setting.
     #[cfg(test)]
     pub(crate) fn set_response_limit(&mut self, limit: u64) {
         self.response_limit = limit;
     }
 
-    /// Drops what discovery resolved, because the rules it resolved under have
+    /// Discards the result of discovery, because the rules of discovery
     /// changed.
     ///
-    /// A fresh `Arc`, not a write through the shared one: the client this was
-    /// cloned from keeps what it resolved under the old rules.
+    /// The function makes a new `Arc` and does not write through the shared
+    /// one. Thus the client that was the source of this clone keeps the result
+    /// that it resolved with the rules before the change.
     fn forget_heavy(&mut self) {
         self.heavy = Arc::new(Mutex::new(HeavyProxy::Unasked));
     }
 
     pub(crate) fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
-        // Through `build_agent`, so the agent keeps `max_redirects(0)`. The
-        // bundle is re-read too, so a variable fixed since the client was built
-        // is picked up.
+        // `build_agent` makes the agent, so the agent keeps `max_redirects(0)`.
+        // The client also reads the bundle again, so it gets a variable that
+        // the caller corrected after the client was built.
         let (agent, tls_refused) = build_agent(timeout, configured_bundle());
         self.agent = agent;
         self.tls_refused = tls_refused;
@@ -769,12 +815,12 @@ impl Transport {
         self.tracestate.as_deref()
     }
 
-    /// Executes a command, repeating it when the failure looks transient.
+    /// Sends a command, and sends it again when the error looks transient.
     ///
-    /// `repeatable` says what the command allows: a read is re-sent, a light
-    /// mutation is re-sent under a `mutation_id` the cluster deduplicates, and
-    /// a heavy command is sent once, to the proxy the cluster named for heavy
-    /// work.
+    /// `repeatable` gives what the command permits. The client sends a read
+    /// again. The client sends a light mutation again with a `mutation_id` that
+    /// the cluster uses to find duplicates. The client sends a heavy command
+    /// one time, to the proxy that the cluster named for heavy commands.
     pub(crate) fn call(
         &self,
         method: Method,
@@ -786,7 +832,7 @@ impl Transport {
         self.call_with(method, command, parameters, payload, repeatable, None)
     }
 
-    /// As [`Transport::call`], with a caller-supplied mutation ID.
+    /// As [`Transport::call`], with a mutation ID from the caller.
     pub(crate) fn call_with(
         &self,
         method: Method,
@@ -809,9 +855,9 @@ impl Transport {
         let sent = crate::retry::run(self.retries, repeatable, command, |is_retry| {
             match &mutation_id {
                 Some(id) => {
-                    // The ID stays the same across attempts and only the flag
-                    // changes. A caller-supplied ID may already be marked as a
-                    // replay, which is how a restarted process resumes.
+                    // The ID stays the same for all attempts and only the flag
+                    // changes. An ID from the caller is possibly marked as a
+                    // replay: a process that started again continues with it.
                     let mut tagged = parameters.clone();
                     insert(&mut tagged, "mutation_id", string(id.as_str()));
                     insert(&mut tagged, "retry", boolean(is_retry || id.is_retry()));
@@ -824,19 +870,18 @@ impl Transport {
         self.after_heavy(repeatable, &base, sent)
     }
 
-    /// Puts the client's transaction into a command's parameters.
+    /// Puts the transaction of the client into the parameters of a command.
     ///
-    /// `None` when there is nothing to add, so the common case does not copy
-    /// the parameters. Done in one place so that no command can silently run
-    /// outside the transaction.
+    /// Returns `None` when there is nothing to add, so the usual case does not
+    /// copy the parameters. One function does this work, so that no command can
+    /// run out of the transaction without a report.
     ///
-    /// A command that already names a transaction keeps it
-    /// (`commit_transaction` and its siblings). A command with no transaction
-    /// to be in ([`NO_TRANSACTION`]) is left alone. A command the proxy
-    /// resolves only among its sticky transactions
-    /// ([`STICKY_TRANSACTION_ONLY`]) fails with
+    /// A command that names a transaction keeps it (`commit_transaction` and
+    /// the related commands). A command that cannot be in a transaction
+    /// ([`NO_TRANSACTION`]) does not change. A command that the proxy resolves
+    /// only in its sticky transactions ([`STICKY_TRANSACTION_ONLY`]) gives
     /// [`ClientError::BoundTransaction`], before the heavy-proxy lookup and
-    /// before anything is sent.
+    /// before the client sends a request.
     fn in_transaction(&self, command: &str, parameters: &YsonValue) -> Result<Option<YsonValue>> {
         let Some(id) = self.transaction.as_ref() else {
             return Ok(None);
@@ -864,30 +909,31 @@ impl Transport {
         Ok(Some(tagged))
     }
 
-    /// Which address one command is sent to.
+    /// Returns the address to which the client sends one command.
     ///
-    /// Everything light goes to the configured address. A heavy command
-    /// ([`Repeatable::Heavy`]) goes to a proxy that will accept one: a control
-    /// proxy refuses it, and a balancer usually fronts control proxies.
+    /// Each light command goes to the configured address. A heavy command
+    /// ([`Repeatable::Heavy`]) goes to a proxy that accepts one. A control
+    /// proxy does not, and a balancer is usually in front of control proxies.
     ///
-    /// The lookup happens on the first heavy command and again, lazily, when
-    /// the answer is older than the refresh interval. The whole answer is a
-    /// pool; each heavy command picks a member at random, as `THostManager`
-    /// (C++) and `ProxySet` (Go) do, and a failed host is dropped until a
-    /// refresh ([`Transport::after_heavy`]). A refresh with no usable list
-    /// keeps the pool for another interval: retrying on [`HOSTS_RETRY_AFTER`]
-    /// would stall heavy traffic under the mutex several times a minute, for an
-    /// answer the pool already makes unnecessary.
+    /// The lookup occurs on the first heavy command, and again on a heavy
+    /// command after the refresh interval. The full answer is a pool. Each
+    /// heavy command selects a member at random, as `THostManager` (C++) and
+    /// `ProxySet` (Go) do. The client removes a failed host until a refresh
+    /// ([`Transport::after_heavy`]).
     ///
-    /// A cluster naming nobody usable is [`HeavyProxy::Configured`] until an
-    /// interval passes, which keeps a local cluster working; a refused answer
-    /// is said at most once per client, when the first lookup refuses every
-    /// name ([`crate::observe::declined`]).
+    /// A refresh with no usable list keeps the pool for one more interval. The
+    /// client does not try again after [`HOSTS_RETRY_AFTER`]. That retry delays
+    /// heavy traffic at the mutex more than one time each minute, and the pool
+    /// makes that answer unnecessary. A cluster that names no usable proxy is
+    /// [`HeavyProxy::Configured`] for one interval, so a local cluster
+    /// continues to operate. The client reports declined names a maximum of one
+    /// time, when the first lookup declines each name
+    /// ([`crate::observe::declined`]).
     ///
-    /// The mutex is held across the lookup, refresh included, so concurrent
-    /// heavy commands wait for one answer. Every outcome sets a clock, so the
-    /// stall is at most one [`Transport::hosts_timeout`] per interval. `fetch`
-    /// does not take this lock.
+    /// The mutex stays locked during the lookup and the refresh, so concurrent
+    /// heavy commands wait for one answer. Each result sets a time, so the
+    /// delay is a maximum of one [`Transport::hosts_timeout`] for each
+    /// interval. `fetch` does not use this lock.
     fn base_for(&self, repeatable: Repeatable) -> Destination<'_> {
         if repeatable != Repeatable::Heavy || !self.discovery {
             return Destination::Configured(&self.base);
@@ -896,8 +942,8 @@ impl Transport {
         let mut resolved = lock(&self.heavy);
         match &mut *resolved {
             HeavyProxy::Pool(pool) => {
-                // Refreshed before picking, against this transport's own
-                // interval.
+                // The refresh comes before the selection, and uses the interval
+                // of this transport.
                 if pool.fetched.elapsed() >= self.host_list_refresh {
                     match self.usable_hosts() {
                         Ok(hosts) if !hosts.is_empty() => {
@@ -906,8 +952,9 @@ impl Transport {
                                 fetched: Instant::now(),
                             };
                         }
-                        // Nothing usable, such as an empty answer mid-rotation:
-                        // keep the pool, wait another interval.
+                        // No host is usable, for example in an empty answer
+                        // during a rotation. The pool stays for one more
+                        // interval.
                         _ => pool.fetched = Instant::now(),
                     }
                 }
@@ -922,13 +969,14 @@ impl Transport {
             HeavyProxy::Unasked | HeavyProxy::Configured { .. } | HeavyProxy::FellBack { .. } => {}
         }
 
-        // Only the first settle is worth a sentence: the re-ask after an
-        // interval declining the same names would repeat it once a minute.
+        // The client reports only the first result. A lookup after an interval
+        // declines the same names. A report for each such lookup is the same
+        // sentence one time each minute, thus the client does not make it.
         let first_asking = matches!(&*resolved, HeavyProxy::Unasked);
 
         match self.heavy_hosts() {
-            // The usable hosts become the pool. If none is usable, routing is
-            // off, so the refusals are said.
+            // The usable hosts become the pool. If no host is usable, routing
+            // is off, so the client reports the refusals.
             Ok(hosts) => {
                 let (usable, refused) = self.admitted(&hosts);
 
@@ -951,11 +999,11 @@ impl Transport {
                 *resolved = HeavyProxy::Pool(pool);
                 Destination::Discovered(picked)
             }
-            // A failed lookup is never fatal: the command goes to the
-            // configured address. `worth_asking_again` decides whether to ask
-            // soon: a cluster with no `/hosts` endpoint answers 404 every time,
-            // while a timeout is worth another try in a moment. Either verdict
-            // is re-examined later.
+            // A failed lookup is not fatal: the command goes to the configured
+            // address. `worth_asking_again` decides if the client asks again
+            // soon. A cluster with no `/hosts` endpoint answers 404 each time,
+            // but after a timeout a new attempt in a short time is useful. The
+            // client examines each of the two decisions again.
             Err(error) => {
                 *resolved = if crate::retry::worth_asking_again(&error) {
                     HeavyProxy::FellBack {
@@ -971,8 +1019,9 @@ impl Transport {
         }
     }
 
-    /// One `/hosts` answer, split into the base URLs this client will use and
-    /// the reasons for the names it will not — usable first, refusals second.
+    /// Divides one `/hosts` answer into the base URLs that this client uses and
+    /// the causes for the names that it declines. The usable URLs are first and
+    /// the refusals are second.
     fn admitted(&self, hosts: &[String]) -> (Vec<String>, Vec<String>) {
         let mut usable = Vec::new();
         let mut refused = Vec::new();
@@ -987,10 +1036,10 @@ impl Transport {
         (usable, refused)
     }
 
-    /// A fresh `/hosts` answer reduced to the base URLs this client will use.
+    /// A new `/hosts` answer, as the base URLs that this client uses.
     ///
-    /// The refresh path, which neither collects nor says refusals: they were
-    /// said on the first resolve.
+    /// This is the refresh path. It does not collect or report refusals,
+    /// because the first lookup reported them.
     fn usable_hosts(&self) -> Result<Vec<String>> {
         Ok(self
             .heavy_hosts()?
@@ -999,15 +1048,16 @@ impl Transport {
             .collect())
     }
 
-    /// The heavy proxies the cluster names, best first.
+    /// The heavy proxies that the cluster names, with the best first.
     ///
-    /// `/hosts` answers a JSON list of bare host names, ordered by load ([HTTP
-    /// proxy
+    /// `/hosts` answers a JSON list of host names with no port, in the order of
+    /// load ([HTTP proxy
     /// guide](https://ytsaurus.tech/docs/en/user-guide/proxy/http#upload),
     /// [reference](https://ytsaurus.tech/docs/en/user-guide/proxy/http-reference#hosts)).
-    /// That it lists the `data` role is an operator-changeable coordinator
-    /// default, not documented, so the client checks what it is given. See
-    /// [`/hosts`](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#hosts).
+    /// The `data` role of the list is a default of the coordinator that an
+    /// operator can change. The default is not documented, so the client
+    /// examines the list (refer to
+    /// [`/hosts`](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#hosts)).
     pub(crate) fn heavy_hosts(&self) -> Result<Vec<String>> {
         let body = self.fetch("/hosts", "hosts")?;
 
@@ -1020,24 +1070,25 @@ impl Transport {
         })
     }
 
-    /// What a heavy command's failure says about the proxy it was routed to.
+    /// What the error of a heavy command tells about its proxy.
     ///
-    /// Only for a command that went to a discovered address, as [`Destination`]
-    /// says; a failure at the configured address is the caller's choice and
-    /// says nothing about a lookup.
+    /// This applies only to a command that went to a discovered address, as
+    /// [`Destination`] shows. An error at the configured address is the
+    /// selection of the caller and tells nothing about a lookup.
     ///
-    /// - The error names the host: `write_table at n0132-sas.example.net:9013:
-    ///   …`.
-    /// - A failure [`crate::retry::attributable_to_the_host`] drops the host
-    ///   from the pool, and the next command picks from what remains; the
-    ///   command itself is not resent. Only an emptied pool falls back to the
-    ///   configured address, which is usually a balancer in front of control
-    ///   proxies. A request's own fault, such as a resolve error, keeps the
-    ///   pool.
+    /// - The error names the host:
+    ///   `write_table at n0132-sas.example.net:9013: …`.
+    /// - An error that is [`crate::retry::attributable_to_the_host`] removes
+    ///   the host from the pool, and the subsequent command selects from the
+    ///   hosts that stay. The client does not send the command again. Only an
+    ///   empty pool causes a fallback to the configured address, which is
+    ///   usually a balancer in front of control proxies. An error of the
+    ///   request itself, for example a resolve error, keeps the pool.
     ///
-    /// [`Transport::open`] returns the body unread, so a host that dies
-    /// mid-stream fails in the caller's reader and stays in the pool until a
-    /// request fails at the head.
+    /// [`Transport::open`] returns the body before a read. Thus, when a host
+    /// stops in the middle of a stream, the error occurs in the reader of the
+    /// caller. The host stays in the pool until a request gives an error at the
+    /// head.
     fn after_heavy<T>(
         &self,
         repeatable: Repeatable,
@@ -1059,8 +1110,9 @@ impl Transport {
         }
 
         let base = match destination {
-            // The configured address is the caller's choice, so explain only a
-            // proxy that refuses this command outright.
+            // The configured address is the selection of the caller, so the
+            // client gives a cause only for a proxy that fully declines this
+            // command.
             Destination::Configured(_) => {
                 let resolved = lock(&self.heavy);
                 let why = declined_routing(&resolved);
@@ -1085,7 +1137,7 @@ impl Transport {
 
     /// One attempt, read into memory.
     ///
-    /// The cap on what is held is [`Transport::response_limit`].
+    /// [`Transport::response_limit`] is the limit of what the client keeps.
     fn send(
         &self,
         base: &str,
@@ -1094,9 +1146,9 @@ impl Transport {
         parameters: &YsonValue,
         payload: &Payload<'_>,
     ) -> Result<Vec<u8>> {
-        // Bytes, not a `SendBody`, so a redirect can resend them
-        // ([`Outgoing`]). `None` is an empty slice, `Content-Length: 0` on the
-        // wire, not `Outgoing::Empty`.
+        // The body is bytes, not a `SendBody`, so that a redirect can send them
+        // again ([`Outgoing`]). `None` is an empty slice, which is
+        // `Content-Length: 0` on the wire, not `Outgoing::Empty`.
         let body = match payload {
             Payload::None => Outgoing::Bytes(&[]),
             Payload::Bytes(bytes) => Outgoing::Bytes(bytes),
@@ -1117,14 +1169,15 @@ impl Transport {
         Ok(body)
     }
 
-    /// Sends a command and hands back the response body **unread**.
+    /// Sends a command and returns the response body **not read**.
     ///
-    /// For `read_table`, whose response is the data: reading it into a `Vec`
-    /// first would put a whole table in memory, which is the thing this avoids.
+    /// This function is for `read_table`, for which the response is the data. A
+    /// read into a `Vec` first puts a full table in memory, and this function
+    /// prevents that.
     ///
-    /// Sent once, never retried, and to a heavy proxy: [`Repeatable::Heavy`].
-    /// A non-2xx body is read up to [`Transport::response_limit`] for the
-    /// message ([`error_body`]).
+    /// The client sends the command one time, with no retry, to a heavy proxy:
+    /// [`Repeatable::Heavy`]. For the message, the client reads a body that is
+    /// not 2xx up to [`Transport::response_limit`] ([`error_body`]).
     pub(crate) fn open(
         &self,
         method: Method,
@@ -1134,9 +1187,9 @@ impl Transport {
         let stamped = self.in_transaction(command, parameters)?;
         let parameters = stamped.as_ref().unwrap_or(parameters);
 
-        // Through `retry::run` for the span; `Repeatable::Heavy` caps it at one
-        // attempt. The span closes when the headers arrive, and the caller
-        // reads the body later.
+        // The call goes through `retry::run` for the span. `Repeatable::Heavy`
+        // limits it to one attempt. The span closes when the headers arrive,
+        // and the caller reads the body after that.
         let base = self.base_for(Repeatable::Heavy);
         let opened = crate::retry::run(self.retries, Repeatable::Heavy, command, |_| {
             let response = self.dispatch(
@@ -1164,12 +1217,13 @@ impl Transport {
         self.after_heavy(Repeatable::Heavy, &base, opened)
     }
 
-    /// Sends a command whose request body is read as it goes, and returns the
-    /// answer.
+    /// Sends a command with a request body that the client reads while it sends
+    /// the body, and returns the answer.
     ///
-    /// For `write_table` from something larger than memory. `rows` is read
-    /// once, so this cannot be retried. The response body is always read, for
-    /// the connection's sake, and handed back for a raw command to interpret.
+    /// This function is for `write_table` from a source larger than memory. The
+    /// client reads `rows` one time, so a retry is not possible. The client
+    /// always reads the response body, to keep the connection, and returns it
+    /// so that a raw command can interpret it.
     pub(crate) fn upload(
         &self,
         method: Method,
@@ -1180,9 +1234,9 @@ impl Transport {
         let stamped = self.in_transaction(command, parameters)?;
         let parameters = stamped.as_ref().unwrap_or(parameters);
 
-        // One attempt, as in `open`, but the span covers the whole transfer. A
-        // data-stream body is what a control proxy refuses, so this goes to a
-        // heavy proxy.
+        // One attempt, as in `open`, but the span includes the full transfer. A
+        // control proxy does not accept a body that is a data stream, so this
+        // command goes to a heavy proxy.
         let base = self.base_for(Repeatable::Heavy);
         let sent = crate::retry::run(self.retries, Repeatable::Heavy, command, |_| {
             let mut response = self.dispatch(
@@ -1195,18 +1249,19 @@ impl Transport {
             )?;
             let status = response.status().as_u16();
 
-            // Read whichever way it went: `ureq` pools only a connection whose
-            // body was read
+            // The client reads the body for each status: `ureq` keeps a
+            // connection in its pool only if the client read the body
             // ([connections](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#connections)).
-            // Read as bytes, since a raw command's answer may be binary.
+            // The client reads bytes, because the answer of a raw command can
+            // be binary.
             let body = match read_capped(command, response.body_mut(), self.response_limit) {
                 Ok(body) => body,
-                // Too large is worth failing the write over:
+                // An answer that is too large must fail the write:
                 // `raw_command_upload` returns this `Vec` as the answer, and an
-                // empty one would misreport it.
+                // empty `Vec` gives an incorrect report.
                 Err(error @ ClientError::ResponseTooLarge { .. }) => return Err(error),
-                // A cut answer to a write whose status already said it was
-                // done: failing would fail a write that succeeded.
+                // The network cut the answer, but the status of the write
+                // showed success. An error here fails a completed write.
                 Err(_) => Vec::new(),
             };
 
@@ -1224,22 +1279,25 @@ impl Transport {
         self.after_heavy(Repeatable::Heavy, &base, sent)
     }
 
-    /// Fetches a path that is not an API v4 command.
+    /// Gets a path that is not an API v4 command.
     ///
-    /// `/hosts` is the only one. It gets what a command gets (the token, the
-    /// no-TLS guard, the caller headers) except the timeout and retry policy:
-    /// one attempt bounded by [`HOSTS_TIMEOUT`], because a heavy command waits
-    /// on it holding the lock. A later heavy command asks again after
-    /// [`HOSTS_RETRY_AFTER`] when the failure is
+    /// `/hosts` is the only such path. It gets the same items as a command (the
+    /// token, the no-TLS guard, the caller headers), but not the timeout and
+    /// the retry policy. It has one attempt with a limit of
+    /// [`Transport::hosts_timeout`] (the default is [`HOSTS_TIMEOUT`]),
+    /// because a heavy command waits for it and holds the lock. A subsequent
+    /// heavy command asks again after [`HOSTS_RETRY_AFTER`] when the error is
     /// [`worth_asking_again`](crate::retry::worth_asking_again), and after
-    /// [`HOST_LIST_REFRESH_INTERVAL`] otherwise ([`Transport::base_for`]).
+    /// [`HOST_LIST_REFRESH_INTERVAL`] if not ([`Transport::base_for`]).
     ///
-    /// It goes to the configured address. A same-origin redirect is followed; a
-    /// cross-origin one is refused with [`ClientError::Redirected`], which the
-    /// router treats as worth asking again.
+    /// The request goes to the configured address. The client accepts a
+    /// redirect to the same origin. It does not accept a redirect to a
+    /// different origin and gives [`ClientError::Redirected`]. For the router,
+    /// that error is a cause to ask again.
     ///
-    /// The answer is held up to [`Transport::response_limit`], and a non-2xx
-    /// body is read up to the same cap for the message ([`error_body`]).
+    /// The client keeps the answer up to [`Transport::response_limit`], and
+    /// reads a body that is not 2xx up to the same limit for the message
+    /// ([`error_body`]).
     pub(crate) fn fetch(&self, path: &str, what: &str) -> Result<String> {
         if let Some(error) = self.unusable(&self.base) {
             return Err(error);
@@ -1247,15 +1305,15 @@ impl Transport {
 
         let first = format!("{}{path}", self.base);
 
-        // One attempt, under the lookup's own budget, shared by the redirect
-        // hops.
+        // One attempt, with the time limit of the lookup, which the redirect
+        // hops share.
         crate::retry::run(RetryPolicy::none(), Repeatable::Freely, what, |_| {
             let mut url = first.clone();
             let mut hops = 0;
             let deadline = Instant::now().checked_add(self.hosts_timeout);
 
-            // The loop ends at MAX_REDIRECTS, in `redirect`, or when the budget
-            // runs out.
+            // The loop ends at MAX_REDIRECTS, in `redirect`, or at the end of
+            // the time limit.
             let mut response = loop {
                 let left = remaining(deadline, what)?;
                 let response =
@@ -1287,8 +1345,9 @@ impl Transport {
                 });
             }
 
-            // As in `send`: a body cut off by the network stays a retriable
-            // `Transport`, and one past the cap is `ResponseTooLarge`.
+            // As in `send`, a body that the network cut stays a `Transport`
+            // error that permits a retry. A body larger than the limit is
+            // `ResponseTooLarge`.
             let body = read_capped(what, response.body_mut(), self.response_limit)?;
             String::from_utf8(body).map_err(|e| ClientError::Decode {
                 command: what.to_owned(),
@@ -1297,22 +1356,24 @@ impl Transport {
         })
     }
 
-    /// Builds and sends one request, and checks the cluster's own error header.
+    /// Builds and sends one request, and examines the error header of the
+    /// cluster.
     ///
-    /// Callers differ only in how they consume the response body.
+    /// The callers are different only in how they use the response body.
     ///
-    /// `streaming` lifts the end-to-end timeout, so that [`Transport::open`]
-    /// and [`Transport::upload`] can move a table for as long as it takes.
-    /// Resolve, connect, sending the request and the response headers each stay
-    /// bounded by the timeout, so a dead proxy still fails promptly.
+    /// `streaming` removes the end-to-end timeout, so that [`Transport::open`]
+    /// and [`Transport::upload`] can move a table for the time that is
+    /// necessary. The timeout stays as the limit of each of these phases:
+    /// resolve, connect, send the request, get the response headers. Thus a
+    /// dead proxy quickly gives an error.
     ///
-    /// A buffered command's deadline is taken once and shared by every redirect
-    /// hop. A fresh timeout per hop would allow `(MAX_REDIRECTS + 1)` times the
-    /// requested limit
+    /// The client calculates the deadline of a buffered command one time, and
+    /// all redirect hops share it. A new timeout for each hop permits
+    /// `(MAX_REDIRECTS + 1)` times the requested limit
     /// ([redirects](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#redirects)).
     ///
-    /// `base` is the configured address for a light command, or what
-    /// [`Transport::base_for`] resolved for a heavy one.
+    /// `base` is the configured address for a light command, or the address
+    /// that [`Transport::base_for`] resolved for a heavy command.
     fn dispatch(
         &self,
         base: &str,
@@ -1322,13 +1383,13 @@ impl Transport {
         mut body: Outgoing<'_>,
         streaming: bool,
     ) -> Result<ureq::http::Response<ureq::Body>> {
-        // Judged against `base`, the address actually dialled, so that a no-TLS
-        // build refuses an `https://` heavy proxy too.
+        // The check uses `base`, the address that the client connects to, so
+        // that a build with no TLS also declines an `https://` heavy proxy.
         if let Some(error) = self.unusable(base) {
             return Err(error);
         }
 
-        // `mut` because a same-origin redirect reassigns it below.
+        // `mut` because a redirect to the same origin assigns it again below.
         let mut url = format!("{base}/api/v4/{command}");
 
         let encoded = to_string(parameters, YsonFormat::Text).map_err(|e| ClientError::Decode {
@@ -1336,8 +1397,9 @@ impl Transport {
             reason: format!("could not encode parameters: {e}"),
         })?;
 
-        // What is being asked. Who is asking is `self.caller`, applied beside
-        // this rather than copied into it per request.
+        // These headers give what the request asks. `self.caller` identifies
+        // the caller. The client applies it together with these headers and
+        // does not copy it into them for each request.
         let headers: [(&str, String); 4] = [
             (HEADER_FORMAT, "<format=text>yson".to_owned()),
             (PARAMETERS, encoded),
@@ -1345,29 +1407,30 @@ impl Transport {
             ("Content-Type", "application/octet-stream".to_owned()),
         ];
 
-        // Taken once for the attempt, not once per hop.
+        // Calculated one time for the attempt, not one time for each hop.
         let deadline = self.deadline(streaming);
-        // The loop ends because `redirect` refuses past [`MAX_REDIRECTS`], and
-        // sooner than that because the deadline runs out.
+        // The loop ends because `redirect` gives an error after
+        // [`MAX_REDIRECTS`], and before that when the deadline expires.
         let mut hops = 0;
 
         loop {
             let left = remaining(deadline, command)?;
 
-            // Method and body survive the hop, whatever the digit: `307` and
-            // `308` require it, and an API v4 command's verb belongs to the
-            // command. `redirect` refuses the hop when the body cannot be sent
-            // again.
+            // The method and the body stay the same on the hop, for each
+            // status. `307` and `308` make this necessary, and the verb of an
+            // API v4 command belongs to the command. `redirect` does not accept
+            // the hop when the client cannot send the body again.
             let sent = match method {
-                // A GET carries no body in `ureq`'s type system, nor in any
-                // command this client sends as one.
+                // A GET has no body in the types of `ureq`, and no command that
+                // this client sends as a GET has one.
                 Method::Get => with_headers!(
                     self.scoped(self.agent.get(&url), streaming, left),
                     &headers,
                     &self.caller
                 )
                 .call(),
-                // A fresh `SendBody` per hop, since one cannot be reused.
+                // A new `SendBody` for each hop, because a `SendBody` is for
+                // one use only.
                 Method::Post | Method::Put => {
                     let request = with_headers!(
                         self.scoped(
@@ -1397,11 +1460,11 @@ impl Transport {
                 source: Box::new(e),
             })?;
 
-            // Before the cluster's error: a redirect is this client deciding
-            // where the request goes, not a failure.
+            // This comes before the error of the cluster: with a redirect, this
+            // client decides where the request goes. It is not an error.
             if let Some(next) = self.redirect(command, &response, &url, &body, hops)? {
-                // The guard the first address got, though a same-origin
-                // redirect cannot change the scheme.
+                // The same guard that the first address got, although a
+                // redirect to the same origin cannot change the scheme.
                 if let Some(error) = tls_unavailable(&next) {
                     return Err(error);
                 }
@@ -1410,7 +1473,8 @@ impl Transport {
                 continue;
             }
 
-            // The cluster's own error, which is far more useful than the status.
+            // The error of the cluster, which is much more useful than the
+            // status.
             if let Some(raw) = header_value(response.headers(), ERROR) {
                 return Err(ClientError::from_yt_error(
                     command,
@@ -1423,25 +1487,28 @@ impl Transport {
         }
     }
 
-    /// What becomes of a `3xx`: `Ok(Some(url))` to go there, `Ok(None)` to
-    /// treat the response as an ordinary one, `Err` to refuse.
+    /// Decides the result of a `3xx`: `Ok(Some(url))` to go to that URL,
+    /// `Ok(None)` to use the response as a usual response, `Err` to decline.
     ///
-    /// A control proxy answers a heavy read with a cross-host `307` to a data
-    /// proxy. `ureq` drops `Authorization` when it follows one, even with
-    /// `RedirectAuthHeaders::SameHost`, and the cluster then blames a valid
-    /// token. So this client decides, in this order
+    /// A control proxy answers a heavy read with a `307` to a heavy proxy on a
+    /// different host. `ureq` removes `Authorization` on such a redirect, also
+    /// with `RedirectAuthHeaders::SameHost`, and the cluster then reports a
+    /// correct token as the cause. Thus this client decides, in this sequence
     /// ([redirects](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#redirects)):
     ///
-    /// - leaving the origin with credentials: [`RedirectRefusal::Credentials`];
-    ///   a same-origin redirect is followed, token and all;
-    /// - a body that cannot be sent again, anywhere: [`RedirectRefusal::Body`],
-    ///   since following would write no rows and report success;
-    /// - leaving the origin with data, token or not:
-    ///   [`RedirectRefusal::Payload`]; a body of length zero is not data;
-    /// - more than [`MAX_REDIRECTS`] hops: [`RedirectRefusal::TooMany`].
+    /// - A redirect that goes out of the origin with credentials gives
+    ///   [`RedirectRefusal::Credentials`]. The client accepts a redirect to the
+    ///   same origin and sends the token.
+    /// - A body that the client cannot send again, to each target, gives
+    ///   [`RedirectRefusal::Body`]. If the client sends the request to the
+    ///   target, the request writes no rows and reports success.
+    /// - A redirect that goes out of the origin with data gives
+    ///   [`RedirectRefusal::Payload`], with or without a token. A body of
+    ///   length zero is not data.
+    /// - More than [`MAX_REDIRECTS`] hops give [`RedirectRefusal::TooMany`].
     ///
-    /// A `3xx` with no `Location`, or one that cannot be resolved, stays an
-    /// ordinary [`ClientError::Http`].
+    /// A `3xx` with no `Location`, or with one that the client cannot resolve,
+    /// stays a usual [`ClientError::Http`].
     fn redirect(
         &self,
         command: &str,
@@ -1458,8 +1525,9 @@ impl Transport {
         let Some(location) = header_value(response.headers(), LOCATION) else {
             return Ok(None);
         };
-        // Resolved first, so the origin comparison has an origin and the
-        // message names a host even for `Location: /api/v4/…`.
+        // The client resolves the target first, so that the origin comparison
+        // has an origin and the message names a host also for
+        // `Location: /api/v4/…`.
         let Some(target) = resolve(request_url, &location) else {
             return Ok(None);
         };
@@ -1474,17 +1542,19 @@ impl Transport {
             })
         };
 
-        // Both origin rules ask this.
+        // The two origin rules use this value.
         let elsewhere = !same_origin(request_url, &target);
 
-        // Credentials first: the reason a caller most needs.
+        // Credentials come first: this cause is the most necessary for a
+        // caller.
         if self.token.is_some() && elsewhere {
             return refused(RedirectRefusal::Credentials);
         }
         if !body.replayable() {
             return refused(RedirectRefusal::Body);
         }
-        // Without a token, the rows must still not go to a host nobody named.
+        // Without a token, the rows must also not go to a host that nobody
+        // named.
         if elsewhere && body.carries_data() {
             return refused(RedirectRefusal::Payload);
         }
@@ -1495,12 +1565,13 @@ impl Transport {
         Ok(Some(target))
     }
 
-    /// The headers that say who is asking rather than what is being asked.
+    /// The headers that identify the caller, not the request.
     ///
-    /// They belong to every request, `/hosts` included, not to a command. The
-    /// trace context goes on every attempt with the same span id: retries are
-    /// one logical call. Rendered when the transport is built or its trace is
-    /// set, since nothing here changes per request.
+    /// They belong to each request, `/hosts` also, and not to a command. The
+    /// trace context goes on each attempt with the same span ID, because the
+    /// retries are one logical call. The transport makes the headers when it is
+    /// built or when its trace is set, because nothing in them changes between
+    /// requests.
     fn render_caller_headers(&mut self) {
         let mut headers = Vec::new();
         if let Some(token) = &self.token {
@@ -1509,22 +1580,26 @@ impl Transport {
         if let Some(trace) = &self.trace {
             headers.push((TRACEPARENT, trace.clone()));
         }
-        // Only beside `traceparent`: a `tracestate` alone names no trace.
+        // Only together with `traceparent`: a `tracestate` alone names no
+        // trace.
         if let (Some(_), Some(state)) = (&self.trace, &self.tracestate) {
             headers.push((TRACESTATE, state.clone()));
         }
         self.caller = headers;
     }
 
-    /// Why no request can be sent at all, if that was settled before any was.
+    /// The cause for which the client can send no request, if the cause was
+    /// known before the first request.
     ///
-    /// Either the crate was built without the `tls` feature and the address is
-    /// `https://`, or `YT_CA_BUNDLE` named something that is not root
-    /// certificates. Reported as a sentence naming the cause instead of a
-    /// handshake failure. A refused bundle only affects `https://`.
+    /// One cause is a crate built without the `tls` feature and an `https://`
+    /// address. The other cause is a `YT_CA_BUNDLE` that named a file that is
+    /// not root certificates. The report is a sentence that names the cause,
+    /// not a handshake error. A declined bundle has an effect only on
+    /// `https://`.
     ///
-    /// `base` is the address about to be dialled, which for a heavy command is
-    /// the one `/hosts` named, so a discovered `https://` proxy is refused too.
+    /// `base` is the address that the client connects to. For a heavy command
+    /// it is the address that `/hosts` named, so the client also declines a
+    /// discovered `https://` proxy.
     fn unusable(&self, base: &str) -> Option<ClientError> {
         if let Some(error) = tls_unavailable(base) {
             return Some(error);
@@ -1536,11 +1611,11 @@ impl Transport {
         }
     }
 
-    /// When one attempt of a command must be finished by.
+    /// The time by which one attempt of a command must be complete.
     ///
-    /// `None` for a streaming transfer, which is bounded per phase instead, and
-    /// for a timeout no `Instant` can express, where the agent's
-    /// `timeout_global` bounds it.
+    /// Returns `None` for a streaming transfer, which has a limit for each
+    /// phase. Returns `None` also for a timeout that no `Instant` can give,
+    /// where the `timeout_global` of the agent is the limit.
     fn deadline(&self, streaming: bool) -> Option<Instant> {
         if streaming {
             return None;
@@ -1548,13 +1623,14 @@ impl Transport {
         Instant::now().checked_add(self.timeout)
     }
 
-    /// Bounds one request: what is left of the command's deadline, or the
-    /// per-phase limits a streaming transfer gets instead.
+    /// Sets the limits of one request. The limit is the time that stays of the
+    /// deadline of the command, or the limits for each phase of a streaming
+    /// transfer.
     ///
-    /// A streaming request loses the end-to-end deadline and keeps the same
-    /// bound on each phase before the data: DNS, connect, sending, response
-    /// headers. A buffered one gets `left`, the remainder of
-    /// [`Transport::dispatch`]'s deadline.
+    /// A streaming request has no end-to-end deadline and keeps the same limit
+    /// on each phase before the data: DNS, connect, send, response headers. A
+    /// buffered request gets `left`, the time that stays of the deadline of
+    /// [`Transport::dispatch`].
     fn scoped<Any>(
         &self,
         request: ureq::RequestBuilder<Any>,
@@ -1564,7 +1640,8 @@ impl Transport {
         if !streaming {
             return match left {
                 Some(left) => request.config().timeout_global(Some(left)).build(),
-                // No deadline to share out: the agent's global timeout applies.
+                // There is no deadline to divide: the global timeout of the
+                // agent applies.
                 None => request,
             };
         }
@@ -1579,39 +1656,41 @@ impl Transport {
     }
 }
 
-/// Takes the lock, and takes it back from a thread that panicked holding it.
+/// Gets the lock, also from a thread that panicked while it held the lock.
 ///
-/// What this guards is a cached address, which a panic leaves as it was; not
-/// worth poisoning a client over.
+/// The lock guards an address in a cache, which a panic does not change. It is
+/// not necessary to poison a client for that.
 fn lock(heavy: &Mutex<HeavyProxy>) -> MutexGuard<'_, HeavyProxy> {
     heavy
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Turns a host from `/hosts` into a base URL, or refuses it.
+/// Changes a host from `/hosts` into a base URL, or declines it.
 ///
-/// `/hosts` answers bare host names, and everything else about the address is
-/// this client's to decide, since a forged or mistaken answer could send an
-/// upload and the token elsewhere:
+/// `/hosts` answers host names only, and this client decides each other part of
+/// the address. A forged or incorrect answer can send an upload and the token
+/// to a different location. The rules are:
 ///
-/// - the scheme comes only from the configured address; a name carrying its own
-///   is refused, so `http://` cannot downgrade an `https://` client;
-/// - `/`, `@`, `://`, `?`, `#` and whitespace are refused
-///   (`real.example.net@evil.example.net` has the host `evil.example.net`);
-/// - the configured port carries through when the name has none, as it usually
-///   has none (the coordinator's `ShowPorts`);
-/// - the name must be one host and at most one port, with brackets only around
-///   an IPv6 literal: `ureq` 3.3 passes `[n0132.example.com]` to the resolver;
-/// - the name must sit where `allowed` says: by default the configured host or
-///   its parent domain ([`same_domain`]).
+/// - The scheme comes only from the configured address. The client declines a
+///   name with a scheme, so `http://` cannot downgrade an `https://` client.
+/// - The client declines `/`, `@`, `://`, `?`, `#` and whitespace
+///   (`real.example.net@evil.example.net` has the host `evil.example.net`).
+/// - A name with no port gets the configured port. A name usually has no port
+///   (`ShowPorts` of the coordinator).
+/// - The name must be one host and a maximum of one port, with brackets only
+///   around an IPv6 literal. `ureq` 3.3 passes `[n0132.example.com]` to the
+///   resolver.
+/// - The name must be where `allowed` permits: by default the configured host
+///   or its parent domain ([`same_domain`]).
 ///
-/// The domain rule is a typo guard, not a credential boundary: whoever can
-/// steer `/hosts` already sees the token, and a suffix rule admits every tenant
-/// of a hosting platform. `HeavyHosts::Only` is the boundary ([which names are
+/// The domain rule is a guard against an incorrectly typed name, not a
+/// credential boundary. An attacker that controls `/hosts` can read the token,
+/// and a suffix rule admits each tenant of a hosting platform.
+/// `HeavyHosts::Only` is the boundary ([which names are
 /// used](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#which-names-from-hosts-are-used)).
-/// A refused name is passed over; a wholly refused answer means the configured
-/// address, said at most once per client by [`crate::observe::declined`].
+/// The client ignores a declined name. After a fully declined answer it uses
+/// the configured address, with a maximum of one [`crate::observe::declined`].
 fn heavy_base(
     configured: &str,
     host: &str,
@@ -1646,12 +1725,13 @@ fn heavy_base(
     })
 }
 
-/// Whether a name from `/hosts` is one host and at most one port.
+/// Returns `true` if a name from `/hosts` is one host and a maximum of one
+/// port.
 ///
-/// Bracketed, it must hold an IPv6 literal: `ureq` 3.3 does not strip brackets
-/// from anything else, so `[n0132.example.com]evil` would never resolve.
-/// Unbracketed, a colon introduces a port of digits, which also refuses a bare
-/// IPv6 literal such as `2a02:6b8::2`.
+/// A name in brackets must contain an IPv6 literal. `ureq` 3.3 removes brackets
+/// only from an IPv6 literal, so `[n0132.example.com]evil` does not resolve. In
+/// a name with no brackets, a colon starts a port of digits. This rule also
+/// declines an IPv6 literal with no brackets, for example `2a02:6b8::2`.
 fn is_authority(host: &str) -> bool {
     match host.strip_prefix('[') {
         Some(rest) => match rest.split_once(']') {
@@ -1668,25 +1748,25 @@ fn is_authority(host: &str) -> bool {
     }
 }
 
-/// Whether what follows a colon is a port and nothing else.
+/// Returns `true` if the text after a colon is a port and nothing else.
 fn is_port(port: &str) -> bool {
     !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Whether `discovered` sits under the same domain as `configured`.
+/// Returns `true` if `discovered` is in the same domain as `configured`.
 ///
-/// The shared domain is the configured host minus its leftmost label, never
-/// below two labels: `cluster.example.net` admits `n0132-sas.example.net` and
-/// `n0132-sas.cluster.example.net` and refuses `cluster.example.net.evil.com`,
-/// and `example.net` admits only itself and what is under it. See
-/// [`heavy_base`] for what the rule is worth.
+/// The shared domain is the configured host without its leftmost label, and it
+/// always has a minimum of two labels. `cluster.example.net` admits
+/// `n0132-sas.example.net` and `n0132-sas.cluster.example.net`, and declines
+/// `cluster.example.net.evil.com`. `example.net` admits only itself and the
+/// names below it. The value of the rule is in [`heavy_base`].
 ///
-/// A configured name with no dot, such as `YT_PROXY=hume` or a short Kubernetes
-/// service name, has no parent domain, so it is matched as a label of the
-/// discovered name other than the leftmost: `hume` admits
-/// `n0008-sas.hume.yt.example.net` and `n0008-sas.hume`, and refuses
-/// `hume.evil.com`. Without this a real installation's whole `/hosts` answer
-/// would be refused.
+/// A configured name with no dot, for example `YT_PROXY=hume` or a short
+/// Kubernetes service name, has no parent domain. Thus the function looks for
+/// it as a label of the discovered name that is not the leftmost label. `hume`
+/// admits `n0008-sas.hume.yt.example.net` and `n0008-sas.hume`, and declines
+/// `hume.evil.com`. Without this rule, the client declines the full `/hosts`
+/// answer of a real installation.
 ///
 /// A literal IP address has no domain, so it admits only itself.
 fn same_domain(configured: &str, discovered: &str) -> bool {
@@ -1703,11 +1783,12 @@ fn same_domain(configured: &str, discovered: &str) -> bool {
     }
 
     let domain = match configured.split_once('.') {
-        // Its parent domain, never shortened below two labels.
+        // The parent domain, which always has a minimum of two labels.
         Some((_, parent)) if parent.contains('.') => parent,
         Some(_) => configured.as_str(),
-        // A bare cluster name: a label of the discovered name, and not the
-        // leftmost one, which is where the proxy's own name goes.
+        // A cluster name with no dot is a label of the discovered name. It is
+        // not the leftmost label, which is the position of the name of the
+        // proxy.
         None => {
             return discovered
                 .split('.')
@@ -1719,20 +1800,20 @@ fn same_domain(configured: &str, discovered: &str) -> bool {
     discovered == domain || discovered.ends_with(&format!(".{domain}"))
 }
 
-/// Whether `discovered` sits under a domain the caller added by hand.
+/// Returns `true` if `discovered` is in a domain that the caller added.
 ///
-/// The plain suffix rule, not [`same_domain`]'s: the caller wrote a domain, not
-/// a host, so `proxy-zone.net` admits `n0132-sas.rack7.proxy-zone.net` and
-/// itself, nothing else. `domain` is already normalised and non-empty
-/// ([`Transport::set_heavy_proxies_under`]). The suffix caveat in
-/// [`heavy_base`] still applies.
+/// This is the simple suffix rule, not the rule of [`same_domain`]. The caller
+/// wrote a domain, not a host, so `proxy-zone.net` admits
+/// `n0132-sas.rack7.proxy-zone.net` and itself, and nothing else. `domain` is
+/// normalized and not empty ([`Transport::set_heavy_proxies_under`]). The limit
+/// of a suffix rule in [`heavy_base`] also applies.
 fn under_domain(domain: &str, discovered: &str) -> bool {
     let discovered = discovered.to_ascii_lowercase();
 
     discovered == domain || discovered.ends_with(&format!(".{domain}"))
 }
 
-/// Whether an authority names a port of its own.
+/// Returns `true` if an authority names a port.
 fn has_port(authority: &str) -> bool {
     match authority.split_once(']') {
         Some((_, rest)) => rest.starts_with(':'),
@@ -1740,7 +1821,7 @@ fn has_port(authority: &str) -> bool {
     }
 }
 
-/// The port out of a base URL, if it names one.
+/// The port of a base URL, if the URL names one.
 fn port_of(base: &str) -> Option<&str> {
     let authority = authority_of(base);
     let port = match authority.split_once(']') {
@@ -1750,10 +1831,10 @@ fn port_of(base: &str) -> Option<&str> {
     (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then_some(port)
 }
 
-/// The `host:port` out of a base URL — what a failure should name.
+/// The `host:port` of a base URL, which is the name that an error gives.
 ///
-/// Userinfo comes off: it may hold a password, and [`port_of`] would find no
-/// port in `pass@host:8000`.
+/// The function removes userinfo: userinfo can contain a password, and
+/// [`port_of`] finds no port in `pass@host:8000`.
 fn authority_of(base: &str) -> &str {
     let authority = base
         .split_once("://")
@@ -1764,11 +1845,11 @@ fn authority_of(base: &str) -> &str {
     authority.rsplit_once('@').map_or(authority, |(_, h)| h)
 }
 
-/// Why a heavy command was served at the configured address after all.
+/// The cause for which the configured address served a heavy command.
 ///
-/// One clause per state for [`refusal_hint`], naming the setting that changes
-/// the answer, since the cluster's refusal does not say that this client
-/// declined what `/hosts` named.
+/// There is one clause for each state, for [`refusal_hint`]. The clause names
+/// the setting that changes the answer. The refusal of the cluster does not
+/// tell that this client declined the names from `/hosts`.
 fn declined_routing(state: &HeavyProxy) -> &'static str {
     match state {
         HeavyProxy::Configured { .. } => {
@@ -1787,11 +1868,11 @@ fn declined_routing(state: &HeavyProxy) -> &'static str {
     }
 }
 
-/// Adds the sentence a control proxy's refusal does not carry.
+/// Adds the sentence that the refusal of a control proxy does not contain.
 ///
-/// Only for [`CONTROL_REFUSAL`], the one failure about which proxy was asked.
-/// Appended to the message rather than a new variant, so the cluster's words
-/// stay matchable.
+/// Only for [`CONTROL_REFUSAL`], the one error that is about the proxy that the
+/// client asked. The function adds the sentence to the message and makes no new
+/// variant. Thus a caller can continue to match the text of the cluster.
 fn refusal_hint(error: ClientError, why: &str) -> ClientError {
     match error {
         ClientError::Cluster {
@@ -1809,20 +1890,22 @@ fn refusal_hint(error: ClientError, why: &str) -> ClientError {
     }
 }
 
-/// The response cap, applied where the bytes actually accumulate.
+/// The response limit, applied where the bytes collect.
 ///
-/// `ureq`'s `limit()` counts what arrives on the wire; this counts what comes
-/// out of the decoder, which is what is held ([response size
+/// The `limit()` of `ureq` counts the bytes that arrive on the wire.
+/// `CapReader` counts the bytes that come out of the decoder, which are the
+/// bytes that the client keeps ([response size
 /// limits](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#response-size-limits)).
 ///
-/// It reads one byte past what is left, so an overrun is seen without being
-/// kept, and fails with `ureq::Error::BodyExceedsLimit` as the wire limit does,
-/// so [`body_failure`] treats both alike. A body of exactly `limit` decoded
-/// bytes passes; the wire limit must leave room for that body compressed
-/// ([`wire_budget`]).
+/// The reader reads one byte more than the bytes that stay, so it sees an
+/// overrun and does not keep it. It gives `ureq::Error::BodyExceedsLimit` as
+/// the wire limit does, so [`body_failure`] uses the two equally. The reader
+/// accepts a body of `limit` decoded bytes. The wire limit must have space for
+/// that body in compressed form ([`wire_budget`]).
 struct CapReader<R> {
     reader: R,
-    /// The cap, kept for the error; `left` is what is spent against it.
+    /// The limit, kept for the error. `left` is the part of the limit that is
+    /// not used.
     limit: u64,
     left: u64,
 }
@@ -1839,8 +1922,9 @@ impl<R> CapReader<R> {
 
 impl<R: std::io::Read> std::io::Read for CapReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        // One byte more than may be kept tells "ended at the cap" from "ran
-        // past it"; that byte is never returned.
+        // One byte more than the reader can keep shows the difference between
+        // "ended at the limit" and "went past the limit". The reader does not
+        // return that byte.
         let room = self.left.saturating_add(1).min(buf.len() as u64) as usize;
         let read = self.reader.read(&mut buf[..room])?;
 
@@ -1853,21 +1937,23 @@ impl<R: std::io::Read> std::io::Read for CapReader<R> {
     }
 }
 
-/// How many bytes `ureq` may transfer for a memory cap of `limit`.
+/// The number of bytes that `ureq` can transfer for a memory limit of `limit`.
 ///
-/// The backstop beneath [`CapReader`], which counts decoded bytes: a chunked
-/// stream of empty deflate stored blocks (`00 00 00 ff ff`) decodes to nothing,
-/// and `flate2` loops inside one `read` that never returns without a wire
-/// limit. `an_endless_body_that_decodes_to_nothing_is_still_bounded` checks it
-/// for [`read_capped`], `an_endless_error_body_that_decodes_to_nothing_is_still_bounded`
-/// for [`error_body`].
+/// This is the backstop below [`CapReader`], which counts decoded bytes. A
+/// chunked stream of empty deflate stored blocks (`00 00 00 ff ff`) decodes to
+/// nothing. Without a wire limit, `flate2` loops in one `read` that does not
+/// return. `an_endless_body_that_decodes_to_nothing_is_still_bounded` does a
+/// check of it for [`read_capped`], and
+/// `an_endless_error_body_that_decodes_to_nothing_is_still_bounded` for
+/// [`error_body`].
 ///
-/// It cannot be `limit`: deflate expands incompressible input, so the largest
-/// permitted body crosses the wire larger than the cap. The budget is zlib's
-/// `deflateBound` (`n + n/8 + n/64 + 5`) with 64 bytes for the gzip header and
-/// trailer (18) and the rounding of shifts. At [`RESPONSE_LIMIT`] that is 612
-/// 368 448 wire bytes. An encoder that expands past `deflateBound` is refused,
-/// the safe direction.
+/// The value cannot be `limit`. Deflate makes incompressible input larger, so
+/// the largest permitted body is larger than the limit on the wire. The budget
+/// is the `deflateBound` of zlib (`n + n/8 + n/64 + 5`) with 64 bytes for the
+/// gzip header and trailer (18) and the rounding of shifts. At
+/// [`RESPONSE_LIMIT`] that is 612 368 448 wire bytes. The client declines an
+/// encoder that makes the data larger than `deflateBound`, which is the safe
+/// direction.
 fn wire_budget(limit: u64) -> u64 {
     limit
         .saturating_add(limit >> 3)
@@ -1875,11 +1961,11 @@ fn wire_budget(limit: u64) -> u64 {
         .saturating_add(64)
 }
 
-/// Reads a buffered response body, capped at [`RESPONSE_LIMIT`]'s worth of
-/// *decoded* bytes.
+/// Reads a buffered response body, with a limit of [`RESPONSE_LIMIT`] *decoded*
+/// bytes.
 ///
-/// [`CapReader`] is the cap the caller is promised, above the decoder; the
-/// limit `ureq` is given is the backstop beneath it ([`wire_budget`]).
+/// [`CapReader`] is the limit that the caller gets, above the decoder. The
+/// limit that `ureq` gets is the backstop below it ([`wire_budget`]).
 fn read_capped(command: &str, body: &mut ureq::Body, limit: u64) -> Result<Vec<u8>> {
     use std::io::Read;
 
@@ -1894,35 +1980,36 @@ fn read_capped(command: &str, body: &mut ureq::Body, limit: u64) -> Result<Vec<u
     Ok(bytes)
 }
 
-/// The message a non-2xx body contributes to [`ClientError::Http`], read up to
-/// `limit` decoded bytes, the cap every other read is held to
+/// The message that a body that is not 2xx gives to [`ClientError::Http`]. The
+/// function reads up to `limit` decoded bytes, the limit of each other read
 /// ([`RESPONSE_LIMIT`]).
 ///
-/// The status has already decided the outcome, so nothing here fails: a body
-/// cut by the network yields what arrived. [`wire_budget`] bounds the transfer
-/// beneath the decoder, as in [`read_capped`]. A body read to its end lets
-/// `ureq` pool the connection
-/// ([connections](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#connections));
-/// one cut short drops it.
+/// The status decided the result, so this function returns no error: a body
+/// that the network cut gives the bytes that arrived. [`wire_budget`] sets the
+/// limit of the transfer below the decoder, as in [`read_capped`]. When the
+/// client reads a body to its end, `ureq` keeps the connection in its pool
+/// ([connections](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#connections)).
+/// When the read stops before the end, `ureq` discards the connection.
 fn error_body(body: &mut ureq::Body, limit: u64) -> String {
     let wire = body.with_config().limit(wire_budget(limit)).reader();
     render_error_body(wire, limit)
 }
 
-/// Reads at most `limit` decoded bytes of `reader` through [`CapReader`] and
-/// renders the first 400 of them.
+/// Reads a maximum of `limit` decoded bytes of `reader` through [`CapReader`]
+/// and renders the first 400 of them.
 ///
-/// Only the bytes shown are converted to text, so a body that is not UTF-8
-/// costs no more than the bytes read. A body read to its end goes to
-/// [`truncate_bytes`], which quotes its length in bytes when it is not shown
-/// whole. A read that stopped early ends with a note saying why and how much
-/// was read:
+/// The function changes only the shown bytes to text, so a body that is not
+/// UTF-8 costs no more than the bytes read. A body that the function reads to
+/// its end goes to [`truncate_bytes`]. That function gives the length in bytes
+/// when it does not show the full body. A read that stopped before the end ends
+/// with a note that gives the cause and the quantity read:
 ///
-/// - `cut at {limit} bytes, the rest unread`: past `limit` decoded bytes;
-/// - `cut after {n} bytes on the wire, {m} decoded, the rest unread`: past the
-///   wire limit beneath the decoder, which reports a limit other than `limit`;
-/// - `{m} bytes read, then: {error}`: any other failure, such as a connection
-///   cut mid-body.
+/// - `cut at {limit} bytes, the rest unread`: more than `limit` decoded bytes.
+/// - `cut after {n} bytes on the wire, {m} decoded, the rest unread`: more than
+///   the wire limit below the decoder, which reports a limit that is not
+///   `limit`.
+/// - `{m} bytes read, then: {error}`: each other error, for example a
+///   connection cut in the middle of the body.
 fn render_error_body(reader: impl std::io::Read, limit: u64) -> String {
     use std::io::Read;
 
@@ -1943,18 +2030,19 @@ fn render_error_body(reader: impl std::io::Read, limit: u64) -> String {
     format!("{}… ({note})", head(&bytes, 400).text)
 }
 
-/// Which error a buffered response body failed with, and whose fault it is.
+/// Gives the error of a buffered response body, and the item that caused it.
 ///
-/// A connection cut while the body streams in stays a
-/// [`ClientError::Transport`]: retriable where the command allows, and for a
-/// heavy command a reason to drop the host.
+/// A connection that the network cut while the body arrived stays a
+/// [`ClientError::Transport`]. A retry is possible where the command permits
+/// it, and for a heavy command the error is a cause to remove the host.
 ///
-/// A body past the cap arrives as `ureq::Error::BodyExceedsLimit`, which is not
-/// an `Io` error, so the `retry` predicates would read it as retriable and
-/// blame the host: an over-cap [`Client::read_file`](crate::Client::read_file)
-/// would empty the pool of healthy proxies. It becomes
-/// [`ClientError::ResponseTooLarge`] instead, never retried and never blamed on
-/// a host, carrying `limit`, the memory cap, not `ureq`'s wire budget.
+/// A body larger than the limit arrives as `ureq::Error::BodyExceedsLimit`,
+/// which is not an `Io` error. The `retry` predicates read it as an error that
+/// permits a retry and that the host caused. As a result, a
+/// [`Client::read_file`](crate::Client::read_file) larger than the limit
+/// removes the good proxies from the pool. Thus the error becomes
+/// [`ClientError::ResponseTooLarge`], with no retry and no host as the cause.
+/// It carries `limit`, the memory limit, not the wire budget of `ureq`.
 fn body_failure(command: &str, limit: u64, error: ureq::Error) -> ClientError {
     if matches!(error, ureq::Error::BodyExceedsLimit(_)) {
         return ClientError::ResponseTooLarge {
@@ -1969,11 +2057,12 @@ fn body_failure(command: &str, limit: u64, error: ureq::Error) -> ClientError {
     }
 }
 
-/// Names the proxy a routed command actually went to.
+/// Names the proxy to which a routed command went.
 ///
-/// `write_table: transport error: io: Connection refused` would name no address
-/// the caller wrote, since the client chose it from `/hosts`. Only for a routed
-/// command; the configured address needs no naming.
+/// `write_table: transport error: io: Connection refused` names no address that
+/// the caller wrote, because the client selected the address from `/hosts`.
+/// This applies only to a routed command. It is not necessary to name the
+/// configured address.
 fn routed_to(error: ClientError, base: &str) -> ClientError {
     let at = format!(" at {}", authority_of(base));
 
@@ -2006,40 +2095,44 @@ fn routed_to(error: ClientError, base: &str) -> ClientError {
             command: command + &at,
             reason,
         },
-        // `ResponseTooLarge` is not qualified: `error::streaming_advice`
-        // matches the command name exactly to offer the streaming half, and the
-        // size does not depend on the host.
-        // `a_response_too_large_keeps_the_way_past_it` checks this arm.
+        // `ResponseTooLarge` gets no host: `error::streaming_advice` compares
+        // the full command name to offer the streaming alternative, and the
+        // size does not change with the host.
+        // `a_response_too_large_keeps_the_way_past_it` does a check of this
+        // arm.
         error @ ClientError::ResponseTooLarge { .. } => error,
-        // Nothing else carries a command at all: an `Io` names a local path, a
-        // `Config` names the build, and an `OperationFailed` is the
-        // scheduler's verdict rather than one proxy's.
+        // No other variant carries a command. An `Io` names a local path and a
+        // `Config` names the build. An `OperationFailed` is the decision of the
+        // scheduler, not of one proxy.
         other => other,
     }
 }
 
-/// Whether `base` names a cluster on this machine, or a tunnel to one.
+/// Returns `true` if `base` names a cluster on this machine, or a tunnel to
+/// one.
 ///
-/// Such a cluster is not asked for heavy proxies: a single-node installation
-/// has none, and the address a cluster publishes for itself is unreachable from
-/// behind a port mapping or tunnel (a Docker cluster at `localhost:8000` knows
-/// itself by the container's address). `Client::with_proxy_discovery` overrides
-/// this either way.
+/// The client does not ask such a cluster for heavy proxies. An installation
+/// with one node has none. Also, the address that a cluster publishes for
+/// itself is not reachable through a port mapping or a tunnel (a Docker cluster
+/// at `localhost:8000` knows itself by the address of the container).
+/// `Client::with_proxy_discovery` overrides this decision in the two
+/// directions.
 fn is_local(base: &str) -> bool {
     let host = host_of(base);
 
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
-        // `0.0.0.0` is not loopback, but is nobody else's address either.
+        // `0.0.0.0` is not loopback, but it is also not the address of a
+        // different host.
         return address.is_loopback() || address.is_unspecified();
     }
 
     host.eq_ignore_ascii_case("localhost")
 }
 
-/// The host out of a base URL, without scheme, port or path.
+/// The host of a base URL, without scheme, port or path.
 ///
-/// Not a `split(':')`, because of bracketed IPv6 literals such as
-/// `http://[::1]:8000`.
+/// The function does not use `split(':')`, because of IPv6 literals in
+/// brackets, for example `http://[::1]:8000`.
 fn host_of(base: &str) -> &str {
     let authority = base
         .split_once("://")
@@ -2055,11 +2148,12 @@ fn host_of(base: &str) -> &str {
     }
 }
 
-/// What is left of `deadline` for the next request.
+/// The time that stays of `deadline` for the subsequent request.
 ///
-/// `Ok(None)` when there is no deadline, and `Err` once it is spent, reported
-/// as `ureq` reports a global timeout, so the caller sees one answer whether it
-/// ran out mid-request or between redirect hops.
+/// Returns `Ok(None)` when there is no deadline, and `Err` after the deadline.
+/// The error is the one that `ureq` gives for a global timeout. Thus the caller
+/// gets the same answer when the time ends in a request and when it ends
+/// between redirect hops.
 fn remaining(deadline: Option<Instant>, command: &str) -> Result<Option<Duration>> {
     let Some(deadline) = deadline else {
         return Ok(None);
@@ -2074,29 +2168,29 @@ fn remaining(deadline: Option<Instant>, command: &str) -> Result<Option<Duration
     }
 }
 
-/// The one place the agent is configured, so a timeout change rebuilds it the
-/// same way it was first built.
+/// The one function that configures the agent, so that a change of the timeout
+/// builds the agent again with the same configuration.
 ///
-/// `ureq` follows no redirects (`max_redirects(0)` hands the `3xx` back as an
-/// ordinary response): whether to follow depends on the credentials, the origin
-/// and the body together, which no `ureq` setting expresses, so
-/// [`Transport::redirect`] decides. `RedirectAuthHeaders::SameHost` does not
-/// help, since the redirect from a control proxy to a data proxy is cross-host.
+/// `ureq` accepts no redirect (`max_redirects(0)` returns the `3xx` as a usual
+/// response). The decision uses the credentials, the origin and the body
+/// together, and no `ureq` setting gives that, so [`Transport::redirect`]
+/// decides. `RedirectAuthHeaders::SameHost` does not help, because the redirect
+/// from a control proxy to a heavy proxy goes to a different host.
 ///
-/// `named` is the bundle to trust, [`configured_bundle`] in production, a
-/// parameter so that tests need not write the environment. What cannot be
-/// honoured is handed back rather than failed, since a client is being
-/// constructed; [`Transport::unusable`] reports it. A build without TLS ignores
-/// `named`.
+/// `named` is the bundle to trust: [`configured_bundle`] in production. It is a
+/// parameter so that tests do not write the environment. The function returns
+/// what it cannot apply and gives no error, because this occurs while the
+/// caller builds a client. [`Transport::unusable`] reports it. A build without
+/// TLS ignores `named`.
 #[cfg_attr(not(feature = "tls"), allow(unused_variables))]
 fn build_agent(timeout: Duration, named: Option<&Path>) -> (ureq::Agent, Option<String>) {
     #[allow(unused_mut)]
     let mut builder = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
-        // Keep non-2xx as ordinary responses so the X-YT-Error header can be
-        // read off them.
+        // A response that is not 2xx stays a usual response, so that the client
+        // can read the X-YT-Error header from it.
         .http_status_as_error(false)
-        // This client follows redirects itself, in `Transport::redirect`.
+        // This client decides about redirects, in `Transport::redirect`.
         .max_redirects(0);
 
     #[allow(unused_mut)]
@@ -2112,10 +2206,10 @@ fn build_agent(timeout: Duration, named: Option<&Path>) -> (ureq::Agent, Option<
     (builder.build().into(), refused)
 }
 
-/// The bundle this process was pointed at, read from the environment once.
+/// The bundle that the environment of this process names, read one time.
 ///
-/// [`std::env::var_os`] rather than `var`, so a non-UTF-8 path is not read as
-/// unset. A build without TLS names nothing.
+/// The function uses [`std::env::var_os`] and not `var`, so that a path that is
+/// not UTF-8 does not read as unset. A build without TLS names nothing.
 #[cfg(feature = "tls")]
 fn configured_bundle() -> Option<&'static Path> {
     static NAMED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
@@ -2130,20 +2224,21 @@ fn configured_bundle() -> Option<&'static Path> {
     None
 }
 
-/// Which roots the cluster's certificate is verified against.
+/// The roots against which the client examines the certificate of the cluster.
 ///
-/// `None` leaves `ureq`'s default, the Mozilla bundle compiled in through
-/// `webpki-roots`, which stays the default. Behind a corporate CA there are two
-/// ways, as in the `yt` CLI and the Go SDK: [`CA_BUNDLE`] names a PEM file, and
-/// the `platform-verifier` feature trusts the operating system's store. The
-/// bundle wins when both are set.
+/// `None` keeps the default of `ureq`: the Mozilla bundle that `webpki-roots`
+/// compiles in. That stays the default. For a corporate CA there are two
+/// methods, as in the `yt` CLI and the Go SDK. [`CA_BUNDLE`] names a PEM file.
+/// The `platform-verifier` feature trusts the store of the operating system.
+/// When the two are set, the bundle has priority.
 ///
-/// The configured bundle is parsed once per process, since agents are rebuilt
-/// often ([`Transport::set_timeout`], each transaction). Only success is
-/// cached: a failure, such as a file being rewritten during the first
-/// `Client::new`, is retried on the next construction rather than kept for the
-/// process's life. Any other path, which only tests pass, is parsed on the
-/// spot.
+/// The function parses the configured bundle one time for each process, because
+/// the client builds agents frequently ([`Transport::set_timeout`], each
+/// transaction). The cache keeps only success. An error is, for example, a file
+/// that changes during the first `Client::new`. After an error, the subsequent
+/// construction tries again, and the error does not stay for the life of the
+/// process. The function parses each other path, which only tests pass,
+/// immediately.
 #[cfg(feature = "tls")]
 fn root_certs(named: Option<&Path>) -> Result<Option<ureq::tls::TlsConfig>, String> {
     static CONFIGURED: std::sync::OnceLock<Option<ureq::tls::TlsConfig>> =
@@ -2155,7 +2250,7 @@ fn root_certs(named: Option<&Path>) -> Result<Option<ureq::tls::TlsConfig>, Stri
         }
 
         let roots = roots_for(named)?;
-        // A race is harmless: both threads parsed the same file.
+        // A race causes no damage: the two threads parsed the same file.
         let _ = CONFIGURED.set(roots.clone());
         return Ok(roots);
     }
@@ -2163,29 +2258,29 @@ fn root_certs(named: Option<&Path>) -> Result<Option<ureq::tls::TlsConfig>, Stri
     roots_for(named)
 }
 
-/// The choice itself, split out so a test need not write the process
-/// environment.
+/// The selection itself, in a function of its own so that a test does not write
+/// the environment of the process.
 #[cfg(feature = "tls")]
 fn roots_for(named: Option<&Path>) -> Result<Option<ureq::tls::TlsConfig>, String> {
     match named {
-        // `YT_CA_BUNDLE=` means "turned off", not a file called nothing.
+        // `YT_CA_BUNDLE=` means "off", not a file with an empty name.
         Some(path) if !names_nothing(path) => bundle(path).map(Some),
         _ => Ok(platform_roots()),
     }
 }
 
-/// Whether a variable that is set nevertheless names no file.
+/// Returns `true` if a variable that is set names no file.
 ///
-/// `YT_CA_BUNDLE=` and `YT_CA_BUNDLE="   "` turn it off. A non-UTF-8 path is a
-/// path, not nothing.
+/// `YT_CA_BUNDLE=` and `YT_CA_BUNDLE="   "` set it off. A path that is not
+/// UTF-8 is a path, not an empty value.
 #[cfg(feature = "tls")]
 fn names_nothing(path: &Path) -> bool {
     path.to_str().is_some_and(|text| text.trim().is_empty())
 }
 
-/// What to trust when nothing named a bundle.
+/// The roots to trust when nothing named a bundle.
 ///
-/// `None` is `ureq`'s own default and this crate's: the Mozilla roots.
+/// `None` is the default of `ureq` and of this crate: the Mozilla roots.
 #[cfg(feature = "tls")]
 fn platform_roots() -> Option<ureq::tls::TlsConfig> {
     #[cfg(feature = "platform-verifier")]
@@ -2201,16 +2296,19 @@ fn platform_roots() -> Option<ureq::tls::TlsConfig> {
     None
 }
 
-/// Reads a PEM file into the roots to trust, or says why it could not.
+/// Reads a PEM file into the roots to trust, or gives the cause of the error.
 ///
-/// Refused rather than ignored, naming the file: an unreadable file, one with
-/// no certificates, and one with any `BEGIN CERTIFICATE` block that is not
-/// X.509 ([`is_x509`]). Falling back to the compiled-in roots, or keeping the
-/// blocks that parsed, would end in an `UnknownIssuer` that names neither file
-/// nor variable. `parse_pem` only splits and base64-decodes, and `rustls`
-/// silently drops what it cannot parse, so a `.p7b` under a certificate label
-/// would give an empty root store. See
-/// [TLS](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#tls).
+/// The function does not ignore a bad file. It declines the file and names it.
+/// A bad file is a file that it cannot read or a file with no certificates. A
+/// file with a `BEGIN CERTIFICATE` block that is not X.509 is also a bad file
+/// ([`is_x509`]). A fallback to the compiled-in roots ends in an
+/// `UnknownIssuer` that names no file and no variable. The use of only the
+/// blocks that parsed has the same result.
+///
+/// `parse_pem` only divides the file and decodes base64, and `rustls` discards
+/// what it cannot parse with no report. Thus a `.p7b` with a certificate label
+/// gives an empty root store (refer to
+/// [TLS](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#tls)).
 #[cfg(feature = "tls")]
 fn bundle(path: &Path) -> Result<ureq::tls::TlsConfig, String> {
     use std::io::Read;
@@ -2219,8 +2317,8 @@ fn bundle(path: &Path) -> Result<ureq::tls::TlsConfig, String> {
 
     let shown = path.display();
 
-    // `stat` before `open`: opening a FIFO blocks until someone writes, and
-    // nothing above this can time it out.
+    // `stat` comes before `open`: `open` on a FIFO blocks until a writer
+    // writes, and nothing above this function can stop it with a timeout.
     let found = std::fs::metadata(path)
         .map_err(|e| format!("{CA_BUNDLE} names {shown}, which could not be read: {e}"))?;
 
@@ -2241,7 +2339,7 @@ fn bundle(path: &Path) -> Result<ureq::tls::TlsConfig, String> {
 
     let mut pem = Vec::new();
     std::fs::File::open(path)
-        // The cap again, since the file can grow between the two calls.
+        // The limit again, because the file can grow between the two calls.
         .and_then(|file| file.take(MAX_BUNDLE_BYTES + 1).read_to_end(&mut pem))
         .map_err(|e| format!("{CA_BUNDLE} names {shown}, which could not be read: {e}"))?;
 
@@ -2260,12 +2358,13 @@ fn bundle(path: &Path) -> Result<ureq::tls::TlsConfig, String> {
         match item {
             Ok(PemItem::Certificate(cert)) if is_x509(cert.der()) => certs.push(cert),
             Ok(PemItem::Certificate(_)) => unparsable += 1,
-            // A private key or an unknown section: not a root, and a key and CA
-            // in one file is ordinary.
+            // A private key or an unknown section: not a root. A key and a CA
+            // in one file is usual.
             Ok(_) => {}
-            // Corrupt base64 or a file cut mid-block. Counted, not skipped, so
-            // the roots are never fewer than the file says. Comments and labels
-            // between blocks parse cleanly and do not reach here.
+            // Corrupt base64, or a file cut in the middle of a block. The
+            // function counts it and does not ignore it, so that the roots are
+            // not less than the file gives. Comments and labels between blocks
+            // parse correctly and do not come here.
             Err(why) => {
                 damaged.get_or_insert_with(|| why.to_string());
             }
@@ -2302,21 +2401,22 @@ fn bundle(path: &Path) -> Result<ureq::tls::TlsConfig, String> {
         .build())
 }
 
-/// DER tags, as far as a certificate's skeleton uses them.
+/// DER tags, only those that the skeleton of a certificate uses.
 #[cfg(feature = "tls")]
 mod der {
     pub(super) const INTEGER: u8 = 0x02;
     pub(super) const BIT_STRING: u8 = 0x03;
     pub(super) const SEQUENCE: u8 = 0x30;
-    /// `[0] EXPLICIT`, which is where a certificate's version lives — and where
-    /// it is absent on a v1 one.
+    /// `[0] EXPLICIT`, which contains the version of a certificate. A v1
+    /// certificate does not have it.
     pub(super) const VERSION: u8 = 0xa0;
 }
 
-/// Whether these bytes really are an X.509 certificate.
+/// Returns `true` if these bytes are an X.509 certificate.
 ///
-/// Not a verification or a full parse: only whether `rustls` will find a
-/// certificate here rather than discard it silently ([`bundle`]).
+/// This is not a verification or a full parse. It finds only if `rustls` finds
+/// a certificate in the bytes and does not discard them with no report
+/// ([`bundle`]).
 ///
 /// ```text
 /// Certificate ::= SEQUENCE {
@@ -2325,9 +2425,9 @@ mod der {
 ///     signatureValue       BIT STRING }
 /// ```
 ///
-/// A PKCS#7 `ContentInfo` (a `.p7b`) is a `SEQUENCE` too, but its first member
-/// is an OBJECT IDENTIFIER, not the `tbsCertificate` sequence. The
-/// `tbsCertificate` head is checked as well.
+/// A PKCS#7 `ContentInfo` (a `.p7b`) is also a `SEQUENCE`, but its first member
+/// is an OBJECT IDENTIFIER, not the `tbsCertificate` sequence. The function
+/// also examines the head of the `tbsCertificate`.
 #[cfg(feature = "tls")]
 fn is_x509(der: &[u8]) -> bool {
     let Some((body, after)) = expect(der, der::SEQUENCE) else {
@@ -2350,15 +2450,15 @@ fn is_x509(der: &[u8]) -> bool {
     rest.is_empty() && is_tbs_certificate(tbs)
 }
 
-/// The fixed head of a `TBSCertificate`: an optional version, a serial number,
-/// and five `SEQUENCE`s — signature, issuer, validity, subject and the public
-/// key. What may follow those is optional and version-dependent, and proves
-/// nothing more than they already have.
+/// Examines the fixed head of a `TBSCertificate`: an optional version, a serial
+/// number, and five `SEQUENCE`s (signature, issuer, validity, subject and the
+/// public key). The content after those is optional, changes with the version,
+/// and proves nothing more.
 #[cfg(feature = "tls")]
 fn is_tbs_certificate(tbs: &[u8]) -> bool {
     let after_version = match tlv(tbs) {
         Some((tag, _, rest)) if tag == der::VERSION => rest,
-        // Absent on a v1 certificate, where the serial number comes first.
+        // A v1 certificate has no version, and the serial number comes first.
         _ => tbs,
     };
 
@@ -2376,7 +2476,7 @@ fn is_tbs_certificate(tbs: &[u8]) -> bool {
     true
 }
 
-/// One DER value of the tag asked for: its contents, and what follows it.
+/// One DER value with the requested tag: its contents, and the bytes after it.
 #[cfg(feature = "tls")]
 fn expect(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     match tlv(input) {
@@ -2385,16 +2485,17 @@ fn expect(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
     }
 }
 
-/// Splits one DER tag-length-value off the front of `input`.
+/// Divides one DER tag-length-value from the start of `input`.
 ///
-/// Only what a certificate's skeleton uses: single-byte tags and definite,
-/// minimally encoded lengths. Indefinite and non-minimal lengths are BER, not
-/// DER.
+/// The function accepts only what the skeleton of a certificate uses: tags of
+/// one byte and definite lengths with the minimum encoding. Indefinite lengths
+/// and lengths that are not minimum are BER, not DER.
 #[cfg(feature = "tls")]
 fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let (&tag, rest) = input.split_first()?;
 
-    // The high-tag-number form, which nothing in a certificate's skeleton uses.
+    // The high-tag-number form, which nothing in the skeleton of a certificate
+    // uses.
     if tag & 0x1f == 0x1f {
         return None;
     }
@@ -2404,14 +2505,15 @@ fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
         (usize::from(first), rest)
     } else {
         let count = usize::from(first & 0x7f);
-        // 0x80 is the indefinite form. Four length bytes exceed
-        // `MAX_BUNDLE_BYTES` already.
+        // 0x80, a count of zero, is the indefinite form. The function accepts
+        // a maximum of four length bytes, which is sufficient for a length of
+        // `MAX_BUNDLE_BYTES`.
         if count == 0 || count > 4 {
             return None;
         }
         let (bytes, rest) = rest.split_at_checked(count)?;
-        // A leading zero, or a value the short form would have held, is a
-        // length DER does not spell that way.
+        // A zero at the start, or a value that fits the short form, is not the
+        // DER form of that length.
         if bytes[0] == 0 || (count == 1 && bytes[0] < 0x80) {
             return None;
         }
@@ -2425,9 +2527,9 @@ fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     Some((tag, contents, rest))
 }
 
-/// Refuses an `https://` proxy when the crate was built without TLS.
+/// Declines an `https://` proxy when the crate was built without TLS.
 ///
-/// Otherwise `ureq` reports a connection error that does not name the missing
+/// If not, `ureq` reports a connection error that does not name the missing
 /// feature. The `tls` feature is off in worker builds, so that they
 /// cross-compile to musl without a C toolchain.
 #[cfg(not(feature = "tls"))]
@@ -2445,7 +2547,7 @@ fn tls_unavailable(_base: &str) -> Option<ClientError> {
     None
 }
 
-/// The HTTP verb a command is sent with.
+/// The HTTP verb with which the client sends a command.
 ///
 /// The [HTTP proxy
 /// reference](https://ytsaurus.tech/docs/en/user-guide/proxy/http-reference)
@@ -2454,16 +2556,17 @@ fn tls_unavailable(_base: &str) -> Option<ClientError> {
 /// > If the command has an input data stream, then PUT. If the command is
 /// > mutating, then POST. Otherwise GET.
 ///
-/// Both properties are declared per command in the cluster's driver registry:
-/// `write_table` takes a data stream and is a PUT, `create` mutates and is a
-/// POST, `get` and `get_supported_features` do neither and are GETs. Public
-/// because [`Client::raw_command`](crate::Client::raw_command) cannot choose
-/// for a command it does not know.
+/// The driver registry of the cluster declares the two properties for each
+/// command. `write_table` has a data stream and is a PUT. `create` mutates and
+/// is a POST. `get` and `get_supported_features` do not mutate and have no data
+/// stream, and are GETs. The type is public because
+/// [`Client::raw_command`](crate::Client::raw_command) cannot select the verb
+/// for a command that it does not know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
-    /// A command that neither mutates nor takes an input stream.
+    /// A command that does not mutate and has no input stream.
     Get,
-    /// A mutating command with no input stream — most of API v4.
+    /// A command that mutates and has no input stream: most of API v4.
     Post,
     /// A command with an input data stream: `write_table`, `write_file`.
     Put,
@@ -2476,20 +2579,25 @@ fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Resolves a `Location` against the address the request went to.
+/// Resolves a `Location` against the address of the request.
 ///
-/// Balancers send relative ones (`Location: /api/v4/exists?path=…`), so it is
-/// made absolute before the origin is compared or reported. The forms of [RFC
-/// 3986 §4.2](https://www.rfc-editor.org/rfc/rfc3986#section-4.2), in order: an
-/// absolute URI as is; `//host/path` keeps the scheme; `/path` keeps scheme and
-/// authority; a relative path keeps the request path's directory. A reference
-/// with no path keeps the base's
+/// Balancers send relative values (`Location: /api/v4/exists?path=…`), so the
+/// function makes the value absolute before the client compares or reports the
+/// origin. The forms of [RFC 3986
+/// §4.2](https://www.rfc-editor.org/rfc/rfc3986#section-4.2), in sequence, are:
+///
+/// - An absolute URI stays as it is.
+/// - `//host/path` keeps the scheme.
+/// - `/path` keeps the scheme and the authority.
+/// - A relative path keeps the directory of the request path.
+///
+/// A reference with no path keeps the path of the base
 /// ([§5.3](https://www.rfc-editor.org/rfc/rfc3986#section-5.3)):
 /// `?path=//other` against `/api/v4/exists?path=//tmp` is
-/// `/api/v4/exists?path=//other`, and `#frag` keeps the query too.
+/// `/api/v4/exists?path=//other`, and `#frag` also keeps the query.
 ///
-/// `None` for an empty `Location` or a request address with no `scheme://`: not
-/// a redirect this client acts on.
+/// Returns `None` for an empty `Location` or a request address with no
+/// `scheme://`. The client does not act on such a redirect.
 fn resolve(request: &str, location: &str) -> Option<String> {
     let location = location.trim();
     if location.is_empty() {
@@ -2513,11 +2621,12 @@ fn resolve(request: &str, location: &str) -> Option<String> {
         return Some(format!("{scheme}://{authority}{location}"));
     }
 
-    // The base's path and query; a fragment is never resolved against.
+    // The path and the query of the base. A fragment is not part of the base.
     let base = target.split('#').next().unwrap_or("");
     let path = base.split('?').next().unwrap_or("");
 
-    // A bare fragment keeps the base's query; a query of its own replaces it.
+    // A fragment alone keeps the query of the base. A query replaces the query
+    // of the base.
     if location.starts_with('#') {
         return Some(format!("{scheme}://{authority}{base}{location}"));
     }
@@ -2525,14 +2634,16 @@ fn resolve(request: &str, location: &str) -> Option<String> {
         return Some(format!("{scheme}://{authority}{path}{location}"));
     }
 
-    // Merged with the base path's directory, dropping the old query.
+    // The function merges the location with the directory of the base path, and
+    // discards the query of the base.
     let directory = path.rsplit_once('/').map_or("", |(head, _)| head);
     Some(format!("{scheme}://{authority}{directory}/{location}"))
 }
 
-/// Whether a string begins with a URI scheme — `ALPHA *( ALPHA / DIGIT / "+" /
-/// "-" / "." ) ":"`, and the colon must come before any path, query or
-/// fragment. `//host/x` and `/x:y` are not absolute; `HTTPS://h` is.
+/// Returns `true` if a string starts with a URI scheme:
+/// `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`. The colon must come before
+/// each path, query or fragment. `//host/x` and `/x:y` are not absolute, and
+/// `HTTPS://h` is absolute.
 fn has_scheme(url: &str) -> bool {
     let Some(colon) = url.find(':') else {
         return false;
@@ -2545,13 +2656,15 @@ fn has_scheme(url: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// Whether two absolute URLs share an origin: scheme, host and port.
+/// Returns `true` if two absolute URLs have the same origin: scheme, host and
+/// port.
 ///
-/// What a credential-carrying redirect turns on. Userinfo is not part of an
-/// origin, so `http://real.example.net@evil.example.net/` is
-/// `evil.example.net`. A missing port is the scheme's default: `https://h` and
-/// `https://h:443` are one origin, and `http://h` is another. Fails closed: a
-/// URL that cannot be split is not the same origin as anything.
+/// A redirect that carries credentials uses this result. Userinfo is not part
+/// of an origin, so `http://real.example.net@evil.example.net/` is
+/// `evil.example.net`. A URL with no port has the default port of the scheme:
+/// `https://h` and `https://h:443` are one origin, and `http://h` is a
+/// different origin. The function fails closed: a URL that it cannot divide has
+/// the same origin as no URL.
 fn same_origin(one: &str, other: &str) -> bool {
     match (origin(one), origin(other)) {
         (Some(one), Some(other)) => one == other,
@@ -2565,7 +2678,7 @@ fn origin(url: &str) -> Option<(String, String, u16)> {
     let port = match scheme.as_str() {
         "http" => 80,
         "https" => 443,
-        // No default port for a scheme this client does not speak.
+        // A scheme that this client does not use has no default port.
         _ => return None,
     };
 
@@ -2573,7 +2686,7 @@ fn origin(url: &str) -> Option<(String, String, u16)> {
     let authority = &rest[..end];
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
 
-    // `[::1]:8080` splits at the last colon; `[::1]` has colons and no port.
+    // `[::1]:8080` divides at the last colon. `[::1]` has colons and no port.
     let (host, port) = match host_port.rsplit_once(':') {
         Some((host, given)) if !given.is_empty() && given.bytes().all(|b| b.is_ascii_digit()) => {
             (host, given.parse().ok()?)
@@ -2626,7 +2739,7 @@ mod tests {
 
     #[test]
     fn an_unbound_client_leaves_the_parameters_alone() {
-        // `None` rather than a copy: this is every command's hot path.
+        // `None` and not a copy: this is the hot path of each command.
         let params = map([("path", string("//tmp/out"))]);
         assert!(
             transport(None)
@@ -2639,9 +2752,10 @@ mod tests {
     #[test]
     fn a_command_that_names_a_transaction_keeps_the_one_it_named() {
         // `Transaction::commit` sends `commit_transaction` through a client
-        // bound to that same transaction. Overwriting the parameter here would
-        // still work — but on a *nested* transaction it would commit the child
-        // instead of the parent the caller asked for.
+        // that is bound to that same transaction. If this function overwrites
+        // the parameter, the commit continues to operate. But on a *nested*
+        // transaction it commits the child, not the parent that the caller
+        // named.
         let params = map([("transaction_id", string("the-one-i-meant"))]);
         assert!(
             transport(Some("some-other-one"))
@@ -2653,11 +2767,12 @@ mod tests {
 
     #[test]
     fn a_scheduler_command_is_not_put_in_a_transaction() {
-        // `Transaction` derefs to `Client`, so `tx.wait_for_operation(&id)` is
-        // ordinary usage — and it, plus the three diagnostic calls it makes on
-        // a failure, go to the scheduler, which has no transaction to put them
-        // in. Stamping them survives only as long as the proxy ignores
-        // parameters it does not know.
+        // `Transaction` dereferences to `Client`, so
+        // `tx.wait_for_operation(&id)` is usual. That call, and the three
+        // diagnostic calls that it makes after a failure, go to the scheduler,
+        // which has no transaction for them. A `transaction_id` on them
+        // operates only while the proxy ignores parameters that it does not
+        // know.
         let params = map([("operation_id", string("1-2-3-4"))]);
         let bound = transport(Some("3-5d231-10001-db88"));
 
@@ -2694,8 +2809,8 @@ mod tests {
             );
         }
 
-        // A transaction named in the parameters is the caller's choice: a
-        // sticky tablet transaction, say, which the proxy can find.
+        // A transaction in the parameters is the selection of the caller: for
+        // example a sticky tablet transaction, which the proxy can find.
         let named = map([
             ("path", string("//tmp/t")),
             ("transaction_id", string("the-one-i-meant")),
@@ -2707,7 +2822,8 @@ mod tests {
                 .is_none()
         );
 
-        // Neighbours that are not resolved in the sticky pool are stamped.
+        // Related commands that the proxy does not resolve in the sticky pool
+        // get the transaction.
         for command in ["trim_rows", "mount_table", "read_table"] {
             assert!(
                 bound
@@ -2748,10 +2864,10 @@ mod tests {
         );
     }
 
-    /// A real self-signed CA, generated for these tests with `openssl req
-    /// -x509`. A made-up base64 blob would parse just as well — the PEM reader
-    /// only splits sections — but then the fixture would prove nothing about
-    /// the shape of the thing an installation would actually hand us.
+    /// A real self-signed CA, made for these tests with `openssl req -x509`. An
+    /// invented base64 blob also parses, because the PEM reader only divides
+    /// sections. But such a fixture proves nothing about the form of the file
+    /// that an installation gives.
     #[cfg(feature = "tls")]
     const CA_PEM: &str = "\
 -----BEGIN CERTIFICATE-----
@@ -2775,9 +2891,9 @@ pN1M6UxJFatwx23InC/jVPR6wBu5h1SyCjIxuW/j8pgriTm8wR3XaTly49j6VQDH
 -----END CERTIFICATE-----
 ";
 
-    /// The key half of a pair. A file holding only this is the mistake the
-    /// empty-parse refusal is for: it is PEM, it is a well-formed section, and
-    /// it contains no root to trust.
+    /// The key part of a pair. A file with only this key is the error that the
+    /// refusal of an empty parse is for. The file is PEM and a correctly formed
+    /// section, and it contains no root to trust.
     #[cfg(feature = "tls")]
     const KEY_PEM: &str = "\
 -----BEGIN PRIVATE KEY-----
@@ -2787,15 +2903,15 @@ B7b7J0xB2R7nPBn3+4PRz/35FJrHFmNkKD47D6ZMldYk7ykxNLNBGzIU
 -----END PRIVATE KEY-----
 ";
 
-    /// The same self-signed CA as [`CA_PEM`], turned into a PKCS#7 `.p7b` with
+    /// The same self-signed CA as [`CA_PEM`], changed into a PKCS#7 `.p7b` with
     /// `openssl crl2pkcs7 -nocrl -certfile ca.pem -outform DER` and then
-    /// base64-armoured under a `CERTIFICATE` label — which is what a Windows
-    /// export converted by hand actually looks like.
+    /// armored in base64 with a `CERTIFICATE` label. A Windows export that a
+    /// person converts manually has this form.
     ///
-    /// Genuine, not hand-waved: it decodes, it is well-formed DER, and it is a
-    /// `ContentInfo` rather than a `Certificate`. `parse_pem` takes it, `rustls`
-    /// drops it without a word, and the root store that comes out is empty.
-    /// That is the whole defect, in one constant.
+    /// The constant is authentic: it decodes, it is correctly formed DER, and
+    /// it is a `ContentInfo`, not a `Certificate`. `parse_pem` accepts it,
+    /// `rustls` discards it with no report, and the root store is then empty.
+    /// This one constant shows the full defect.
     #[cfg(feature = "tls")]
     const REARMOURED_P7B: &str = "\
 -----BEGIN CERTIFICATE-----
@@ -2820,13 +2936,13 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 -----END CERTIFICATE-----
 ";
 
-    /// A file in the temp directory, removed when the test is done with it.
+    /// A file in the temporary directory, removed when the test is done.
     ///
-    /// `YT_CA_BUNDLE` names a path, so the thing under test reads one; there is
-    /// nothing to inject. The name carries a
+    /// `YT_CA_BUNDLE` names a path, so the code that the test examines reads a
+    /// path, and there is nothing to inject. The name has a
     /// [`unique::word`](crate::unique::word) because the test binary runs its
-    /// tests in threads, and two of these writing one path would be two tests
-    /// reading each other's bundle.
+    /// tests in threads. If two of these write one path, each of the two tests
+    /// reads the bundle of the other.
     #[cfg(feature = "tls")]
     struct TempPem(std::path::PathBuf);
 
@@ -2843,7 +2959,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             &self.0
         }
 
-        /// The path as the refusals spell it, for asserting they name it.
+        /// The path as the refusals write it, to assert that they name it.
         fn shown(&self) -> String {
             self.0.display().to_string()
         }
@@ -2859,9 +2975,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_bundle_becomes_the_roots_and_its_private_key_is_left_alone() {
-        // Two certificates and a key in one file: the shape of
-        // `/etc/ssl/certs/ca-certificates.crt` next to a deployment that keeps
-        // everything in one PEM. Only the certificates are roots.
+        // Two certificates and a key in one file: the form of
+        // `/etc/ssl/certs/ca-certificates.crt` together with a deployment that
+        // keeps all items in one PEM. Only the certificates are roots.
         let file = TempPem::new(&format!("{CA_PEM}{KEY_PEM}{CA_PEM}"));
         let config = bundle(file.path()).expect("a bundle with certificates in it");
 
@@ -2874,9 +2990,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_bundle_that_parses_to_nothing_is_refused() {
-        // Not "and then we quietly used Mozilla's roots": that answers a
-        // deliberate request with `UnknownIssuer`, which is the failure the
-        // variable exists to end, and names neither the file nor the reason.
+        // A silent use of the Mozilla roots is not correct. It answers a
+        // deliberate request with `UnknownIssuer`, which names no file and no
+        // cause. The variable is there to stop that error.
         for (what, contents) in [
             ("a key and no certificate", KEY_PEM),
             ("an empty file", ""),
@@ -2894,12 +3010,13 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_pkcs7_bundle_wearing_a_certificate_label_is_refused() {
-        // The headline defect. PEM is an envelope: `parse_pem` splits and
-        // base64-decodes and checks nothing, and `rustls` then discards what it
-        // cannot parse *in silence* — so this was accepted, the root store came
-        // out empty, and every request failed `UnknownIssuer` naming neither
-        // the file nor the variable. Which is precisely the outcome
-        // `YT_CA_BUNDLE` exists to end, arrived at through `YT_CA_BUNDLE`.
+        // The primary defect. PEM is an envelope: `parse_pem` divides and
+        // decodes base64 and examines nothing, and `rustls` then discards what
+        // it cannot parse *with no report*. Without the check, the client
+        // accepts this file and the root store is empty. Each request then
+        // gives an `UnknownIssuer` that names no file and no variable.
+        // `YT_CA_BUNDLE` is there to stop that result, and here the result
+        // comes through `YT_CA_BUNDLE`.
         let file = TempPem::new(REARMOURED_P7B);
         let refusal = bundle(file.path()).expect_err("a PKCS#7 blob is not a certificate");
 
@@ -2912,10 +3029,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn one_good_certificate_does_not_excuse_the_rest_of_the_file() {
-        // The truncation case: a real root beside two blocks that are not
-        // certificates. Accepting it would silently trust one third of what the
-        // caller wrote down, and the request that then failed would blame the
-        // cluster.
+        // The truncation case: a real root together with two blocks that are
+        // not certificates. If the client accepts the file, it trusts one third
+        // of what the caller wrote and gives no report. The request that then
+        // fails blames the cluster.
         let file = TempPem::new(&format!("{CA_PEM}{REARMOURED_P7B}{REARMOURED_P7B}"));
         let refusal = bundle(file.path()).expect_err("two blocks are not certificates");
 
@@ -2926,14 +3043,14 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_block_that_did_not_survive_the_envelope_refuses_the_file_too() {
-        // The other half of the same truncation: a section that never decodes
-        // at all. `parse_pem` yields `Err` for it and the roots that did parse
-        // are still perfectly good — which is exactly the trap, because a store
-        // that is quietly shorter than the file fails later, as `UnknownIssuer`
-        // against a cluster that is not at fault.
+        // The other part of the same truncation: a section that does not
+        // decode. `parse_pem` gives `Err` for it, and the roots that parsed are
+        // good. That is the trap. A store that is shorter than the file, with
+        // no report, fails subsequently as `UnknownIssuer` against a cluster
+        // that is not the cause.
         //
-        // Ordinary bundles do not land here: a leading comment or a label
-        // between blocks parses without complaint. Only damage does.
+        // Usual bundles do not come here: a comment at the start or a label
+        // between blocks parses with no error. Only damage comes here.
         for (what, body) in [
             (
                 "corrupt base64",
@@ -2960,10 +3077,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_bundle_larger_than_any_bundle_is_refused_rather_than_held() {
-        // Sized, not written: the cap is read off the file's metadata, so the
-        // bytes are never touched — which is the whole point. A 512 MB file
-        // cost 18.7 s and 1.27 GB of resident memory before this, for something
-        // that was never going to parse.
+        // The test sets the size and does not write the bytes. The code reads
+        // the size from the metadata of the file, so it does not read the
+        // bytes. The limit is there for that. Without the limit, a 512 MB file
+        // used 18.7 s and 1.27 GB of resident memory, and then did not parse.
         let file = TempPem::new("");
         std::fs::OpenOptions::new()
             .write(true)
@@ -2981,11 +3098,11 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_bundle_that_is_not_a_regular_file_is_refused_rather_than_read() {
-        // A directory, and by the same check a FIFO — which is the one that
-        // matters: opening a named pipe for reading blocks until someone writes
-        // to it, `Client::new` is infallible, and the client's global timeout
-        // covers requests rather than files. Nothing above this would ever have
-        // ended the wait.
+        // A directory, and by the same check a FIFO, which is the important
+        // one. An open of a named pipe for a read blocks until a writer writes
+        // to it. `Client::new` cannot return an error, and the global timeout
+        // of the client applies to requests and not to files. Nothing above
+        // this check stops the wait.
         let refusal = bundle(&std::env::temp_dir()).expect_err("a directory is not a bundle");
 
         assert!(refusal.contains(CA_BUNDLE), "{refusal}");
@@ -2995,11 +3112,12 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_bundle_beats_whatever_the_build_would_have_trusted() {
-        // The precedence, and the whole reason the feature is not simply
-        // "trust the OS": a bundle is the more specific answer and the one the
-        // caller went out of their way to give. With `platform-verifier` off
-        // this says the bundle beats the Mozilla roots; with it on, that it
-        // beats the platform verifier too, which is the case worth pinning.
+        // The precedence. It is also the cause for which the feature is not
+        // only "trust the OS". A bundle is the more accurate answer, and the
+        // caller gave it deliberately. With `platform-verifier` off, this shows
+        // that the client uses the bundle and not the Mozilla roots. With
+        // `platform-verifier` on, the client also uses the bundle and not the
+        // platform verifier, which is the important case to pin.
         let file = TempPem::new(CA_PEM);
         let chosen = roots_for(Some(file.path()))
             .expect("a readable bundle")
@@ -3012,21 +3130,22 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         );
     }
 
-    /// `heavy_base` under the default rules — a name may not leave the domain.
+    /// `heavy_base` with the default rules: a name cannot go out of the domain.
     fn routed(configured: &str, host: &str) -> Option<String> {
         heavy_base(configured, host, &HeavyHosts::SameDomain).ok()
     }
 
-    /// `heavy_base` with the domain rule relaxed.
+    /// `heavy_base` without the domain rule.
     fn routed_anywhere(configured: &str, host: &str) -> Option<String> {
         heavy_base(configured, host, &HeavyHosts::Anywhere).ok()
     }
 
     #[test]
     fn a_host_from_the_cluster_keeps_the_scheme_it_was_reached_by() {
-        // `/hosts` answers with names, not URLs. A cluster reached over TLS
-        // serves heavy commands over TLS; one reached over plain HTTP — a
-        // local install, a tunnel — would refuse the handshake.
+        // `/hosts` answers names, not URLs. A cluster that the client connects
+        // to through TLS serves heavy commands through TLS. A cluster that the
+        // client connects to through HTTP without TLS (a local installation, a
+        // tunnel) does not accept the handshake.
         assert_eq!(
             routed("https://cluster.example.net", "n0132-sas.example.net"),
             Some("https://n0132-sas.example.net".to_owned())
@@ -3035,7 +3154,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             routed("http://cluster.example.net", "n0132-sas.example.net"),
             Some("http://n0132-sas.example.net".to_owned())
         );
-        // A port of its own travels with the name.
+        // A name with a port keeps its port.
         assert_eq!(
             routed(
                 "http://cluster.example.net:8000",
@@ -3043,10 +3162,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             ),
             Some("http://n0132-sas.example.net:9013".to_owned())
         );
-        // And the configured one carries through when the name has none, which
-        // is the usual case: the coordinator lists bare host names unless its
-        // `ShowPorts` config says otherwise, and a cluster reached at :8000 has
-        // no reason to think its heavy proxies answer on 80.
+        // A name with no port gets the configured port, which is the usual
+        // case. The coordinator lists host names with no port unless its
+        // `ShowPorts` configuration changes that. For a cluster at :8000, there
+        // is no cause to think that its heavy proxies answer on 80.
         assert_eq!(
             routed("http://cluster.example.net:8000", "n0132-sas.example.net"),
             Some("http://n0132-sas.example.net:8000".to_owned())
@@ -3060,11 +3179,11 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_named_bundle_that_will_not_parse_refuses_the_choice_itself() {
-        // `roots_for` is where the fall-through would hide: turning
-        // `bundle(path).map(Some)` into `Ok(bundle(path).ok())` makes an
-        // unreadable bundle mean "nothing was named", which is Mozilla's roots
-        // and the silent `UnknownIssuer` all over again. It is also, verbatim,
-        // what the patch proposed in the issue did.
+        // `roots_for` is where the fallback can hide. If
+        // `bundle(path).map(Some)` becomes `Ok(bundle(path).ok())`, a bundle
+        // that the client cannot read means "nothing was named". The result is
+        // the Mozilla roots and the `UnknownIssuer` with no report again. The
+        // patch that the issue proposed did this, word for word.
         let file = TempPem::new(KEY_PEM);
         let refusal = roots_for(Some(file.path())).expect_err("a key is not a root");
 
@@ -3075,22 +3194,22 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_variable_that_names_nothing_is_not_a_bundle() {
-        // `export YT_CA_BUNDLE=` is how a shell profile turns one off. Read as
-        // a path it would be a refusal on every request.
+        // `export YT_CA_BUNDLE=` is how a shell profile sets a bundle off. If
+        // the client reads it as a path, each request gives a refusal.
         for named in [None, Some(Path::new("")), Some(Path::new("   "))] {
             let chosen = roots_for(named).expect("no bundle was named");
             let roots = chosen.as_ref().map(ureq::tls::TlsConfig::root_certs);
 
-            // With `platform-verifier` on, an unset variable is what asks for
-            // the operating system's own trust store.
+            // With `platform-verifier` on, an unset variable asks for the trust
+            // store of the operating system.
             #[cfg(feature = "platform-verifier")]
             assert!(
                 matches!(roots, Some(ureq::tls::RootCerts::PlatformVerifier)),
                 "{roots:?}"
             );
 
-            // Without it, nothing is configured at all and `ureq` keeps the
-            // Mozilla bundle it compiles in.
+            // Without it, nothing is configured and `ureq` keeps the Mozilla
+            // bundle that it compiles in.
             #[cfg(not(feature = "platform-verifier"))]
             assert!(roots.is_none(), "{roots:?}");
         }
@@ -3098,13 +3217,13 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_hosts_answer_cannot_send_the_token_somewhere_else() {
-        // The `/hosts` body decides where every heavy command goes, and a heavy
-        // command carries the caller's OAuth token, so on a plain-http base,
-        // forging this body is exactly as easy as forging a `Location` header,
-        // which this client already refuses to follow.
+        // The `/hosts` body decides where each heavy command goes, and a heavy
+        // command carries the OAuth token of the caller. Thus, on a base with
+        // HTTP and no TLS, a forged body is as easy as a forged `Location`
+        // header. This client does not accept such a redirect.
 
         // 1. The scheme downgrade. `http://n0132` from an `https://` client
-        //    would strip TLS and put the token on the wire in cleartext.
+        //    removes TLS and puts the token on the wire in cleartext.
         assert_eq!(routed("https://cluster.example.net", "http://n0132"), None);
         assert_eq!(
             routed("https://cluster.example.net", "https://n0132.example.net"),
@@ -3112,8 +3231,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "a name that spells its own scheme is not a name"
         );
 
-        // 2. The userinfo trick. `real@evil` is a URL whose *host* is `evil`
-        //    and whose reassuring half is thrown away by every parser.
+        // 2. The userinfo trick. `real@evil` is a URL with the *host* `evil`.
+        //    Each parser discards the part that looks safe.
         assert_eq!(
             routed(
                 "https://cluster.example.net",
@@ -3122,8 +3241,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             None
         );
 
-        // 3. A path, a query or a fragment: none of them belongs in a host
-        //    name, and each is a way to make one read as another.
+        // 3. A path, a query or a fragment. Not one of them belongs in a host
+        //    name, and each can make one name read as a different name.
         for shape in [
             "n0132.example.net/../../evil",
             "n0132.example.net/api",
@@ -3141,15 +3260,15 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             );
         }
 
-        // Padding around the name is normalised rather than refused, which is
-        // what makes the empty entries above empty.
+        // The client normalizes padding around the name and does not decline
+        // the name. For that cause the empty entries above are empty.
         assert_eq!(
             routed("https://cluster.example.net", " \tn0132.example.net\n"),
             Some("https://n0132.example.net".to_owned())
         );
 
-        // 4. Somewhere else entirely. The name has to sit under the domain of
-        //    the address the caller chose.
+        // 4. A fully different location. The name must be in the domain of the
+        //    address that the caller selected.
         for elsewhere in [
             "n0132-sas.somewhere-else.net",
             "cluster.example.net.evil.com",
@@ -3177,11 +3296,11 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn the_variable_is_spelled_the_way_the_documentation_spells_it() {
-        // The one assertion that is about the name rather than about what the
-        // name does. Everything else here compares against the constant, so
-        // renaming its *value* would leave the suite green and the crate
-        // reading a variable nobody sets — the README, the crate docs, the
-        // CHANGELOG and the `yt` CLI all say `YT_CA_BUNDLE`.
+        // The one assertion that is about the name and not about what the name
+        // does. All other tests compare against the constant. Thus a change of
+        // its *value* keeps the tests green while the crate reads a variable
+        // that nobody sets. The README, the crate documentation, the CHANGELOG
+        // and the `yt` CLI all write `YT_CA_BUNDLE`.
         assert_eq!(CA_BUNDLE, "YT_CA_BUNDLE");
 
         let missing = std::env::temp_dir().join("ytsaurus-rs-no-such-bundle.pem");
@@ -3192,9 +3311,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_named_bundle_reaches_the_agent_that_is_built_from_it() {
-        // The other half of the chain: `roots_for` choosing correctly is worth
-        // nothing if `build_agent` drops the answer on the floor. Nothing else
-        // reads the agent's own configuration back.
+        // The other part of the chain: a correct selection in `roots_for` has
+        // no value if `build_agent` discards the answer. Nothing else reads
+        // back the configuration of the agent.
         let file = TempPem::new(CA_PEM);
         let (agent, refused) = build_agent(Duration::from_secs(1), Some(file.path()));
 
@@ -3211,7 +3330,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn the_domain_a_discovered_host_has_to_share() {
-        // The configured host itself, and anything under its parent domain.
+        // The configured host itself, and each name in its parent domain.
         assert!(same_domain("cluster.example.net", "cluster.example.net"));
         assert!(same_domain("cluster.example.net", "n0132-sas.example.net"));
         assert!(same_domain(
@@ -3222,8 +3341,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         // Case is not part of a host name.
         assert!(same_domain("Cluster.Example.NET", "n0132-sas.example.net"));
 
-        // Never below two labels, or a client pointed at `example.net` would
-        // follow anything at all under `.net`.
+        // Never less than two labels. If not, a client configured with
+        // `example.net` accepts each name in `.net`.
         assert!(!same_domain("example.net", "n0132-sas.other.net"));
         assert!(same_domain("example.net", "n0132-sas.example.net"));
 
@@ -3233,45 +3352,45 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert!(!same_domain("10.0.0.7", "n0132-sas.example.net"));
         assert!(!same_domain("cluster.example.net", "10.0.0.7"));
 
-        // Suffix, not substring: the trap this rule exists to avoid.
+        // Suffix, not substring: this rule is there to prevent that trap.
         assert!(!same_domain("cluster.example.net", "evil-example.net"));
         assert!(!same_domain("cluster.example.net", "example.net.evil.com"));
     }
 
     #[test]
     fn a_bare_cluster_name_is_matched_as_a_label_and_not_as_a_domain() {
-        // `YT_PROXY=hume` — a cluster name with no dots — is the ordinary
-        // spelling, and `Transport::new` supports it on purpose. It has no
-        // leftmost label to take off, so the parent-domain rule degenerated to
-        // "the name itself" and refused the real answer of a real installation:
-        // `["n0008-sas.hume.yt.example.net"]` was declined in full, the state
-        // settled as "this cluster has no heavy proxies" until the next
-        // refresh interval, leaving the operator with a control proxy's refusal
+        // `YT_PROXY=hume`, a cluster name with no dots, is the usual form, and
+        // `Transport::new` accepts it deliberately. It has no leftmost label to
+        // remove. With only the parent-domain rule, the domain is "the name
+        // itself", and the client declines the real answer of a real
+        // installation: `["n0008-sas.hume.yt.example.net"]` in full. The state
+        // is then "this cluster has no heavy proxies" until the subsequent
+        // refresh interval. The operator gets the refusal of a control proxy
         // and nothing to connect it to.
         assert!(same_domain("hume", "n0008-sas.hume.yt.example.net"));
-        // The documentation's own example shape, which is the same rule.
+        // The form of the example in the documentation, which is the same rule.
         assert!(same_domain("cluster-name", "n0008-sas.cluster-name"));
-        // And Kubernetes, where a service addressed by its short name answers
-        // with the fully qualified one.
+        // And Kubernetes, where a service that the client addresses by its
+        // short name answers with the fully qualified name.
         assert!(same_domain(
             "yt-http-proxy",
             "yt-http-proxy-0.yt-http-proxy.yt.svc.cluster.local"
         ));
 
-        // Not the leftmost label, which is where the *proxy's* own name goes:
-        // a name that puts the cluster's name there is claiming to be the
-        // cluster, in somebody else's zone.
+        // Not the leftmost label, which is the position of the name of the
+        // *proxy*. A name with the cluster name in that position claims to be
+        // the cluster, in the zone of a different owner.
         assert!(!same_domain("hume", "hume.evil.com"));
-        // A whole label, not a prefix of one.
+        // A full label, not a prefix of one.
         assert!(!same_domain("hume", "n0008-sas.humeier.yt.example.net"));
         assert!(!same_domain("hume", "evil.com"));
-        // The configured name itself is still the configured name.
+        // The rule also admits the configured name itself.
         assert!(same_domain("hume", "hume"));
 
-        // And through `heavy_base`, which is where the base URL
-        // `Transport::new` builds for a bare name meets the rule: `Client::new
-        // ("hume")` is `https://hume`, and the answer above is what a real
-        // installation returns for it.
+        // And through `heavy_base`, where the base URL that `Transport::new`
+        // builds for a name with no dot meets the rule. `Client::new("hume")`
+        // is `https://hume`, and the answer above is what a real installation
+        // returns for it.
         assert_eq!(
             routed("https://hume", "n0008-sas.hume.yt.example.net"),
             Some("https://n0008-sas.hume.yt.example.net".to_owned())
@@ -3281,10 +3400,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_bundle_the_agent_could_not_honour_is_carried_out_of_the_constructor() {
-        // `build_agent` has no `Result` to fail into, so the one thing it must
-        // do with a refusal is hand it back. Swallowing it — `Err(_) => {}` —
-        // leaves a client that looks built, trusts Mozilla's roots, and never
-        // mentions the file it was told to use.
+        // `build_agent` has no `Result` for an error, so it must return a
+        // refusal. If it discards the refusal (`Err(_) => {}`), the client
+        // looks built, trusts the Mozilla roots, and does not name the file
+        // that the caller gave.
         let file = TempPem::new(KEY_PEM);
         let (_, refused) = build_agent(Duration::from_secs(1), Some(file.path()));
 
@@ -3310,8 +3429,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert!(is_x509(der(CA_PEM).der()));
         assert!(!is_x509(der(REARMOURED_P7B).der()));
 
-        // Nothing, a truncated certificate, and one with a byte glued on the
-        // end — the three ways a length can lie.
+        // An empty input, a truncated certificate, and a certificate with one
+        // more byte at the end. These are the three types of incorrect length.
         let good = der(CA_PEM);
         assert!(!is_x509(&[]));
         assert!(!is_x509(&good.der()[..good.der().len() - 1]));
@@ -3321,17 +3440,18 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     #[cfg(feature = "tls")]
     fn a_refused_bundle_is_reported_instead_of_the_first_request() {
-        // The refusal is discovered while the agent is being built, where
-        // there is nothing to fail; it waits here for something that is.
+        // The client finds the refusal while it builds the agent, where no
+        // operation can return an error. The refusal waits here for one that
+        // can.
         let mut transport =
             Transport::new("https://cluster.example.net", None, Duration::from_secs(1));
         transport.tls_refused = Some("YT_CA_BUNDLE names /etc/no-such-file".to_owned());
 
         let error = transport.unusable(&transport.base).expect("a refusal");
         assert!(matches!(error, ClientError::Config(_)), "{error}");
-        // And against the address a heavy command would actually be dialled
-        // at: a discovered https:// heavy proxy is refused by the same
-        // bundle, a plain-http one is not.
+        // And against the address that the client connects to for a heavy
+        // command. The same bundle declines a discovered https:// heavy proxy,
+        // and does not decline one with HTTP and no TLS.
         assert!(
             transport
                 .unusable("https://n0132-sas.example.net")
@@ -3343,24 +3463,24 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_refused_bundle_does_not_stop_a_cluster_reached_over_plain_http() {
-        // No handshake, so nothing the bundle would have configured. A stale
-        // variable in a shell profile is not a reason to refuse a local
-        // cluster.
+        // There is no handshake, so the bundle configures nothing. A variable
+        // in a shell profile that is out of date is not a cause to decline a
+        // local cluster.
         let mut transport = transport(None);
         transport.tls_refused = Some("YT_CA_BUNDLE names /etc/no-such-file".to_owned());
 
         assert!(transport.unusable(&transport.base).is_none());
     }
 
-    /// A transport that must refuse every request before it opens a socket,
-    /// in **either** feature configuration.
+    /// A transport that must decline each request before it opens a socket, in
+    /// **each of the two** feature configurations.
     ///
-    /// With `tls` on that is a `YT_CA_BUNDLE` that could not be honoured; with
-    /// it off, an `https://` proxy in a build that has no handshake at all.
-    /// Both are [`Transport::unusable`], which is the thing the two tests below
-    /// pin — and the base is a closed port on the loopback so that a
-    /// `Transport` which *did* reach the network fails fast and loudly rather
-    /// than resolving a name that might exist.
+    /// With `tls` on, the cause is a `YT_CA_BUNDLE` that the client cannot
+    /// apply. With `tls` off, the cause is an `https://` proxy in a build that
+    /// has no handshake. The two are [`Transport::unusable`], which the two
+    /// tests below pin. The base is a closed port on the loopback. Thus a
+    /// `Transport` that *does* get to the network fails fast and clearly, and
+    /// does not resolve a name that is possibly there.
     fn cannot_send() -> Transport {
         let mut transport = Transport::new("https://127.0.0.1:1", None, Duration::from_millis(250));
         transport.set_retries(RetryPolicy::none().quiet());
@@ -3373,11 +3493,11 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_command_is_refused_before_a_socket_is_opened() {
-        // `dispatch` is the seam every command goes through — `send`, `open`
-        // and `upload` all reach it — so its guard is the one that decides
-        // whether an unusable transport explains itself or fails at the
-        // handshake with a sentence about the network. Removing it leaves the
-        // suite green today; this is what says otherwise.
+        // `dispatch` is the point through which each command goes: `send`,
+        // `open` and `upload` all call it. Its guard decides if an unusable
+        // transport gives its cause, or fails at the handshake with a sentence
+        // about the network. Without this test, the other tests stay green when
+        // an edit removes the guard.
         let transport = cannot_send();
         let error = transport
             .dispatch(
@@ -3395,9 +3515,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn the_hosts_lookup_is_refused_before_a_socket_is_opened() {
-        // `/hosts` is not a command and gets its request built by hand, which
-        // is how it once came to carry no token; the guard is one of the four
-        // things `fetch` exists to stop it missing again.
+        // `/hosts` is not a command, and `fetch` builds its request manually.
+        // For that cause the request carried no token at one time. The guard is
+        // one of the four items that `fetch` makes sure the request has.
         let error = cannot_send()
             .fetch("/hosts", "hosts")
             .expect_err("a transport that cannot be used");
@@ -3407,10 +3527,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn an_installation_that_really_does_answer_elsewhere_can_say_so() {
-        // The opt-in, for a cluster fronted by a vanity address or one whose
-        // data proxies live under a separate zone. It relaxes the domain and
-        // nothing else: the scheme still comes from the configured address, and
-        // a name carrying furniture is still not a name.
+        // The opt-in, for a cluster behind a vanity address, or one with heavy
+        // proxies in a different zone. It removes the domain rule and nothing
+        // else. The scheme continues to come from the configured address, and a
+        // name with other URL parts is not a name.
         assert_eq!(
             routed_anywhere(
                 "https://cluster.example.net",
@@ -3430,9 +3550,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             ),
             None
         );
-        // Nor about blank entries. With the domain rule relaxed, this is the
-        // only thing standing between an empty name and the base URL
-        // `https://:8000`.
+        // And not about empty entries. Without the domain rule, this check is
+        // the only item between an empty name and the base URL `https://:8000`.
         for blank in ["", "   ", "\t\n"] {
             assert_eq!(
                 routed_anywhere("https://cluster.example.net:8000", blank),
@@ -3444,11 +3563,11 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_list_written_out_by_hand_is_the_third_answer() {
-        // The domain rule is a typo guard, not a boundary: on a shared platform
-        // a parent domain is shared with every other tenant. A list somebody
-        // wrote on purpose is the version that is a boundary — and the only
-        // cure for a domain rule that misses by one label that is not "take the
-        // rule away entirely".
+        // The domain rule is a guard against an incorrectly typed name, not a
+        // boundary: on a shared platform, each other tenant shares the parent
+        // domain. A list that a person wrote deliberately is the boundary. It
+        // is also the only correction for a domain rule that is incorrect by
+        // one label, other than to remove the rule fully.
         let only = HeavyHosts::Only(vec![
             "n0132-sas.somewhere-else.net".to_owned(),
             "n0133-sas.somewhere-else.net:9013".to_owned(),
@@ -3463,8 +3582,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             Ok("https://n0132-sas.somewhere-else.net:8443".to_owned()),
             "a listed name outside the domain is still allowed"
         );
-        // Case is not part of a host name, and a port is compared only where
-        // both sides name one — `/hosts` usually names none.
+        // Case is not part of a host name, and the comparison includes a port
+        // only where the two sides name one. `/hosts` usually names none.
         assert_eq!(
             heavy_base(
                 "https://cluster.example.net:8443",
@@ -3491,8 +3610,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             Err(Declined::Elsewhere),
             "a port both sides name has to be the same port"
         );
-        // Everything else is refused, including a name the domain rule would
-        // have allowed: this narrows, it does not widen.
+        // The client declines each other name, also a name that the domain rule
+        // permits: the list makes the set smaller and not larger.
         assert_eq!(
             heavy_base(
                 "https://cluster.example.net",
@@ -3506,7 +3625,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             Err(Declined::Malformed),
             "a list is about which names, not about what a name may look like"
         );
-        // An empty list admits nothing, which is a way of turning routing off.
+        // An empty list admits nothing, which is a method to set routing off.
         assert_eq!(
             heavy_base(
                 "https://cluster.example.net",
@@ -3519,11 +3638,11 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_named_domain_widens_the_rule_without_removing_it() {
-        // The shape a large installation has: the cluster is addressed as
-        // `cluster.example.net` and
-        // `/hosts` answers seventy-nine names under `proxy-zone.net`. The two
-        // settings that existed were writing all seventy-nine down — stale the
-        // moment one rotates — and taking the rule away.
+        // The form of a large installation: the address of the cluster is
+        // `cluster.example.net` and `/hosts` answers seventy-nine names in
+        // `proxy-zone.net`. The two other settings are to write all
+        // seventy-nine names, which are out of date when one name rotates, and
+        // to remove the rule.
         let under = HeavyHosts::Under {
             domains: vec!["proxy-zone.net".to_owned()],
             ignored: Vec::new(),
@@ -3534,24 +3653,24 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             heavy_base(configured, "n0132-sas.rack7.proxy-zone.net", &under),
             Ok("https://n0132-sas.rack7.proxy-zone.net".to_owned())
         );
-        // Case is not part of a host name here either.
+        // Case is not part of a host name here also.
         assert_eq!(
             heavy_base(configured, "N0133-SAS.rack7.PROXY-ZONE.net", &under),
             Ok("https://N0133-SAS.rack7.PROXY-ZONE.net".to_owned())
         );
-        // The domain itself, not only what is under it.
+        // The domain itself, not only the names in it.
         assert_eq!(
             heavy_base(configured, "proxy-zone.net", &under),
             Ok("https://proxy-zone.net".to_owned())
         );
-        // It widens rather than replaces: the configured address's own domain
-        // still admits its own proxies.
+        // It adds to the rule and does not replace it: the domain of the
+        // configured address continues to admit its own proxies.
         assert_eq!(
             heavy_base(configured, "n0008-sas.example.net", &under),
             Ok("https://n0008-sas.example.net".to_owned())
         );
-        // And it is still a rule. A neighbour that only looks like the domain
-        // is not under it, and everything else is where it was.
+        // And it stays a rule. A name that only looks like the domain is not in
+        // it, and the result for each other name does not change.
         for elsewhere in [
             "proxy-zone.net.evil.com",
             "evil-proxy-zone.net",
@@ -3563,14 +3682,14 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
                 "{elsewhere}"
             );
         }
-        // A name that is not a name is refused before any of this: naming a
-        // domain says which hosts, not what a host may look like.
+        // The client declines a name that is not a name before all of this. A
+        // named domain gives which hosts, not the permitted form of a host.
         assert_eq!(
             heavy_base(configured, "http://n0132-sas.rack7.proxy-zone.net", &under),
             Err(Declined::Malformed)
         );
-        // An empty list is exactly the default, so a variable set to nothing
-        // cannot quietly widen anything.
+        // An empty list is the same as the default, so a variable with an empty
+        // value cannot make the rule larger with no report.
         assert_eq!(
             heavy_base(
                 configured,
@@ -3586,9 +3705,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_refusal_names_the_domains_that_were_added() {
-        // The refusal is the whole of what an operator has to work from, and
-        // one that named only the configured address would read as though the
-        // list had been ignored.
+        // The refusal is all the information that an operator has. A refusal
+        // that names only the configured address reads as if the client ignored
+        // the list.
         let under = HeavyHosts::Under {
             domains: vec!["proxy-zone.net".to_owned()],
             ignored: Vec::new(),
@@ -3598,8 +3717,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert!(because.contains("cluster.example.net"), "{because}");
         assert!(because.contains("proxy-zone.net"), "{because}");
 
-        // With nothing added there is nothing extra to name, and the sentence
-        // is the one the default rule has always given.
+        // With nothing added there is nothing more to name, and the sentence is
+        // the sentence of the default rule.
         assert_eq!(
             Declined::Elsewhere.because(
                 &HeavyHosts::Under {
@@ -3614,18 +3733,18 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_written_domain_is_normalised_the_way_it_gets_written() {
-        // These arrive from `YT_HEAVY_PROXY_DOMAINS` and from configuration
-        // files as often as from a literal, so every spelling a person uses for
-        // one domain has to reach the same rule. The wildcard is the one that
-        // matters most: `*.proxy-zone.net` is how a zone is described in prose
-        // and in a certificate, and kept verbatim it would test
-        // `ends_with(".*.proxy-zone.net")` and match nothing at all — the
-        // feature a silent no-op, and the heavy commands still failing.
+        // These values arrive from `YT_HEAVY_PROXY_DOMAINS` and from
+        // configuration files as frequently as from a literal. Thus each form
+        // that a person writes for one domain must give the same rule. The
+        // wildcard is the most important: `*.proxy-zone.net` is how prose and a
+        // certificate give a zone. Kept verbatim, it tests
+        // `ends_with(".*.proxy-zone.net")` and finds no host. The feature then
+        // does nothing with no report, and the heavy commands continue to fail.
         //
-        // And they are one domain, not six: a refusal that read `not under
+        // And they are one domain, not six. A refusal with the text `not under
         // cluster.example.net or under proxy-zone.net, proxy-zone.net,
-        // proxy-zone.net` looks like a bug in the client to the one person it
-        // is written for.
+        // proxy-zone.net` looks like a defect in the client to the one person
+        // who reads it.
         let mut transport = Transport::new("https://cluster.example.net", None, HOSTS_TIMEOUT);
         transport.set_heavy_proxies_under(vec![
             "  .Proxy-Zone.net. ".to_owned(),
@@ -3652,13 +3771,13 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn an_entry_that_is_not_a_domain_is_dropped_rather_than_believed() {
-        // A single label is the dangerous one: `net` is a plausible typo for a
-        // real domain, and honoured as a suffix it would admit every `.net`
-        // host `/hosts` could name — `with_heavy_proxies_anywhere` by accident.
-        // It is kept aside rather than forgotten, because a setting that
-        // changes nothing and says nothing is indistinguishable from one this
-        // client never read. An entry that is nothing at all is a trailing
-        // comma, and nobody needs to hear about it.
+        // An entry of one label is the dangerous one. `net` is possibly an
+        // incorrectly typed real domain. As a suffix, it admits each `.net`
+        // host that `/hosts` can name, which is `with_heavy_proxies_anywhere`
+        // by accident. The client keeps it in `ignored` and does not discard
+        // it. A setting that changes nothing and reports nothing looks the same
+        // as a setting that this client did not read. An empty entry is a comma
+        // at the end, and a report is not necessary.
         let mut transport = Transport::new("https://cluster.example.net", None, HOSTS_TIMEOUT);
         transport.set_heavy_proxies_under(vec![
             "net".to_owned(),
@@ -3672,12 +3791,13 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             transport.heavy_hosts_debug(),
             r#"Under { domains: [], ignored: ["net"] }"#
         );
-        // And it is in the refusal, which is the only place an operator looks.
+        // And it is in the refusal, which is the only place where an operator
+        // looks.
         let because = Declined::Elsewhere.because(&transport.hosts, &transport.base);
         assert!(because.contains("ignored, not a domain: net"), "{because}");
-        // And with everything dropped the rule is exactly the default: the
-        // configured address's own domain admits its own proxies, and nothing
-        // else is admitted at all.
+        // And with all entries removed, the rule is the same as the default.
+        // The domain of the configured address admits its own proxies, and
+        // admits nothing else.
         assert_eq!(
             heavy_base(&transport.base, "n0132-sas.example.net", &transport.hosts),
             Ok("https://n0132-sas.example.net".to_owned())
@@ -3694,8 +3814,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn an_added_domain_carries_the_configured_port_and_keeps_a_named_one() {
-        // Nothing about naming a domain changes where the port comes from: the
-        // configured address's, unless `/hosts` named one itself.
+        // A named domain does not change the source of the port: the port of
+        // the configured address, unless `/hosts` named one.
         let under = HeavyHosts::Under {
             domains: vec!["proxy-zone.net".to_owned()],
             ignored: Vec::new(),
@@ -3721,11 +3841,12 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_dotless_configured_name_keeps_its_label_rule_when_a_domain_is_added() {
-        // `YT_PROXY=hume` is matched as a *label* of the discovered name rather
-        // than as a domain — see `same_domain` — and adding a domain must not
-        // cost that: `Under` is the label rule plus the domains, not instead of
-        // them. Reachable without a resolver search list now that
-        // `YT_PROXY_SUFFIX` exists, which is what makes this worth pinning.
+        // The client looks for `YT_PROXY=hume` as a *label* of the discovered
+        // name and not as a domain (refer to `same_domain`). An added domain
+        // must keep that: `Under` is the label rule and the domains together,
+        // and the domains do not replace the label rule. `YT_PROXY_SUFFIX`
+        // makes this case possible without a resolver search list, which is the
+        // cause to pin it.
         let under = HeavyHosts::Under {
             domains: vec!["proxy-zone.net".to_owned()],
             ignored: Vec::new(),
@@ -3750,9 +3871,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_bracketed_address_has_to_hold_an_ipv6_literal() {
-        // A bare IPv6 literal is not a valid URL authority — bracketed, it is —
-        // and an unbracketed second colon means this is not one host and one
-        // port.
+        // An IPv6 literal with no brackets is not a correct URL authority, and
+        // with brackets it is. A second colon with no brackets means that this
+        // is not one host and one port.
         assert_eq!(
             routed_anywhere("http://[2a02:6b8::1]:8000", "[2a02:6b8::2]:9013"),
             Some("http://[2a02:6b8::2]:9013".to_owned())
@@ -3771,14 +3892,14 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             None
         );
 
-        // The shape that made the brackets worth checking rather than merely
-        // counting colons. Probed against `ureq` 3.3: this parses with the host
-        // `[n0132.example.com]` — brackets are only stripped for something that
-        // is an IPv6 literal — so no DNS will ever answer it. The token stays
-        // put, which is the reason the second-colon rule waved it through, and
-        // the cost is worse than a leak of nothing: the address is remembered,
-        // every heavy command fails resolving it, and the failures repeat for
-        // as long as the client lives.
+        // This form is the cause to examine the brackets and not only count
+        // colons. A test against `ureq` 3.3 showed that this parses with the
+        // host `[n0132.example.com]`. `ureq` removes brackets only from an IPv6
+        // literal, so no DNS answers it. The token does not go out, and for
+        // that cause the second-colon rule accepted the name. But the cost is
+        // that the client keeps the address, and each heavy command fails when
+        // it resolves the address. The failures continue for the life of the
+        // client.
         for shape in [
             "[n0132.example.com]evil.attacker.com",
             "[n0132.example.com]",
@@ -3789,7 +3910,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "[2a02:6b8::2",
             "[]",
             "[]:9013",
-            // A port is digits, on either shape of name.
+            // A port is digits, for each of the two forms of name.
             "n0132.example.net:",
             "n0132.example.net:90a3",
             ":9013",
@@ -3804,9 +3925,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_routed_failure_names_the_host_it_went_to() {
-        // The report a caller gets otherwise is about an address that appears
-        // nowhere in their own code: the client chose it, from a list the
-        // cluster gave it, and then said nothing about the choice.
+        // Without the name, the report is about an address that is not in the
+        // code of the caller. The client selected it from a list that the
+        // cluster gave, and then told nothing about the selection.
         let failed = routed_to(
             ClientError::Http {
                 command: "write_table".to_owned(),
@@ -3823,8 +3944,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "{failed}"
         );
 
-        // Every shape that carries a command gets the same treatment; the ones
-        // that do not are left exactly as they were.
+        // Each variant that carries a command gets the same change. The
+        // variants that carry none do not change.
         let local = routed_to(
             ClientError::Config("no proxy".to_owned()),
             "https://n0132-sas.example.net:9013",
@@ -3834,10 +3955,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_cluster_on_loopback_is_not_asked_where_its_heavy_proxies_are() {
-        // The address a proxy publishes for itself is its own. Behind a port
-        // mapping or an SSH tunnel — which is what reaching a cluster at
-        // `localhost` means — that address is not reachable from here, so
-        // following it would send every upload nowhere.
+        // The address that a proxy publishes for itself is its own. A client
+        // connects to a cluster at `localhost` through a port mapping or an SSH
+        // tunnel. Through these, that address is not reachable from this
+        // machine. If the client uses it, each upload goes nowhere.
         for local in [
             "http://localhost:8000",
             "http://LOCALHOST",
@@ -3854,8 +3975,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "http://cluster.example.net:8000",
             "https://10.0.0.7",
             "https://[2a02:6b8::1]:443",
-            // The one that matters most: a host merely *named* after the
-            // local one is somebody else's machine.
+            // The most important one: a host that only has the *name* of the
+            // local host is the machine of a different owner.
             "https://localhost.example.net",
         ] {
             assert!(!is_local(remote), "{remote}");
@@ -3873,8 +3994,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "cluster.example.net"
         );
         assert_eq!(host_of("cluster.example.net:8000"), "cluster.example.net");
-        // An IPv6 literal is bracketed and full of colons, which is why the
-        // port is not simply everything after the first one.
+        // An IPv6 literal has brackets and many colons. For that cause the port
+        // is not all the text after the first colon.
         assert_eq!(host_of("http://[2a02:6b8::1]:8000"), "2a02:6b8::1");
         assert_eq!(
             host_of("http://user:pass@cluster.example.net"),
@@ -3884,9 +4005,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn only_a_heavy_command_asks_where_to_go() {
-        // A transport pointed at a host it cannot reach: if a light command
-        // consulted `/hosts`, this would try to and fail rather than answer
-        // instantly with the configured address.
+        // A transport configured with a host that it cannot connect to. If a
+        // light command asks `/hosts`, the call tries to connect and fails, and
+        // does not answer immediately with the configured address.
         let transport = Transport::new(
             "http://cluster.invalid:8000",
             None,
@@ -3907,7 +4028,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         }
     }
 
-    /// A pool of exactly these hosts, seeded as if `/hosts` had just answered.
+    /// A pool of only these hosts, set as if `/hosts` answered immediately
+    /// before.
     fn pooled(transport: &Transport, hosts: &[&str]) {
         *lock(&transport.heavy) = HeavyProxy::Pool(HeavyPool {
             hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
@@ -3915,13 +4037,13 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         });
     }
 
-    /// The destination a failed command reports having been routed to.
+    /// The destination that a failed command reports as its route.
     fn discovered(base: &str) -> Destination<'static> {
         Destination::Discovered(base.to_owned())
     }
 
-    /// The hosts a seeded pool still holds, or `None` once it stopped being
-    /// a pool at all.
+    /// The hosts that a seeded pool keeps, or `None` when the state is not a
+    /// pool.
     fn pool_of(transport: &Transport) -> Option<Vec<String>> {
         match &*lock(&transport.heavy) {
             HeavyProxy::Pool(pool) => Some(pool.hosts.clone()),
@@ -3931,12 +4053,13 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_rejected_certificate_drops_the_host_and_a_wrong_command_does_not() {
-        // Checked here because it needs no TLS listener presenting a bad
-        // certificate. A cert rejected `NotValidForName` is a per-host verdict,
-        // but it is not retriable and not `worth_asking_again`, so a drop gated
-        // on either predicate would pin the client to the one bad host until
-        // the window elapsed. Dropping must not need the lookup's predicate to
-        // agree.
+        // The check is here because a TLS listener that gives a bad certificate
+        // is not necessary for it. A certificate declined as `NotValidForName`
+        // is a decision about one host, but it permits no retry and is not
+        // `worth_asking_again`. If the removal has one of the two predicates as
+        // a gate, the client stays on the one bad host until the window
+        // elapses. The removal must occur also when the predicate of the lookup
+        // does not agree.
         let mut transport =
             Transport::new("https://cluster.example.net", None, Duration::from_secs(1));
         transport.set_proxy_discovery(true);
@@ -3969,9 +4092,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "the host whose certificate was rejected stayed in the pool"
         );
 
-        // The other half of the predicate: a failure about the *request* —
-        // a table that does not exist — will be exactly as wrong next door,
-        // so it costs the pool nothing.
+        // The other part of the predicate. An error about the *request*, for
+        // example a table that is not there, is equally incorrect at a
+        // different proxy. Thus it removes nothing from the pool.
         let wrong_command: Result<()> = Err(ClientError::Http {
             command: "write_table".to_owned(),
             status: 404,
@@ -3993,10 +4116,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_response_too_large_leaves_the_host_that_served_it_in_the_pool() {
-        // The predicate assertions in `the_cap_counts_…` say this one layer
-        // up; this is the consequence they stand for, watched happening. A
-        // pool of two, a `read_file` past the cap, and the question of whose
-        // fault it was.
+        // The predicate assertions in `the_cap_counts_…` show this one layer
+        // up. This test shows the result that they are for. There is a pool of
+        // two, a `read_file` larger than the limit, and the question of which
+        // item caused the error.
         let mut transport =
             Transport::new("https://cluster.example.net", None, Duration::from_secs(1));
         transport.set_proxy_discovery(true);
@@ -4014,10 +4137,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             );
         };
 
-        // What this error was before it was classified: `ureq`'s
-        // `BodyExceedsLimit` inside a `Transport`. It is not an `Io` error, so
-        // `rejected_the_certificate` cannot narrow it, and the predicate says
-        // yes to a host that did nothing wrong.
+        // The form of this error before the client gives it a class: the
+        // `BodyExceedsLimit` of `ureq` in a `Transport`. It is not an `Io`
+        // error, so `rejected_the_certificate` cannot limit it, and the
+        // predicate is `true` for a host that made no error.
         seed(&transport);
         let as_it_was: Result<()> = Err(ClientError::Transport {
             command: "read_file".to_owned(),
@@ -4036,8 +4159,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
              anything"
         );
 
-        // And what it is now. The host served the request perfectly, and the
-        // response will be exactly as large at the next proxy along.
+        // And the form that it has after that. The host served the request
+        // correctly, and the response is equally large at a different proxy.
         seed(&transport);
         let now: Result<()> = Err(body_failure(
             "read_file",
@@ -4060,17 +4183,19 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_response_too_large_keeps_the_way_past_it() {
-        // `routed_to` names the proxy a routed command actually went to, by
-        // appending " at <host>" to the command. `ResponseTooLarge` is the one
-        // command-carrying error it leaves alone, and the coupling is easy to
-        // miss: the message offers the streaming half of the same command, and
-        // `error::streaming_advice` finds that half by matching the command
-        // name exactly — so decorating the name deletes the advice.
+        // `routed_to` names the proxy to which a routed command went: it
+        // appends " at <host>" to the command. `ResponseTooLarge` is the one
+        // error with a command that it does not change, and the relation is
+        // easy to miss. The message offers the streaming alternative of the
+        // same command, and `error::streaming_advice` finds that alternative by
+        // a comparison of the full command name. Thus a change of the name
+        // removes the advice.
         //
-        // Adding a `ResponseTooLarge` arm beside the others is what fails
-        // here, which is the point: an edit that decorates it uniformly should
-        // have to read this, rather than have a caller discover it after being
-        // told a file was too large and not told what to do instead.
+        // A `ResponseTooLarge` arm together with the other arms fails here, and
+        // that is the function of this test. An edit that changes all the
+        // variants equally must read this comment. If not, a caller finds the
+        // problem: the message tells that a file was too large and does not
+        // tell what to do.
         let reported = routed_to(
             body_failure(
                 "read_file",
@@ -4084,8 +4209,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert!(message.contains("read_file_streaming"), "{message}");
         assert!(!message.contains(" at n0132-sas"), "{message}");
 
-        // The neighbours it sits between are still decorated, so this is a
-        // deliberate exception rather than a `routed_to` that stopped working.
+        // The variants on each side of it continue to get the host. Thus this
+        // is a deliberate exception and not a `routed_to` that does not
+        // operate.
         let neighbour = routed_to(
             ClientError::Decode {
                 command: "read_file".to_owned(),
@@ -4101,10 +4227,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_pool_with_nobody_left_falls_back() {
-        // The last host dropped is not a pool of zero to divide by — it is
-        // the fallback state. That the fallback *ends* — the next heavy
-        // command after the window asks the cluster again — is pinned where a
-        // listener can watch it happen:
+        // After the removal of the last host, the state is not a pool of zero
+        // to divide by: it is the fallback state. The fallback also *ends*: the
+        // subsequent heavy command after the window asks the cluster again. A
+        // test with a listener pins that:
         // `an_emptied_pool_asks_the_cluster_again_after_the_window` in
         // tests/request_shape.rs.
         let mut transport =
@@ -4131,15 +4257,15 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_discovered_host_that_spells_the_configured_address_is_still_dropped() {
-        // `/hosts` may name the configured host itself — a caller pointed
-        // straight at a data proxy the coordinator also lists — and
-        // `heavy_base` then builds a base URL byte-identical to the
-        // configured one. Judging "was this command routed?" by comparing
-        // addresses reads that failure as the caller's own choice: the
-        // draining host stays in the pool, is picked again and again for as
-        // long as it drains, and the error grows a sentence about routing
-        // being off that is simply false. Which is why `Destination` carries
-        // the fact instead of the address being trusted to imply it.
+        // `/hosts` can name the configured host: for example, the caller
+        // configured a heavy proxy that the coordinator also lists.
+        // `heavy_base` then builds a base URL with the same bytes as the
+        // configured URL. A comparison of addresses to decide "was this command
+        // routed?" reads that failure as the selection of the caller. The host
+        // that drains then stays in the pool, and commands select it again
+        // while it drains. The error gets a sentence that routing is off, which
+        // is false. For that cause `Destination` carries the fact, and the
+        // address does not imply it.
         let mut transport = Transport::new(
             "https://n0132-sas.example.net",
             None,
@@ -4181,9 +4307,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn starting_an_operation_still_joins_the_transaction() {
-        // The exception that makes the list a list rather than "anything to do
-        // with operations": an operation can run inside a transaction, and that
-        // is what keeps its output invisible until the launcher commits.
+        // The exception that makes the list a list and not "all commands about
+        // operations". An operation can run in a transaction, and for that
+        // cause nobody can see its output until the launcher commits.
         let params = map([("operation_type", string("map"))]);
         assert!(
             transport(Some("3-5d231-10001-db88"))
@@ -4195,18 +4321,18 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn ureq_follows_no_redirect_for_any_transport() {
-        // Not "this client refuses redirects" — it follows same-origin ones.
-        // It is that the answer depends on the credentials, the origin and the
-        // body all at once, which no `ureq` setting combines, so the 3xx has to
-        // come back unfollowed for `Transport::redirect` to read.
+        // This does not mean "this client accepts no redirect": it accepts a
+        // redirect to the same origin. The answer uses the credentials, the
+        // origin and the body together, and no `ureq` setting combines them.
+        // Thus `ureq` must return the 3xx for `Transport::redirect` to read.
         assert_eq!(authenticated().agent.config().max_redirects(), 0);
         assert_eq!(transport(None).agent.config().max_redirects(), 0);
     }
 
     #[test]
     fn changing_the_timeout_keeps_the_redirect_policy() {
-        // `set_timeout` rebuilds the agent, which makes it the one place the
-        // policy can be lost — to a caller doing nothing more suspicious than
+        // `set_timeout` builds the agent again, so it is the one place where
+        // the policy can go away, for a caller that only calls
         // `Client::with_timeout`.
         let mut transport = authenticated();
         transport.set_timeout(Duration::from_secs(30));
@@ -4222,44 +4348,46 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     fn a_location_is_resolved_against_the_address_it_came_from() {
         let request = "http://proxy.example.net:8000/api/v4/exists?path=//tmp";
 
-        // Absolute: taken as it stands.
+        // Absolute: used as it is.
         assert_eq!(
             resolve(request, "https://data.example.net/api/v4/read_table").as_deref(),
             Some("https://data.example.net/api/v4/read_table")
         );
-        // Network-path reference: the scheme survives, the host does not.
+        // Network-path reference: the scheme stays and the host does not.
         assert_eq!(
             resolve(request, "//data.example.net/api/v4").as_deref(),
             Some("http://data.example.net/api/v4")
         );
-        // Absolute path: the balancer's canonical form of the same request.
+        // Absolute path: the canonical form of the same request from the
+        // balancer.
         assert_eq!(
             resolve(request, "/api/v4/exists?path=//tmp").as_deref(),
             Some("http://proxy.example.net:8000/api/v4/exists?path=//tmp")
         );
-        // Relative path: against the directory, and the old query goes.
+        // Relative path: against the directory, without the query of the
+        // request.
         assert_eq!(
             resolve(request, "read_table").as_deref(),
             Some("http://proxy.example.net:8000/api/v4/read_table")
         );
-        // A reference with no path of its own keeps the request's — RFC 3986
-        // §5.3. Dropping it back to the directory turns a rewritten command
-        // into a `404` on `/api/v4/`.
+        // A reference with no path keeps the path of the request (RFC 3986
+        // §5.3). If it goes back to the directory, a changed command becomes a
+        // `404` on `/api/v4/`.
         assert_eq!(
             resolve(request, "?path=//other").as_deref(),
             Some("http://proxy.example.net:8000/api/v4/exists?path=//other")
         );
-        // A bare fragment keeps the query too.
+        // A fragment alone also keeps the query.
         assert_eq!(
             resolve(request, "#frag").as_deref(),
             Some("http://proxy.example.net:8000/api/v4/exists?path=//tmp#frag")
         );
-        // The base's own fragment is never part of what is resolved against.
+        // The fragment of the base is not part of the base for the resolution.
         assert_eq!(
             resolve("http://h/api/v4/exists?path=//tmp#old", "?path=//other").as_deref(),
             Some("http://h/api/v4/exists?path=//other")
         );
-        // Nothing to be relative to but the root.
+        // The reference can be relative only to the root.
         assert_eq!(
             resolve("http://h", "?path=//tmp").as_deref(),
             Some("http://h?path=//tmp")
@@ -4273,7 +4401,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             resolve(request, "  /hosts  ").as_deref(),
             Some("http://proxy.example.net:8000/hosts")
         );
-        // Nothing to place.
+        // There is nothing to resolve.
         assert_eq!(resolve(request, ""), None);
         assert_eq!(resolve("proxy.example.net", "/hosts"), None);
     }
@@ -4282,7 +4410,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     fn a_scheme_is_told_from_a_path() {
         assert!(has_scheme("https://h/x"));
         assert!(has_scheme("HTTP://h/x"));
-        // A colon inside a path is not a scheme, and neither is one after it.
+        // A colon in a path is not a scheme, and a colon after a path is also
+        // not one.
         assert!(!has_scheme("/api/v4/read:table"));
         assert!(!has_scheme("//h/x"));
         assert!(!has_scheme("read_table"));
@@ -4303,26 +4432,29 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "http://H.example.net/x",
             "http://h.example.net/x"
         ));
-        // Everything an origin is made of, one at a time.
+        // Each part of an origin, one at a time.
         assert!(!same_origin("http://h/x", "https://h/x"));
         assert!(!same_origin("http://h/x", "http://other/x"));
         assert!(!same_origin("http://h/x", "http://h:8000/x"));
-        // The one that reads as `real.example.net` and connects to the other.
+        // The URL that reads as `real.example.net` and connects to the other
+        // host.
         assert!(!same_origin(
             "http://real.example.net/x",
             "http://real.example.net@evil.example.net/x"
         ));
-        // Fails closed rather than calling two unparseable things equal.
+        // The function fails closed and does not call two URLs that it cannot
+        // parse equal.
         assert!(!same_origin("not a url", "not a url"));
         assert!(!same_origin("ftp://h/x", "ftp://h/x"));
     }
 
     #[test]
     fn the_heavy_commands_are_the_ones_that_carry_a_stream() {
-        // The advice a refused redirect ends with is "go to a heavy proxy",
-        // which only a heavy command can act on. Every command this crate
-        // sends to a heavy proxy is here; which ones those are is held by
-        // `a_command_goes_to_a_heavy_proxy_exactly_when_it_is_on_the_heavy_list`.
+        // The advice at the end of a declined redirect is "go to a heavy
+        // proxy", and only a heavy command can use it. Each command that this
+        // crate sends to a heavy proxy is here.
+        // `a_command_goes_to_a_heavy_proxy_exactly_when_it_is_on_the_heavy_list`
+        // makes sure which commands those are.
         for command in [
             "read_table",
             "write_table",
@@ -4337,17 +4469,18 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         ] {
             assert!(HEAVY.contains(&command), "{command}");
         }
-        // And the one reachable only through the raw door.
+        // And the one command that only a raw command can send.
         assert!(HEAVY.contains(&"read_blob_table"));
         for command in ["create", "exists", "start_operation", "get_job", "hosts"] {
             assert!(!HEAVY.contains(&command), "{command}");
         }
     }
 
-    /// A keep-alive stub proxy that records the request line of everything it
-    /// serves: `GET /hosts` gets `hosts` (404 for `None`), anything else a 200
-    /// `{"value"=%true}`, which no data method decodes, so each call ends after
-    /// its one request. Returns the address and the record.
+    /// A keep-alive stub proxy that records the request line of each request
+    /// that it serves. `GET /hosts` gets `hosts` (404 for `None`). Each other
+    /// request gets a 200 `{"value"=%true}`, which no data method decodes, so
+    /// each call ends after its one request. Returns the address and the
+    /// record.
     fn recording_proxy(hosts: Option<String>) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::Write;
 
@@ -4361,8 +4494,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
                 let Ok(mut stream) = stream else { return };
                 let hosts = hosts.clone();
                 let record = Arc::clone(&record);
-                // One thread per connection: the client may open a second
-                // while the first sits pooled.
+                // One thread for each connection: the client can open a second
+                // connection while the first is in the pool.
                 std::thread::spawn(move || {
                     let mut reader = std::io::BufReader::new(stream.try_clone().expect("clones"));
                     loop {
@@ -4395,8 +4528,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         (format!("http://{address}"), seen)
     }
 
-    /// The command names in a recorded list of request lines; `/hosts` is not
-    /// a command and is left out.
+    /// The command names in a recorded list of request lines. `/hosts` is not a
+    /// command and is not in the result.
     fn commands_in(seen: &Mutex<Vec<String>>) -> Vec<String> {
         seen.lock()
             .expect("nothing panicked holding it")
@@ -4408,12 +4541,13 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_command_goes_to_a_heavy_proxy_exactly_when_it_is_on_the_heavy_list() {
-        // `Repeatable::Heavy` at a call site routes a command; `HEAVY` gives a
-        // refused redirect of it the heavy-proxy advice and keeps it out of a
-        // batch. Every modelled data method, and three light ones, go through a
-        // control proxy that names one heavy proxy, and the two are held to the
-        // same set in both directions. The pool has one host, and a 200 answer
-        // that fails to decode does not drop it.
+        // `Repeatable::Heavy` at a call site routes a command. `HEAVY` gives a
+        // declined redirect of the command the heavy-proxy advice, and keeps
+        // the command out of a batch. Each modeled data method, and three light
+        // methods, go through a control proxy that names one heavy proxy. The
+        // test makes sure that the two sets are the same in the two directions.
+        // The pool has one host, and a 200 answer that does not decode does not
+        // remove the host.
         use crate::{Client, SkiffFormat, SkiffSchema, SkiffSchemaRef, SkiffWireType};
         use ytsaurus_api::{LookupOptions, Row, SelectOptions};
 
@@ -4474,21 +4608,23 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert_eq!(routed, listed, "the configured address served {stayed:?}");
     }
 
-    /// Serves one response carrying `payload`, and hands back the address to
-    /// send to.
+    /// Serves one response with `payload`, and returns the address for the
+    /// request.
     ///
-    /// `gzip` chooses whether the bytes go out compressed, which is the whole
-    /// question these tests are about: compressed, the wire and the `Vec` are
-    /// different quantities, and it matters which one the cap counts.
+    /// `gzip` selects if the bytes go out compressed, which is the subject of
+    /// these tests. With compression, the bytes on the wire and the bytes in
+    /// the `Vec` are different quantities. It is important which of them the
+    /// limit counts.
     ///
-    /// The listener is on its own thread and is dropped with it; nothing here
-    /// retries, so one accepted connection is the whole of its life.
+    /// The listener is on its own thread and is dropped with the thread.
+    /// Nothing here tries again, so the listener lives for one accepted
+    /// connection.
     fn serving(payload: &[u8], gzip: bool) -> String {
         serving_as("200 OK", payload, gzip)
     }
 
-    /// [`serving`] with the status line chosen, such as `"503 Service
-    /// Unavailable"`.
+    /// [`serving`] with a selected status line, for example
+    /// `"503 Service Unavailable"`.
     fn serving_as(status: &'static str, payload: &[u8], gzip: bool) -> String {
         use std::io::Write;
 
@@ -4526,8 +4662,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         format!("http://{address}")
     }
 
-    /// Serves `sent` under a `Content-Length` of `declared` and closes the
-    /// connection: a body cut by the network after `sent.len()` bytes.
+    /// Serves `sent` with a `Content-Length` of `declared` and closes the
+    /// connection: a body that the network cut after `sent.len()` bytes.
     fn serving_cut_short(status: &'static str, sent: &'static [u8], declared: usize) -> String {
         use std::io::Write;
 
@@ -4553,23 +4689,22 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         format!("http://{address}")
     }
 
-    /// Serves a gzip body that never ends and decodes to nothing.
+    /// Serves a gzip body that does not end and decodes to nothing.
     ///
-    /// The case the wire backstop is the only guard against, and the reason
-    /// [`wire_budget`] is not simply dropped now that the cap counts decoded
-    /// bytes. An empty deflate *stored* block is five bytes — `00 00 00 ff ff`
-    /// — and a stream of them makes `flate2` loop **inside a single `read`**,
-    /// consuming input and producing no output: [`CapReader`] is never
-    /// re-entered, so `left` never moves and a cap on decoded bytes is never
-    /// spent.
+    /// The wire backstop is the only guard against this case. It is the cause
+    /// for which [`wire_budget`] stays although the limit counts decoded bytes.
+    /// An empty deflate *stored* block is five bytes (`00 00 00 ff ff`). A
+    /// stream of them makes `flate2` loop **in one `read`**: it uses input and
+    /// gives no output. [`CapReader`] gets no new call, so `left` does not
+    /// change and the count does not get to the limit on decoded bytes.
     ///
-    /// Chunked, so there is no length to disagree with, and the thread writes
-    /// until the client stops listening.
+    /// The body is chunked, so there is no length to disagree with, and the
+    /// thread writes until the client stops the read.
     fn serving_endless_empty_deflate() -> String {
         serving_endless_empty_deflate_as("200 OK")
     }
 
-    /// [`serving_endless_empty_deflate`] with the status line chosen.
+    /// [`serving_endless_empty_deflate`] with a selected status line.
     fn serving_endless_empty_deflate_as(status: &'static str) -> String {
         use std::io::Write;
 
@@ -4589,8 +4724,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
                 return;
             }
 
-            // A well-formed gzip header, and then a member that is all framing
-            // and no content, for as long as anyone is reading.
+            // A correctly formed gzip header, and then a member that is all
+            // framing and no content, while a reader reads.
             let mut empty_blocks = Vec::new();
             for _ in 0..256 {
                 empty_blocks.extend_from_slice(&[0x00, 0x00, 0x00, 0xff, 0xff]);
@@ -4614,13 +4749,14 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         format!("http://{address}")
     }
 
-    /// Reads one whole request off `reader` — the head, and the body if it has
-    /// one — and returns the head, which is empty once the client hangs up.
+    /// Reads one full request from `reader` (the head, and the body if there is
+    /// one) and returns the head. The head is empty after the client closes the
+    /// connection.
     ///
-    /// Not a parser, just enough of one to know when a request has ended.
-    /// `upload` is why the body half exists: its request *is* a stream, `ureq`
-    /// sends it chunked, and a listener that answered before reading it would
-    /// leave the client writing into a socket nobody is draining.
+    /// This is not a parser. It does only what is necessary to find the end of
+    /// a request. The body part is there because of `upload`: its request *is*
+    /// a stream, and `ureq` sends it chunked. If a listener answers before it
+    /// reads the body, the client writes into a socket that nobody drains.
     fn drain_request(reader: &mut impl std::io::BufRead) -> String {
         let mut head = String::new();
         loop {
@@ -4641,7 +4777,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         };
 
         if header("transfer-encoding").is_some_and(|value| value.eq_ignore_ascii_case("chunked")) {
-            // `<hex length>\r\n`, the bytes, `\r\n`; a length of zero ends it.
+            // `<hex length>\r\n`, the bytes, `\r\n`. A length of zero is the
+            // end.
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -4664,12 +4801,12 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         head
     }
 
-    /// `n` bytes gzip cannot shrink, the same `n` bytes every run.
+    /// `n` bytes that gzip cannot make smaller, the same `n` bytes on each run.
     ///
-    /// A xorshift rather than a constant, and that is the whole point:
-    /// `vec![7; 4096]` compresses to nothing, so a boundary test written on it
-    /// cannot see the case where the *wire* is larger than the `Vec` — which is
-    /// the case the wire backstop has to make room for.
+    /// The source is a xorshift and not a constant, and that is necessary.
+    /// `vec![7; 4096]` compresses to almost nothing, so a boundary test with it
+    /// cannot find the case where the *wire* is larger than the `Vec`. The wire
+    /// backstop must have space for that case.
     fn incompressible(n: usize) -> Vec<u8> {
         let mut state = 0x2545_f491_4f6c_dd1d_u64;
         (0..n)
@@ -4682,14 +4819,15 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             .collect()
     }
 
-    /// A transport that will hold `limit` decoded bytes and no more.
+    /// A transport that keeps `limit` decoded bytes and no more.
     fn capped(base: &str, limit: u64) -> Transport {
         let mut transport = Transport::new(base, None, Duration::from_secs(10));
         transport.set_response_limit(limit);
         transport
     }
 
-    /// A `read_file` through the real `send`, capped at `limit` decoded bytes.
+    /// A `read_file` through the real `send`, with a limit of `limit` decoded
+    /// bytes.
     fn read_file_capped(base: &str, limit: u64) -> Result<Vec<u8>> {
         capped(base, limit).send(
             base,
@@ -4700,7 +4838,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         )
     }
 
-    /// A `write_table` through the real `upload`, capped the same way.
+    /// A `write_table` through the real `upload`, with the same limit.
     fn upload_capped(base: &str, limit: u64) -> Result<Vec<u8>> {
         capped(base, limit).upload(
             Method::Put,
@@ -4712,14 +4850,15 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn the_cap_counts_the_bytes_held_and_not_the_bytes_transferred() {
-        // The claim the documentation makes, and the one it could not keep
-        // while `ureq`'s own `limit()` was the whole of the guard: that sits
-        // *under* the gzip decoder, so it bounds the wire and not the `Vec`.
-        // This body is 40 000 bytes of zeros — comfortably past a 4 096-byte
-        // cap, and small enough compressed that a cap on the wire would never
-        // notice it. Measured on a cluster the same way: a 5 000 000-byte file
-        // of zeros arrives in 4 892 bytes, and `ureq` asked to stop at 100 000
-        // hands back all five million.
+        // The documentation makes this claim. The `limit()` of `ureq` alone
+        // cannot keep it. That limit is *below* the gzip decoder, so it is a
+        // limit for the wire and not for the `Vec`. This body is 40 000 bytes
+        // of zeros. It is much larger than a limit of 4 096 bytes. Compressed,
+        // it is so small that a limit on the wire does not find it.
+        //
+        // A cluster measurement gave the same result. A file of 5 000 000 zero
+        // bytes arrives in 4 892 bytes, and `ureq` with a limit of 100 000
+        // returns all five million.
         let error = read_file_capped(&serving(&vec![0_u8; 40_000], true), 4_096)
             .expect_err("the cap is reached");
 
@@ -4728,22 +4867,25 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "{error:?}"
         );
 
-        // Two mutations this fails. Reverting the call site to an inline
-        // `Transport { .. }` — the shape that was here — is the first, and it
-        // is not only a worse message: `BodyExceedsLimit` is not an `Io`
-        // error, so all three predicates that narrow a `Transport` by looking
-        // inside it wave it through. The read would be *retried*, and a heavy
-        // one would drop the host from the pool for serving the request
-        // perfectly. Enough of those empty the pool and the fallback window
-        // answers unrelated writes with the control proxy's refusal, which is
-        // what a caller who only asked for a large file would get.
+        // A change of the call site to an inline `Transport { .. }` fails this
+        // test. That is not only a worse message. `BodyExceedsLimit` is not an
+        // `Io` error, so the three predicates that examine the contents of a
+        // `Transport` all accept it. The client then *tries the read again*,
+        // and a heavy read removes the host from the pool although the host
+        // served the request correctly.
+        //
+        // After sufficient such errors the pool is empty. During the fallback
+        // window, the refusal of the control proxy then answers writes that are
+        // not related. A caller that only asked for a large file gets that
+        // result.
         assert!(!crate::retry::is_retriable(&error), "{error}");
         assert!(!crate::retry::worth_asking_again(&error), "{error}");
         assert!(!crate::retry::attributable_to_the_host(&error), "{error}");
 
-        // And it says both things the caller needs: how big is too big, and
-        // what to call instead. `transport error: the response body is larger
-        // than request limit: 536870912` said neither.
+        // And the message gives the two items that are necessary for the
+        // caller: the limit, and the method to call as an alternative.
+        // `transport error: the response body is larger than request limit:
+        // 536870912` gave not one of the two.
         let message = error.to_string();
         assert!(message.contains("4096"), "{message}");
         assert!(message.contains("read_file_streaming"), "{message}");
@@ -4751,25 +4893,26 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_body_of_exactly_the_cap_is_not_over_it() {
-        // `ureq`'s `LimitReader` errors on the next `read` once its budget
-        // reaches zero, and `read_to_end` always makes that read to find the
-        // end — so the cap it enforces is one byte tighter than the error it
-        // raises says. A body of exactly the limit is not larger than it.
+        // The `LimitReader` of `ureq` gives an error on the subsequent `read`
+        // after its budget is zero. `read_to_end` always makes that read to
+        // find the end. Thus the limit that it applies is one byte smaller than
+        // the limit in its error. A body with the same number of bytes as the
+        // limit is not larger than the limit.
         //
-        // This is `CapReader`'s half of the boundary and only its half: the
-        // payload compresses to nothing, so the wire guard is nowhere near
-        // deciding anything, and tightening `read` to `read as u64 >=
-        // self.left` is what fails here. The wire guard's own half — a body
-        // *larger* on the wire than in the `Vec` — is
-        // `the_wire_backstop_leaves_room_for_a_body_it_must_not_refuse`, two
-        // tests rather than one so that deleting either cannot quietly unpin
-        // both boundaries at once.
+        // This is the part of the boundary that belongs to `CapReader`, and
+        // only that part. The payload compresses to almost nothing, so the wire
+        // guard decides nothing here. A change of `read` to
+        // `read as u64 >= self.left` fails here. The part that belongs to the
+        // wire guard, a body that is *larger* on the wire than in the `Vec`, is
+        // `the_wire_backstop_leaves_room_for_a_body_it_must_not_refuse`. There
+        // are two tests and not one. Thus the removal of one test cannot remove
+        // the pin of the two boundaries with no report.
         let held = read_file_capped(&serving(&vec![7_u8; 4_096], true), 4_096)
             .unwrap_or_else(|e| panic!("fits exactly, but {e}"));
         assert_eq!(held, vec![7_u8; 4_096]);
 
-        // And one byte more does not — either encoding, because either guard
-        // may be the one that notices.
+        // And one more byte does not fit, for each of the two encodings. Each
+        // of the two guards can be the one that finds it.
         for gzip in [true, false] {
             let error = read_file_capped(&serving(&vec![7_u8; 4_097], gzip), 4_096)
                 .expect_err("one byte past the cap");
@@ -4782,14 +4925,14 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn the_wire_backstop_leaves_room_for_a_body_it_must_not_refuse() {
-        // The cap counts decoded bytes, so the backstop beneath the decoder
-        // has to admit whatever the largest permitted body weighs
-        // *compressed* — and compressed is not always smaller. Deflate expands
-        // what it cannot shrink, so a body of exactly the cap can cross the
-        // wire larger than the cap. Measured here with `flate2`: 4 096
-        // incompressible bytes gzip to 4 119, which a budget of `limit + 1`
-        // refuses — a response inside the documented ceiling turned away by
-        // the guard for responses outside it. See `wire_budget`.
+        // The limit counts decoded bytes, so the backstop below the decoder
+        // must admit the size of the largest permitted body *when compressed*.
+        // Compressed is not always smaller. Deflate makes data that it cannot
+        // compress larger, so a body of the limit can be larger than the limit
+        // on the wire. Measured here with `flate2`: 4 096 incompressible bytes
+        // become 4 119 bytes of gzip. A budget of `limit + 1` declines that:
+        // the guard for responses larger than the documented limit declines a
+        // response that is in the limit (refer to `wire_budget`).
         let awkward = incompressible(4_096);
         let compressed = {
             use std::io::Write;
@@ -4807,9 +4950,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             .unwrap_or_else(|e| panic!("{compressed} wire bytes for 4096 held, and {e}"));
         assert_eq!(held, awkward);
 
-        // And the plainer case the slack was first there for: with no encoding
-        // the two guards count the same bytes, and `ureq`'s errors on the read
-        // that finds the end. A budget of `limit` fails both halves of this.
+        // And the simpler case, which was the first cause for the margin. With
+        // no encoding, the two guards count the same bytes, and the guard of
+        // `ureq` gives its error on the read that finds the end. A budget of
+        // `limit` fails the two parts of this test.
         let held = read_file_capped(&serving(&vec![7_u8; 4_096], false), 4_096)
             .unwrap_or_else(|e| panic!("uncompressed and exactly the cap, but {e}"));
         assert_eq!(held, vec![7_u8; 4_096]);
@@ -4817,15 +4961,16 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn an_endless_body_that_decodes_to_nothing_is_still_bounded() {
-        // Why the wire backstop stays now that the cap counts decoded bytes. A
-        // chunked stream of empty deflate stored blocks decodes to nothing at
-        // all, so `CapReader` never spends a byte of its budget — and `flate2`
-        // loops *inside* one `read`, so it is not even re-entered to notice.
-        // Only the limit under the decoder ends this.
+        // The cause for which the wire backstop stays although the limit counts
+        // decoded bytes. A chunked stream of empty deflate stored blocks
+        // decodes to nothing, so `CapReader` uses no byte of its budget.
+        // `flate2` loops *in* one `read`, so `CapReader` also gets no new call
+        // in which to find the problem. Only the limit below the decoder stops
+        // this.
         //
-        // On its own thread with a deadline, because what this pins is not a
-        // wrong answer but no answer: without the backstop the read does not
-        // return, and a test that hangs is a test that says nothing.
+        // The read is on its own thread with a deadline, because this test pins
+        // no answer, not an incorrect answer. Without the backstop the read
+        // does not return, and a test that hangs shows nothing.
         let (done, answer) = std::sync::mpsc::channel();
         let base = serving_endless_empty_deflate();
         std::thread::spawn(move || {
@@ -4844,18 +4989,18 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn the_cap_a_transport_is_built_with_is_the_documented_one() {
-        // `set_response_limit` is what lets every test around this one cost
-        // 4 KiB instead of half a gigabyte — and it is also what would let the
-        // cap quietly become something else, because a default of `u64::MAX`
-        // disables the guard crate-wide and leaves all of them passing. This
-        // is the one assertion that reads the number itself.
+        // `set_response_limit` lets each test near this one use 4 KiB and not
+        // half a gigabyte. It can also let the limit become a different value
+        // with no report. A default of `u64::MAX` disables the guard in the
+        // full crate, and all those tests continue to pass. This is the one
+        // assertion that reads the number itself.
         let transport = Transport::new("https://cluster.example.net", None, Duration::from_secs(1));
         assert_eq!(transport.response_limit, RESPONSE_LIMIT);
         assert_eq!(RESPONSE_LIMIT, 512 * 1024 * 1024);
     }
 
-    /// `head`, `spaces` spaces, then `tail`: megabytes decoded, a few
-    /// kilobytes gzipped.
+    /// `head`, `spaces` spaces, then `tail`: megabytes decoded, a small number
+    /// of kilobytes of gzip.
     fn expanding(head: &[u8], spaces: usize, tail: &[u8]) -> Vec<u8> {
         let mut payload = head.to_vec();
         payload.resize(head.len() + spaces, b' ');
@@ -4865,8 +5010,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn an_error_body_past_the_cap_is_cut_and_says_so() {
-        // About 300 bytes of gzip on the wire, 256 KiB decoded: 64 times the
-        // cap, which the wire alone never reaches.
+        // Approximately 300 bytes of gzip on the wire, 256 KiB decoded: 64
+        // times the limit, which the wire alone does not get to.
         let payload = expanding(b"<html>proxy overloaded</html>", 256 * 1024, b"");
         let status = "503 Service Unavailable";
 
@@ -4900,8 +5045,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_hosts_answer_past_the_cap_is_refused() {
-        // Valid JSON naming one host, 256 KiB decoded, a few hundred bytes on
-        // the wire.
+        // Correct JSON that names one host, 256 KiB decoded, some hundred bytes
+        // on the wire.
         let payload = expanding(b"[", 256 * 1024, b"\"n1.example.net\"]");
         let base = serving(&payload, true);
         let error = capped(&base, 4_096)
@@ -4928,7 +5073,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     fn an_error_body_is_read_no_further_than_the_cap() {
         const LIMIT: u64 = 4_096;
 
-        /// `left` bytes of `x`, counting what is pulled.
+        /// `left` bytes of `x`. It counts the bytes that a reader gets.
         struct Source {
             left: u64,
             pulled: u64,
@@ -4943,8 +5088,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             }
         }
 
-        // 256 times the cap on offer: one byte past the cap is pulled, and
-        // the rest is never asked for.
+        // The source offers 256 times the limit. The reader gets one byte more
+        // than the limit and does not ask for the rest.
         let mut source = Source {
             left: 256 * LIMIT,
             pulled: 0,
@@ -4957,7 +5102,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         );
         assert!(body.len() < 512, "{} bytes", body.len());
 
-        // A body of exactly the cap is whole, and its length is quoted.
+        // A body with the same number of bytes as the limit is complete, and
+        // the message gives its length.
         let mut source = Source {
             left: LIMIT,
             pulled: 0,
@@ -4970,8 +5116,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn an_error_body_that_is_not_utf8_is_quoted_by_its_bytes() {
-        // 0xFF is never UTF-8, and each becomes U+FFFD, three bytes of text.
-        // The total quoted is the body's, not its text's.
+        // 0xFF is not UTF-8 in each position, and each becomes U+FFFD, three
+        // bytes of text. The total in the message is that of the body, not of
+        // its text.
         let replaced = "\u{FFFD}".repeat(133);
 
         let whole = render_error_body(&[0xFF; 4_096][..], 8_192);
@@ -4983,16 +5130,16 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             format!("{replaced}… (cut at 4096 bytes, the rest unread)")
         );
 
-        // Short enough to show whole, though not UTF-8.
+        // Short, so the message shows it in full, although it is not UTF-8.
         assert_eq!(render_error_body(&b"bad \xFF"[..], 4_096), "bad \u{FFFD}");
     }
 
     #[test]
     fn an_error_body_and_a_hosts_answer_are_read_under_the_response_limit() {
-        // The tests above lower the cap to reach it. This one keeps the cap a
-        // transport is built with, `RESPONSE_LIMIT`, and gives `open` and
-        // `fetch` bodies of 2 MiB decoded: read whole, not under a smaller cap
-        // of their own.
+        // The tests above decrease the limit to get to it. This test keeps the
+        // limit that a transport is built with, `RESPONSE_LIMIT`, and gives
+        // `open` and `fetch` bodies of 2 MiB decoded. The client reads them in
+        // full, and not with a smaller limit of their own.
         let error_payload = expanding(b"<html>proxy overloaded</html>", 2 * 1024 * 1024, b"");
         let whole = format!("({} bytes total)", error_payload.len());
         let status = "503 Service Unavailable";
@@ -5031,9 +5178,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     fn an_endless_error_body_that_decodes_to_nothing_is_still_bounded() {
         // `an_endless_body_that_decodes_to_nothing_is_still_bounded` for the
-        // non-2xx branch: only the wire limit in `error_body` ends this read,
-        // so without it the call never returns. On threads with a deadline
-        // for the same reason.
+        // branch that is not 2xx: only the wire limit in `error_body` stops
+        // this read, so without it the call does not return. On threads with a
+        // deadline for the same cause.
         let status = "503 Service Unavailable";
         let (done, answer) = std::sync::mpsc::channel();
 
@@ -5065,8 +5212,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
                 panic!("{what}: {error:?}");
             };
             assert_eq!(*status, 503, "{what}");
-            // Stopped beneath the decoder, with nothing decoded: the note says
-            // so rather than claim a cut at the decoded cap.
+            // The read stopped below the decoder, with nothing decoded. The
+            // note tells that, and does not claim a cut at the decoded limit.
             let wire = wire_budget(4_096);
             assert!(
                 body.contains(&format!("cut after {wire} bytes on the wire, 0 decoded")),
@@ -5078,8 +5225,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_hosts_answer_cut_by_the_network_is_told_by_its_status() {
-        // 2xx: the answer itself is incomplete, a retriable `Transport`, so
-        // the router asks again after `HOSTS_RETRY_AFTER`.
+        // 2xx: the answer itself is incomplete, a `Transport` error that
+        // permits a retry, so the router asks again after `HOSTS_RETRY_AFTER`.
         let base = serving_cut_short("200 OK", b"[\"n1.exa", 64);
         let error = Transport::new(&base, None, Duration::from_secs(10))
             .fetch("/hosts", "hosts")
@@ -5087,8 +5234,8 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         assert!(matches!(error, ClientError::Transport { .. }), "{error:?}");
         assert!(crate::retry::worth_asking_again(&error), "{error}");
 
-        // Non-2xx: the status has decided, so it is `Http`, and the message
-        // keeps what arrived and says it is not the whole body.
+        // Not 2xx: the status decided, so the error is `Http`. The message
+        // keeps what arrived and tells that it is not the full body.
         let base = serving_cut_short("400 Bad Request", b"{\"message\":\"no", 64);
         let error = Transport::new(&base, None, Duration::from_secs(10))
             .fetch("/hosts", "hosts")
@@ -5118,17 +5265,17 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_response_this_client_will_not_hold_fails_the_upload_that_got_it() {
-        // An upload reads its answer whatever the caller wants with it — a
-        // body left unread keeps the connection out of the pool — and every
-        // other way that read can fail is swallowed on purpose: the status
-        // line already said the write was done, a heavy command is sent once,
-        // and failing there would fail a write that succeeded.
+        // An upload always reads its answer, because a body that the client
+        // does not read keeps the connection out of the pool. The client
+        // deliberately ignores each other error of that read. The status line
+        // told that the write was done, and the client sends a heavy command
+        // one time. An error there fails a completed write.
         //
-        // This one is not that. `raw_command_upload` hands the `Vec` back as
-        // *the answer*, so an answer too large to hold, swallowed, becomes a
-        // command that returned nothing — the silent corruption the cap exists
-        // to turn into a refusal. Making the arm `=> Vec::new()` is what fails
-        // here, and nothing else in the suite notices it.
+        // This error is different. `raw_command_upload` returns the `Vec` as
+        // *the answer*. If the client ignores an answer that is too large, the
+        // command returns nothing. That is the silent corruption that the limit
+        // changes into a refusal. A change of the arm to `=> Vec::new()` fails
+        // here, and no other test finds it.
         let error = upload_capped(&serving(&vec![0_u8; 40_000], true), 4_096)
             .expect_err("the answer is past the cap");
 
@@ -5137,16 +5284,16 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             "{error:?}"
         );
 
-        // And an answer that fits is still handed back, so the refusal above
-        // is about the size of it and not about uploads.
+        // And the client continues to return an answer that fits, so the
+        // refusal above is about the size of the answer and not about uploads.
         let body = upload_capped(&serving(b"{\"value\"={}}", true), 4_096).expect("fits");
         assert_eq!(body, b"{\"value\"={}}");
     }
 
     #[test]
     fn a_body_over_the_cap_blames_the_request_and_not_the_proxy_that_served_it() {
-        // The message, per command, without a socket. Each buffered read
-        // points at its own streaming half, and a command that has none
+        // The message for each command, without a socket. Each buffered read
+        // names its own streaming alternative, and a command that has none
         // promises nothing.
         let file = body_failure(
             "read_file",
@@ -5173,9 +5320,10 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
         .to_string();
         assert!(!get.contains("streaming"), "{get}");
 
-        // The cap the caller is told is the one they can plan around, not the
-        // one `ureq` was handed — `read_capped` gives it a byte more so that a
-        // body of exactly the cap survives the wire guard too.
+        // The limit in the message is the one that the caller can plan with,
+        // not the one that `ureq` got. `read_capped` gives `ureq` the larger
+        // `wire_budget(limit)`, so that a body with the same number of decoded
+        // bytes as the limit also passes the wire guard.
         let quoted = body_failure(
             "read_file",
             RESPONSE_LIMIT,
@@ -5187,10 +5335,11 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
 
     #[test]
     fn a_body_cut_short_is_still_the_network_failure_it_always_was() {
-        // The other half, and the reason the split is a `match` rather than a
-        // blanket reclassification: a connection cut while the body streams in
-        // is the same failure as one cut a packet earlier, worth waiting for
-        // and — for a heavy command — worth trying another host for.
+        // The other part, and the cause for which the division is a `match` and
+        // not a new class for all errors. A connection cut while the body
+        // arrives is the same failure as one cut a packet before that. It is a
+        // cause to wait and, for a heavy command, a cause to try a different
+        // host.
         let error = body_failure(
             "read_file",
             RESPONSE_LIMIT,
@@ -5208,7 +5357,7 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
     #[test]
     fn a_deadline_is_shared_out_and_then_refused() {
         let command = "exists";
-        // No deadline: nothing to share out, and nothing to refuse.
+        // No deadline: there is nothing to divide, and nothing to decline.
         assert!(remaining(None, command).expect("no deadline").is_none());
 
         let ahead = Instant::now() + Duration::from_secs(30);
@@ -5217,9 +5366,9 @@ yM+0UsZEWeI05Uq9c/Vs5TlJAcnvwJwxJqREhlHYMQA=
             .expect("a bound");
         assert!(left <= Duration::from_secs(30) && left > Duration::from_secs(29));
 
-        // Spent. Reported as the timeout it is, and as a `Transport` error, so
-        // the retry policy treats it exactly as it treats one that happened
-        // inside a request.
+        // The deadline is expired. The report is the timeout that it is, and a
+        // `Transport` error. Thus the retry policy uses it as it uses a timeout
+        // that occurred in a request.
         let error = remaining(Some(Instant::now() - Duration::from_millis(1)), command)
             .expect_err("the budget is gone");
         assert!(matches!(error, ClientError::Transport { .. }), "{error:?}");

@@ -1,25 +1,25 @@
-//! The transport-independent YTsaurus client interface.
+//! The YTsaurus client interface that is independent of the transport.
 //!
-//! YTsaurus reaches its dynamic tables two ways — HTTP API v4 and the RPC proxy
-//! — and the C++ client does not make callers choose an API to go with the
-//! transport. It has one interface and two constructors:
+//! A client gets access to the dynamic tables of YTsaurus through HTTP API v4
+//! or through the RPC proxy. The C++ client does not give callers a different
+//! API for each transport. It has one interface and two constructors:
 //!
 //! ```cpp
 //! IClientPtr CreateClient   (const TString& serverName, ...);  // HTTP
 //! IClientPtr CreateRpcClient(const TString& serverName, ...);  // RPC proxy
 //! ```
 //!
-//! This crate is the Rust equivalent of the interface those return, and the
-//! layering mirrors the C++ exactly:
+//! This crate is the Rust equivalent of the interface that those constructors
+//! return. The layers are the same as the layers of the C++:
 //!
-//! | C++ | here |
+//! | C++ | This repository |
 //! | --- | --- |
-//! | `yt/yt/client/api` — the interface | this crate |
-//! | `yt/yt/client/api/rpc_proxy` — one implementation | `ytsaurus-rpc` |
-//! | `yt/cpp/mapreduce` — the wrapper with both constructors | `ytsaurus-client` |
+//! | `yt/yt/client/api`, the interface | this crate |
+//! | `yt/yt/client/api/rpc_proxy`, one implementation | `ytsaurus-rpc` |
+//! | `yt/cpp/mapreduce`, the wrapper with two constructors | `ytsaurus-client` |
 //!
-//! So the two constructors live in `ytsaurus-client`, which depends on both,
-//! and switching transport is one line:
+//! Thus the two constructors are in `ytsaurus-client`, which uses this crate
+//! and `ytsaurus-rpc`. A change of transport is a change of one line:
 //!
 //! ```ignore
 //! let client = ytsaurus_client::create_client("localhost:8000")?;      // HTTP
@@ -28,28 +28,30 @@
 //! let rows = client.lookup_rows("//tmp/t", &[key], &LookupOptions::default())?;
 //! ```
 //!
-//! # This interface is synchronous
+//! # Synchronous interface
 //!
-//! Deliberately, and it is the one decision here worth arguing about. The C++
-//! wrapper is blocking, every other crate in this workspace is synchronous, and
-//! a MapReduce job is a synchronous, single-purpose process. So the shared
-//! interface blocks.
+//! The interface is synchronous by design. This is the one decision in this
+//! crate that it is useful to discuss. The C++ wrapper blocks. All the other
+//! crates in this workspace are synchronous. A MapReduce job is a synchronous
+//! process with one function. Thus the shared interface blocks.
 //!
-//! `ytsaurus-rpc`'s own API stays `async`, and async callers who want many
-//! requests in flight on one task should use it directly rather than through
-//! this. What this buys is portability between transports.
+//! The API of `ytsaurus-rpc` itself stays `async`. For an async caller that
+//! must have many requests open at the same time on one task, that API is the
+//! correct one. With this interface, the same code operates with each transport.
 //!
-//! [`TableClient`] is `Send + Sync`, so threads can share one client. Calls
-//! from several threads through the RPC blocking facade are correct and
-//! overlap on its one connection, with one thread at a time driving its I/O.
+//! [`TableClient`] is `Send + Sync`, thus threads can share one client. Calls
+//! from more than one thread through the RPC blocking facade are correct. The
+//! calls overlap on the one connection of the facade, and one thread at a
+//! time does its I/O.
 //!
-//! # What it covers
+//! # Scope
 //!
-//! The dynamic-table surface both transports implement: reads, writes and the
-//! transactions they run in. Cypress, operations and file I/O stay on
-//! `ytsaurus-client`, because the RPC crate deliberately does not implement
-//! them and an interface with half its methods unavailable on one transport
-//! would be worse than two honest APIs.
+//! The interface has the dynamic-table functions that the two transports
+//! implement. These functions read rows, write rows and control the
+//! transactions for those calls. Cypress, operations and file I/O stay in
+//! `ytsaurus-client`, because the RPC crate does not implement them by
+//! design. An interface with half of its methods not available on one
+//! transport is worse than two APIs that show what they implement.
 
 pub mod error;
 pub mod value;
@@ -60,23 +62,25 @@ pub use value::{MaybeRow, Row, Value};
 /// A read timestamp.
 pub type Timestamp = u64;
 
-/// `EAtomicity`. Exhaustive: the protocol enum has exactly these two values.
+/// `EAtomicity`. The enum is exhaustive: the protocol enum has only these two
+/// values.
 ///
-/// The discriminants are the wire values; `ytsaurus-rpc` re-exports this type.
+/// The discriminants are the wire values. `ytsaurus-rpc` re-exports this type.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum Atomicity {
-    /// Writes commit atomically across tablets. The server's default.
+    /// A write commits atomically across tablets. This is the default of the
+    /// server.
     #[default]
     Full = 0,
-    /// No cross-tablet atomicity; the only mode an `atomicity=none` table
-    /// accepts.
+    /// No atomicity across tablets. An `atomicity=none` table accepts only
+    /// this mode.
     None = 1,
 }
 
 /// Options for [`TableClient::lookup_rows`].
 ///
-/// Build it from [`Default`] and the `with_*` setters.
+/// A caller makes a value from [`Default`] and the `with_*` setters.
 ///
 /// ```
 /// use ytsaurus_api::LookupOptions;
@@ -87,12 +91,13 @@ pub enum Atomicity {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LookupOptions {
-    /// The columns to return. Empty means all of them.
+    /// The columns to return. An empty list means all the columns.
     pub columns: Vec<String>,
-    /// The timestamp to read at. `None` reads the latest committed data.
+    /// The timestamp of the read. `None` reads the latest committed data.
     ///
-    /// Inside a transaction this is filled in for you; setting it by hand there
-    /// would read at a different point than the transaction sees.
+    /// In a transaction, the client sets this field. A value that the caller
+    /// sets there reads at a point different from the point that the
+    /// transaction reads at.
     pub timestamp: Option<Timestamp>,
 }
 
@@ -121,33 +126,36 @@ impl LookupOptions {
 
 /// Options for [`TableClient::select_rows`].
 ///
-/// Build it from [`Default`] and the `with_*` setters.
+/// A caller makes a value from [`Default`] and the `with_*` setters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SelectOptions {
-    /// The timestamp to read at. `None` reads the latest committed data.
+    /// The timestamp of the read. `None` reads the latest committed data.
     pub timestamp: Option<Timestamp>,
-    /// Sent as the request's `output_row_limit`. If the result has more rows,
-    /// the query fails with code 1710
+    /// The client sends this value as `output_row_limit` of the request. If
+    /// the result has more rows, the query gives code 1710
     /// ([`QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED`](error::codes::QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED))
-    /// on both transports and returns no rows, unless
+    /// on the two transports and returns no rows, unless
     /// [`fail_on_incomplete_result`](Self::fail_on_incomplete_result) is
-    /// `Some(false)`. To read the first N rows, write `LIMIT N` in the query.
-    /// `None` leaves the server's default limit, 1 000 000 rows in upstream's
-    /// configuration.
+    /// `Some(false)`. To read the first N rows, the query must have
+    /// `LIMIT N`. `None` keeps the default limit of the server, which is
+    /// 1 000 000 rows in the upstream configuration.
     pub output_row_limit: Option<u64>,
-    /// Sent as the request's `fail_on_incomplete_result` when set; `None` is
-    /// the server's default, `true`. `Some(false)` turns off both row-limit
-    /// failures, including at the server's default limits:
-    /// - a result past [`output_row_limit`](Self::output_row_limit) is cut at
-    ///   the limit instead of failing with 1710;
-    /// - a query that reads past the server's input row limit, which these
-    ///   options cannot set, runs on the rows read so far instead of failing
-    ///   with 1709, so an aggregate or a filter covers part of the table.
+    /// When this field is set, the client sends it as
+    /// `fail_on_incomplete_result` of the request. `None` is the default of
+    /// the server, `true`. `Some(false)` disables the two row-limit errors,
+    /// also at the default limits of the server:
+    /// - A result with more rows than
+    ///   [`output_row_limit`](Self::output_row_limit) stops at the limit and
+    ///   does not give code 1710.
+    /// - A query that reads more rows than the input row limit of the server
+    ///   uses the rows that it read before the limit and does not give code
+    ///   1709. These options cannot set that limit. Thus an aggregate or a
+    ///   filter applies to a part of the table.
     ///
-    /// The caller is not told of either cut: the server reports it only in
-    /// the query statistics (`incomplete_input`, `incomplete_output`), which
-    /// neither transport returns here.
+    /// The caller gets no report of the two cuts. The server reports a cut
+    /// only in the query statistics (`incomplete_input`, `incomplete_output`),
+    /// and the two transports do not return these statistics here.
     pub fail_on_incomplete_result: Option<bool>,
 }
 
@@ -177,27 +185,28 @@ impl SelectOptions {
 /// Options for [`TableClient::insert_rows`] and
 /// [`TableTransaction::insert_rows`].
 ///
-/// Build it from [`Default`] and the `with_*` setters.
+/// A caller makes a value from [`Default`] and the `with_*` setters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InsertOptions {
-    /// What a column the row does not name becomes.
+    /// The value of a column that the row does not name.
     ///
-    /// - `None`: the transport's default. On a sorted table HTTP sets it to
-    ///   null and RPC keeps the stored value; on an ordered table both store
-    ///   null.
-    /// - `Some(true)`: keep the stored value (sorted tables). HTTP sends
-    ///   `update=%true`, which the server refuses on an ordered table with
-    ///   code 1; RPC sends the row as given.
-    /// - `Some(false)`: set it to null. HTTP sends `update=%false`; RPC returns
-    ///   [`Error::Unsupported`] before sending, because filling nulls needs
-    ///   the table schema.
+    /// - `None`: the default of the transport. On a sorted table, HTTP sets
+    ///   the column to null and RPC keeps the stored value. On an ordered
+    ///   table, the two transports store null.
+    /// - `Some(true)`: the stored value stays (sorted tables). HTTP sends
+    ///   `update=%true`, which the server does not accept on an ordered table
+    ///   (code 1). RPC sends the row as it is.
+    /// - `Some(false)`: the column becomes null. HTTP sends `update=%false`.
+    ///   RPC returns [`Error::Unsupported`] before it sends the request,
+    ///   because the table schema is necessary to fill the nulls.
     pub update: Option<bool>,
-    /// Atomicity of the write outside a transaction: HTTP's `atomicity`
-    /// parameter, or the atomicity of RPC's implicit tablet transaction.
-    /// Needed to write an `atomicity=none` table. Must be `None` inside a
-    /// [`TableTransaction`], whose atomicity is set by
-    /// [`StartTransactionOptions`]; anything else is [`Error::Local`].
+    /// The atomicity of a write that is not in a transaction. It is the
+    /// `atomicity` parameter of HTTP, or the atomicity of the implicit tablet
+    /// transaction of RPC. It is necessary for a write to an
+    /// `atomicity=none` table. In a [`TableTransaction`], the value must be
+    /// `None`, because [`StartTransactionOptions`] sets the atomicity of the
+    /// transaction. A different value gives [`Error::Local`].
     pub atomicity: Option<Atomicity>,
 }
 
@@ -220,11 +229,11 @@ impl InsertOptions {
 /// Options for [`TableClient::delete_rows`] and
 /// [`TableTransaction::delete_rows`].
 ///
-/// Build it from [`Default`] and the `with_*` setters.
+/// A caller makes a value from [`Default`] and the `with_*` setters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DeleteOptions {
-    /// As [`InsertOptions::atomicity`].
+    /// The same as [`InsertOptions::atomicity`].
     pub atomicity: Option<Atomicity>,
 }
 
@@ -239,15 +248,15 @@ impl DeleteOptions {
 
 /// Options for [`TableClient::start_transaction`].
 ///
-/// Build it from [`Default`] and the `with_*` setters.
+/// A caller makes a value from [`Default`] and the `with_*` setters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StartTransactionOptions {
-    /// The transaction's atomicity, [`Atomicity::Full`] by default. An
-    /// `atomicity=none` table accepts writes only from [`Atomicity::None`].
+    /// The atomicity of the transaction. The default is [`Atomicity::Full`].
+    /// An `atomicity=none` table accepts writes only from [`Atomicity::None`].
     pub atomicity: Atomicity,
-    /// How long the server waits for a ping before it aborts the transaction.
-    /// `None` is the transport's default: 15 s over RPC.
+    /// The time that the server waits for a ping before it aborts the
+    /// transaction. `None` is the default of the transport: 15 s through RPC.
     pub timeout: Option<std::time::Duration>,
 }
 
@@ -267,26 +276,27 @@ impl StartTransactionOptions {
     }
 }
 
-/// What a dynamic table can be asked to do, whatever the transport.
+/// The functions of a dynamic table, the same for each transport.
 ///
-/// Implemented by the HTTP client and by the RPC client's blocking facade. The
-/// two are wire-level different and behave the same, except where a method
-/// says otherwise. `Send + Sync`, so one client can be shared across threads,
-/// for example as an `Arc<dyn TableClient>`.
+/// The HTTP client and the blocking facade of the RPC client implement this
+/// trait. The two are different on the wire and have the same behavior,
+/// unless a method tells a difference. The trait is `Send + Sync`, thus
+/// threads can share one client, for example as an `Arc<dyn TableClient>`.
 pub trait TableClient: Send + Sync {
-    /// Which transport this client speaks, for diagnostics and for tests that
-    /// want to run the same checks against both.
+    /// The transport that this client uses. It is for diagnostics, and for
+    /// tests that run the same checks with the two transports.
     fn transport(&self) -> Transport;
 
-    /// Looks rows up by key.
+    /// Does a lookup of rows by key.
     ///
-    /// `keys` holds one row per key, carrying only the key columns. The result
-    /// has **one entry per key, in the order asked**, and a key with no row
-    /// comes back as `None`.
+    /// `keys` has one row for each key, with only the key columns. The result
+    /// has **one entry for each key, in the sequence of `keys`**. A key with
+    /// no row gives `None`.
     ///
-    /// Columns come in the order the server sends them, on both transports:
-    /// that of [`LookupOptions::columns`], or the schema's without it. A
-    /// `struct` column's bytes differ by transport; see the
+    /// The columns are in the sequence in which the server sends them, on the
+    /// two transports. That is the sequence of [`LookupOptions::columns`], or
+    /// of the schema without it. The bytes of a `struct` column are different
+    /// for each transport. The cause is in the
     /// [divergences](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/rpc-compatibility.md#deliberate-divergences).
     fn lookup_rows(
         &self,
@@ -297,53 +307,60 @@ pub trait TableClient: Send + Sync {
 
     /// Runs a query and returns its rows.
     ///
-    /// Columns come in the order of the select list, or the schema's for
-    /// `*`, on both transports. `struct` bytes differ by transport, as for
-    /// [`lookup_rows`](Self::lookup_rows).
+    /// The columns are in the sequence of the select list, or of the schema
+    /// for `*`, on the two transports. The bytes of a `struct` column are
+    /// different for each transport, as for [`lookup_rows`](Self::lookup_rows).
     fn select_rows(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>>;
 
-    /// Writes rows outside a transaction, in one tablet transaction: atomic
-    /// across tablets unless `options.atomicity` is [`Atomicity::None`].
+    /// Writes rows in one tablet transaction, without a transaction of the
+    /// caller. The write is atomic across tablets unless `options.atomicity`
+    /// is [`Atomicity::None`].
     ///
-    /// The transports differ underneath (HTTP has a standalone `insert_rows`
-    /// command, RPC has none and opens a tablet transaction), and this hides
-    /// that. They differ on a row that leaves a column out of a sorted table:
-    /// with [`InsertOptions::update`] unset, HTTP sets the column to null and
-    /// RPC keeps the stored value. `with_update(true)` keeps it on both; on an
-    /// ordered table a left-out column is stored as null either way.
+    /// The transports do the write differently, and this method hides the
+    /// difference. HTTP has a standalone `insert_rows` command. RPC has none
+    /// and opens a tablet transaction.
+    ///
+    /// The results are different for a row that does not name a column of a
+    /// sorted table. With [`InsertOptions::update`] not set, HTTP sets the
+    /// column to null and RPC keeps the stored value. `with_update(true)`
+    /// keeps the stored value on the two transports. On an ordered table, the
+    /// two transports store null for that column.
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] over RPC for `with_update(false)`, before
-    /// anything is sent. A write to an `atomicity=none` table without
-    /// `with_atomicity(Atomicity::None)` fails at commit with code 1.
+    /// [`Error::Unsupported`] through RPC for `with_update(false)`, before
+    /// the client sends data. A write to an `atomicity=none` table without
+    /// `with_atomicity(Atomicity::None)` gives code 1 at commit.
     fn insert_rows(&self, path: &str, rows: &[Row], options: &InsertOptions) -> Result<()>;
 
-    /// Deletes rows by key outside a transaction, in one tablet transaction:
-    /// atomic across tablets unless `options.atomicity` is [`Atomicity::None`].
+    /// Deletes rows by key in one tablet transaction, without a transaction
+    /// of the caller. The delete is atomic across tablets unless
+    /// `options.atomicity` is [`Atomicity::None`].
     fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> Result<()>;
 
     /// Starts a tablet transaction.
     ///
-    /// Boxed because the transaction types differ per transport and a caller
-    /// holding a `dyn TableClient` cannot name either.
+    /// The result is in a box because each transport has a different
+    /// transaction type. A caller that has a `dyn TableClient` cannot name
+    /// one of these types.
     fn start_transaction(
         &self,
         options: &StartTransactionOptions,
     ) -> Result<Box<dyn TableTransaction + '_>>;
 }
 
-/// A transaction over a dynamic table.
+/// A transaction on a dynamic table.
 ///
-/// `Send`, so a transaction can be handed to another thread to finish.
-/// Dropping one does **not** abort it: neither transport can abort reliably
-/// from `Drop`, and a silent best-effort attempt would be a lie. An unfinished
-/// transaction expires on the server after its timeout.
+/// The trait is `Send`, thus a different thread can complete the transaction.
+/// A drop does **not** abort the transaction. The two transports cannot abort
+/// reliably from `Drop`, and a silent attempt that can have no effect gives
+/// incorrect information. A transaction that the caller did not commit or
+/// abort expires on the server after its timeout.
 pub trait TableTransaction: Send {
-    /// The transaction id, as the cluster shows it.
+    /// The transaction ID, as the cluster shows it.
     fn id(&self) -> String;
 
-    /// Looks rows up as of this transaction.
+    /// Does a lookup of rows at the timestamp of this transaction.
     fn lookup_rows(
         &self,
         path: &str,
@@ -351,16 +368,16 @@ pub trait TableTransaction: Send {
         options: &LookupOptions,
     ) -> Result<Vec<MaybeRow>>;
 
-    /// Runs a query as of this transaction.
+    /// Runs a query at the timestamp of this transaction.
     fn select_rows(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>>;
 
     /// Writes rows in this transaction.
     ///
     /// # Errors
     ///
-    /// [`Error::Local`] if `options.atomicity` is set: the transaction's own,
-    /// from [`StartTransactionOptions`], applies. Otherwise as
-    /// [`TableClient::insert_rows`].
+    /// [`Error::Local`] if `options.atomicity` is set, because the atomicity
+    /// of the transaction, from [`StartTransactionOptions`], applies. The
+    /// other errors are those of [`TableClient::insert_rows`].
     fn insert_rows(&self, path: &str, rows: &[Row], options: &InsertOptions) -> Result<()>;
 
     /// Deletes rows by key in this transaction.
@@ -371,26 +388,28 @@ pub trait TableTransaction: Send {
     /// [`insert_rows`](Self::insert_rows).
     fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> Result<()>;
 
-    /// Tells the server the transaction is still wanted.
+    /// Tells the server to keep the transaction.
     fn ping(&self) -> Result<()>;
 
-    /// Commits. Takes the transaction by box because it consumes it.
+    /// Commits the transaction. The method gets the transaction in a box
+    /// because it consumes the transaction.
     fn commit(self: Box<Self>) -> Result<()>;
 
-    /// Aborts.
+    /// Aborts the transaction.
     fn abort(self: Box<Self>) -> Result<()>;
 }
 
-/// Which wire a client speaks, as [`TableClient::transport`] and
+/// The transport that a client uses, as [`TableClient::transport`] and
 /// [`Error::Unsupported`] report it.
 ///
-/// A `match` on it needs a `_` arm: a later version may speak another wire.
+/// A `match` on it must have a `_` arm, because a subsequent version can use
+/// a different transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Transport {
     /// HTTP API v4.
     Http,
-    /// The RPC proxy, over bus.
+    /// The RPC proxy, through bus.
     Rpc,
 }
 
@@ -407,9 +426,9 @@ impl std::fmt::Display for Transport {
 mod tests {
     use super::*;
 
-    /// The interface has to be usable behind a `dyn`, or the two constructors
-    /// cannot return the same thing — which is the entire point of it — and
-    /// the box has to cross threads.
+    /// The interface must operate behind a `dyn`. If it does not, the two
+    /// constructors cannot return the same type, which is the function of the
+    /// interface. The box must also go between threads.
     #[test]
     fn the_interface_is_object_safe_and_crosses_threads() {
         struct Nothing;

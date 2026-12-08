@@ -121,9 +121,10 @@ mod unit_tests {
         assert_eq!(val, 42);
     }
 
-    /// An attributed *map* keeps its body: decoding `<a=b>{x=10}` to an
-    /// attributed entity would silently lose it. Map keys spelled like the
-    /// flat form (`@x`, `$value`) are map keys, not attributes.
+    /// A map with attributes keeps its body. If `<a=b>{x=10}` decodes to an
+    /// entity with attributes, the decoder discards the body with no error.
+    /// Map keys in the flat form (`@x`, `$value`) are map keys, not
+    /// attributes.
     #[test]
     fn an_attributed_map_keeps_its_body() {
         use ytsaurus_yson::{YsonNode, YsonValue};
@@ -137,7 +138,7 @@ mod unit_tests {
             "the body must survive the attributes: {val:?}"
         );
 
-        // The flat form spelled out in a map is an ordinary map.
+        // The flat form, written in a map, is a usual map.
         for input in [
             &b"{\"@x\"=1; other=2}"[..],
             b"{\"@x\"=1; \"$value\"=2}",
@@ -151,7 +152,7 @@ mod unit_tests {
             assert_eq!(map.len(), 2, "{val:?}");
         }
 
-        // And a round trip through the serializer loses nothing.
+        // A round trip through the serializer keeps all the data.
         let source: YsonValue =
             from_slice(b"<a=b> {x=10}", YsonFormat::Text).expect("attributed map");
         let encoded = ytsaurus_yson::to_vec(&source, YsonFormat::Text).expect("encodes");
@@ -160,10 +161,11 @@ mod unit_tests {
         assert!(matches!(back.node, YsonNode::Map(_)), "{back:?}");
     }
 
-    /// The flat form: a deserializer that presents an attributed value as a
-    /// map of `@` keys and a `$value` body, as serde does when it buffers a
-    /// value for an untagged or adjacently tagged enum. The attributes and the
-    /// body survive, and `$value` beside a plain key is an error.
+    /// The flat form. A deserializer shows a value with attributes as a map
+    /// of `@` keys and a `$value` body. This is the form that serde uses when
+    /// it keeps a value in a buffer for an untagged or adjacently tagged
+    /// enum. The attributes and the body stay, and `$value` together with a
+    /// plain key is an error.
     #[test]
     fn a_yson_value_reads_the_flat_form_from_other_deserializers() {
         use serde::de::value::{Error, MapDeserializer};
@@ -226,12 +228,13 @@ mod unit_tests {
         }
     }
 
-    /// Four struct shapes serialize to valid YSON or an error, not structural
-    /// garbage. An `@`-field declared after a plain field (which would give
-    /// `{a=1<x=2>}`) is an error, because YSON attributes stand strictly before
-    /// their value; a `$value` field beside a plain field is an error too. An
-    /// empty struct produces `{}`, not zero bytes. An all-attribute struct
-    /// produces `<x=1>#`, not `<x=1>` with no value node.
+    /// Four struct shapes serialize to correct YSON or to an error, not to
+    /// output with an incorrect structure. An `@` field after a plain field
+    /// (which gives `{a=1<x=2>}`) is an error, because YSON attributes must
+    /// be immediately before their value. A `$value` field together with a
+    /// plain field is also an error. An empty struct gives `{}`, not zero
+    /// bytes. A struct with only attributes gives `<x=1>#`, not `<x=1>` with
+    /// no value node.
     #[test]
     fn struct_shapes_serialize_to_valid_yson_or_error() {
         use ytsaurus_yson::{YsonFormat, YsonValue, to_vec};

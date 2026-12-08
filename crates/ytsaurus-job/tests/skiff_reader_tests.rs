@@ -103,8 +103,9 @@ fn indexes_are_none_for_a_table_without_the_columns() {
 
     let mut input = first.into_inner().unwrap();
     let mut keyed_bytes = second.into_inner().unwrap();
-    // `Encoder` always tags its one table as zero. Change this row's framing
-    // tag to table one, like YTsaurus does on a multiplexed input stream.
+    // `Encoder` always gives its one table the tag zero. This line changes the
+    // framing tag of this row to table one, as YTsaurus does on a multiplexed
+    // input stream.
     keyed_bytes[..2].copy_from_slice(&1_u16.to_le_bytes());
     input.extend_from_slice(&keyed_bytes);
 
@@ -136,8 +137,8 @@ fn present(index: i64) -> Value {
     }
 }
 
-/// Writes `rows` of `($row_index, $range_index)` under `schema()` and reads
-/// back the indexes the reader reports.
+/// Writes `rows` of `($row_index, $range_index)` with `schema()`, and reads
+/// the indexes that the reader gives.
 fn read_indexes(rows: &[(Value, Value)]) -> Vec<(Option<i64>, Option<i64>)> {
     let mut encoder = Encoder::new(Vec::new(), schema()).unwrap();
     for (count, (row_index, range_index)) in (0_u64..).zip(rows) {
@@ -196,7 +197,8 @@ fn row_of_table(table: u16, row_index: Value, range_index: Value) -> Vec<u8> {
         ]))
         .unwrap();
     let mut bytes = encoder.into_inner().unwrap();
-    // A one-table encoder writes table index 0 as the leading variant16 tag.
+    // An encoder with one table writes table index 0 as the first variant16
+    // tag.
     bytes[..2].copy_from_slice(&table.to_le_bytes());
     bytes
 }

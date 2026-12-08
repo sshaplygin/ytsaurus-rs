@@ -1,4 +1,5 @@
-//! Writer tests: descriptor routing, table switches and round trips.
+//! Tests of the writer: the descriptor for each table, table switches and
+//! round trips.
 
 mod common;
 
@@ -12,7 +13,7 @@ struct Row {
     count: i64,
 }
 
-/// Builds a writer over in-memory sinks, returning the handles to inspect.
+/// Makes a writer on in-memory sinks, and returns the handles to examine them.
 fn writer_with_tables(count: usize, format: YsonFormat) -> (JobWriter, Vec<SharedBuffer>) {
     let buffers: Vec<SharedBuffer> = (0..count).map(|_| SharedBuffer::new()).collect();
     let sinks: Vec<Box<dyn std::io::Write>> = buffers
@@ -22,7 +23,8 @@ fn writer_with_tables(count: usize, format: YsonFormat) -> (JobWriter, Vec<Share
     (JobWriter::from_writers(sinks, format), buffers)
 }
 
-/// The descriptor numbering rule from the table-switch docs: table k is fd 3k+1.
+/// The rule for descriptor numbers from the table-switch documentation: table
+/// k is fd 3k+1.
 #[test]
 fn descriptor_numbering_follows_the_documented_rule() {
     assert_eq!(table_descriptor(0), 1);
@@ -91,7 +93,8 @@ fn writing_to_a_missing_table_is_an_error() {
     writer.finish().expect("flushes");
 }
 
-/// Everything the writer emits must read back through the reader unchanged.
+/// All the output of the writer must stay the same after a read through the
+/// reader.
 #[test]
 fn written_rows_round_trip_through_the_reader() {
     let rows = vec![
@@ -128,8 +131,8 @@ fn written_rows_round_trip_through_the_reader() {
     assert_eq!(decoded, rows);
 }
 
-/// `write_raw` must reproduce input bytes exactly — this is what makes an
-/// identity job byte-faithful, which decode-then-re-encode is not.
+/// `write_raw` must write the input bytes with no change. Because of this, an
+/// identity job keeps each byte. A decode and a subsequent encode do not.
 #[test]
 fn raw_rows_are_forwarded_byte_for_byte() {
     let originals = vec![
@@ -151,9 +154,9 @@ fn raw_rows_are_forwarded_byte_for_byte() {
     assert_eq!(buffers[0].contents(), input);
 }
 
-/// In switch mode every table shares one descriptor, and a `<table_index=N>#`
-/// record marks each change of destination — the mechanism the table-switch docs
-/// describe.
+/// In switch mode, all tables use one descriptor, and a `<table_index=N>#`
+/// record shows each change of destination. The table-switch documentation
+/// gives this mechanism.
 #[test]
 fn table_switches_are_emitted_only_when_the_destination_changes() {
     let buffer = SharedBuffer::new();
@@ -169,12 +172,13 @@ fn table_switches_are_emitted_only_when_the_destination_changes() {
     writer.write(0, &row(1)).expect("writes"); // same table: no switch
     writer.write(2, &row(2)).expect("writes"); // switch to 2
     writer.write(2, &row(3)).expect("writes"); // same table: no switch
-    writer.write(0, &row(4)).expect("writes"); // switch back to 0
+    writer.write(0, &row(4)).expect("writes"); // switch to 0 again
     writer.finish().expect("flushes");
 
     let text = String::from_utf8(buffer.contents()).expect("UTF-8");
 
-    // Table 0 is the initial destination, so the first write needs no switch.
+    // Table 0 is the initial destination, thus no switch is necessary for the
+    // first write.
     assert_eq!(
         text,
         "{key=r0;count=0};{key=r1;count=1};\
@@ -184,8 +188,8 @@ fn table_switches_are_emitted_only_when_the_destination_changes() {
     );
 }
 
-/// The same routing in binary, read back through the reader: rows must land in
-/// the tables they were addressed to.
+/// The same routing in binary, with a read through the reader: each row must
+/// come to the table that its write named.
 #[test]
 fn binary_table_switches_route_rows_correctly() {
     let buffer = SharedBuffer::new();
@@ -212,8 +216,8 @@ fn binary_table_switches_route_rows_correctly() {
         .expect("writes");
     writer.finish().expect("flushes");
 
-    // Reading the stream back applies the switches, so each row reports the
-    // table it was addressed to.
+    // A read of the stream applies the switches, thus each row gives the
+    // table that its write named.
     let encoded = buffer.contents();
     let mut reader = JobReader::binary(encoded.as_slice());
 
@@ -248,7 +252,7 @@ fn text_format_output_is_readable() {
     assert_eq!(text, "{key=hello;count=7};");
 }
 
-/// Byte columns must survive the writer as well as the reader.
+/// Byte columns must stay the same through the writer, as through the reader.
 #[test]
 fn non_utf8_columns_round_trip_through_the_writer() {
     #[derive(Serialize, Deserialize, PartialEq, Debug)]
@@ -273,7 +277,7 @@ fn non_utf8_columns_round_trip_through_the_writer() {
     assert_eq!(row.parse::<Blob>().expect("parses"), original);
 }
 
-/// Many rows must not be lost to buffering.
+/// The buffer must not cause the writer to discard rows when there are many.
 #[test]
 fn every_row_survives_buffering() {
     const COUNT: i64 = 50_000;
@@ -305,11 +309,12 @@ fn every_row_survives_buffering() {
     assert_eq!(seen, COUNT);
 }
 
-/// A writer that is dropped without `finish` still flushes, so a job that
-/// forgets does not silently truncate its output table.
+/// When the code drops a writer without `finish`, the writer flushes. Thus a
+/// job that does not call `finish` does not silently truncate its output
+/// table.
 ///
-/// The sink is wrapped in a `BufWriter` here so there really is buffered data to
-/// lose — exactly the arrangement `JobWriter::descriptors` sets up.
+/// A `BufWriter` wraps the sink here, thus buffered data is at risk.
+/// `JobWriter::descriptors` makes the same configuration.
 #[test]
 fn dropping_without_finish_still_flushes() {
     let buffer = SharedBuffer::new();
@@ -329,7 +334,7 @@ fn dropping_without_finish_still_flushes() {
             buffer.contents().is_empty(),
             "test is not exercising buffering: bytes arrived before the flush"
         );
-        // no finish() — the Drop impl must still push bytes through
+        // no finish(): the `Drop` impl must send the bytes
     }
     assert_eq!(
         String::from_utf8(buffer.contents()).expect("UTF-8"),
@@ -338,7 +343,7 @@ fn dropping_without_finish_still_flushes() {
     );
 }
 
-/// `finish` is the supported path and must flush everything.
+/// `finish` is the correct path and must flush all the output.
 #[test]
 fn finish_flushes_buffered_output() {
     let buffer = SharedBuffer::new();
@@ -365,8 +370,9 @@ fn finish_flushes_buffered_output() {
 
 // ------------------------------------------------------ named tables
 
-/// Handles read at the call site, which is the whole point: `write(rejects, …)`
-/// cannot be mistaken for `write(events, …)` the way `write(1, …)` can.
+/// The call site shows the handles, by design. No one can read
+/// `write(rejects, …)` as `write(events, …)`, but `write(1, …)` is easy to
+/// read incorrectly.
 #[test]
 fn named_tables_hand_out_one_handle_each() {
     let buffers: Vec<SharedBuffer> = (0..2).map(|_| SharedBuffer::new()).collect();
@@ -430,8 +436,9 @@ fn table_names_reach_the_error_message() {
     assert!(message.contains("events, rejects"), "unhelpful: {message}");
 }
 
-/// A row written after `finish()` is refused. Accepted, it would sit in the
-/// buffer and vanish when the job exited: a short table under exit code zero.
+/// The writer refuses a row written after `finish()`. An accepted row stays in
+/// the buffer, and no table gets it when the job exits: a short table with
+/// exit code zero.
 #[test]
 fn a_row_written_after_finish_is_refused() {
     let (mut writer, buffers) = writer_with_tables(1, YsonFormat::Text);
@@ -473,7 +480,8 @@ fn a_row_written_after_finish_is_refused() {
     );
 }
 
-/// A plain `usize` still works, so code written against 0.1 keeps compiling.
+/// A plain `usize` is also the address of a table, thus code written for 0.1
+/// compiles.
 #[test]
 fn a_bare_index_still_addresses_a_table() {
     let (mut writer, buffers) = writer_with_tables(2, YsonFormat::Text);
@@ -490,8 +498,8 @@ fn a_bare_index_still_addresses_a_table() {
     assert!(!buffers[1].contents().is_empty());
 }
 
-/// A sink that refuses the first write starting with `<`, a table switch
-/// record, and accepts everything else.
+/// A sink that refuses the first write that starts with `<` (a table switch
+/// record), and accepts all other writes.
 struct RefuseFirstSwitch {
     buffer: SharedBuffer,
     refused: bool,
@@ -511,8 +519,9 @@ impl std::io::Write for RefuseFirstSwitch {
     }
 }
 
-/// A table switch that the sink refuses leaves the writer on its old table,
-/// so the retried row is preceded by the switch it still needs.
+/// A table switch that the sink refuses keeps the writer on its table before
+/// the switch. Thus, when the caller writes the row again, the necessary
+/// switch comes before the row.
 #[test]
 fn a_refused_table_switch_is_written_again_on_retry() {
     let buffer = SharedBuffer::new();

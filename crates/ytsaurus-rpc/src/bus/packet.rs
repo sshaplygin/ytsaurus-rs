@@ -1,10 +1,11 @@
 //! Bus packet framing: the sans-io half of layer 1.
 //!
-//! A packet is a 36-byte fixed header, an optional variable header of per-part
-//! sizes and checksums, and then the parts themselves. Everything is
-//! little-endian. The layout is `TPacketHeader` in
-//! `yt/yt/core/bus/tcp/packet.cpp`, declared under `#pragma pack(push, 4)`, so
-//! the `ui64` checksum sits at offset 28 with no padding in front of it:
+//! A packet has a 36-byte fixed header, an optional variable header, and
+//! then the parts. The variable header has the size and the checksum of each
+//! part. All values are little-endian. The layout is `TPacketHeader` in
+//! `yt/yt/core/bus/tcp/packet.cpp`. Its declaration is in
+//! `#pragma pack(push, 4)`, so the `ui64` checksum is at offset 28 with no
+//! padding before it:
 //!
 //! ```text
 //! offset  size  field
@@ -16,7 +17,7 @@
 //!     28     8  checksum of bytes 0..28
 //! ```
 //!
-//! followed, when the packet has a variable header, by
+//! When the packet has a variable header, this block comes next:
 //!
 //! ```text
 //!   u32 part_sizes[part_count]
@@ -24,61 +25,65 @@
 //!   u64 checksum of everything above in this block
 //! ```
 //!
-//! and then each non-null part's bytes back to back.
+//! Then the bytes of each non-null part come, with no bytes between them.
 //!
-//! There is no `async` in this file, and there must not be: it is the part that
-//! parses untrusted bytes off a socket, so it stays a pure function of its
-//! input and is tested without a runtime. Fuzzing it is gate E in
-//! `docs/rpc-compatibility.md`, and is not done yet.
+//! This file has no `async` and must not have it. The file parses bytes from
+//! a socket, and those bytes are not trusted. Thus it stays a pure function
+//! of its input, and its tests use no runtime. Fuzzing of this file is gate E
+//! in `docs/rpc-compatibility.md`, and the project does not do it at this
+//! time.
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use crate::crc64::{self, Crc64};
 use crate::guid::Guid;
 
-/// `PacketSignature` — `yt/yt/core/bus/tcp/packet.cpp`.
+/// `PacketSignature` (`yt/yt/core/bus/tcp/packet.cpp`).
 pub const SIGNATURE: u32 = 0x7861_6d4f;
 
 /// The size of the fixed header, in bytes.
 pub const FIXED_HEADER_SIZE: usize = 36;
 
-/// `NullPacketPartSize` — the part-size word that means "this part is absent",
-/// which is not the same as a part of length zero.
+/// `NullPacketPartSize`: the part-size word with the meaning "this part is
+/// absent". An absent part is different from a part of length zero.
 pub const NULL_PART_SIZE: u32 = 0xffff_ffff;
 
-/// `MaxMessagePartSize` — `yt/yt/core/bus/public.h`, 1 GB.
+/// `MaxMessagePartSize` (`yt/yt/core/bus/public.h`), 1 GB.
 ///
-/// The Go SDK caps parts at 512 MB instead; this follows the C++, which is the
-/// specification, so nothing a real server may legally send is rejected.
+/// The Go SDK has a limit of 512 MB for a part. This crate uses the value of
+/// the C++, which is the specification. Thus the crate refuses no part that a
+/// real server can legally send.
 pub const MAX_PART_SIZE: u32 = 1 << 30;
 
-/// `MaxMessagePartCount` — `yt/yt/core/bus/public.h`.
+/// `MaxMessagePartCount` (`yt/yt/core/bus/public.h`).
 pub const MAX_PART_COUNT: u32 = 1 << 28;
 
-/// How many parts this crate will accept in one packet, by default.
+/// The default number of parts that this crate accepts in one packet.
 ///
-/// Far below the protocol's `MAX_PART_COUNT`, and deliberately. A part costs 12
-/// bytes on the wire but about 44 in memory once decoded — 4 in the sizes
-/// vector, 8 in the checksums, 32 in the `Option<Bytes>` that represents it —
-/// so a packet within a 512 MB byte ceiling can still declare 44 million empty
-/// parts and cost several gigabytes to receive. Measured before this existed: a
-/// 512 MiB packet drove peak RSS to 2.31 GiB.
+/// The number is much less than `MAX_PART_COUNT` of the protocol, by design.
+/// A part is 12 bytes on the wire but approximately 44 bytes in memory after
+/// decoding. The 44 bytes are 4 in the vector of sizes, 8 in the checksums,
+/// and 32 in the `Option<Bytes>` of the part. Thus a packet below a byte
+/// limit of 512 MB can declare 44 million empty parts, and the receiver then
+/// uses some gigabytes of memory. Measured without this limit: a 512 MiB
+/// packet increased the peak RSS to 2.31 GiB.
 ///
-/// A real message has a header, a body and a handful of attachments. Sixty-four
-/// thousand is already far more than anything the API service sends, so this
-/// costs nothing legitimate and turns a memory amplification into an error.
+/// A real message has a header, a body and a small number of attachments.
+/// Sixty-four thousand parts are much more than the API service sends. Thus
+/// this limit stops no legitimate message, and it changes a memory
+/// amplification into an error.
 pub const DEFAULT_MAX_PART_COUNT: u32 = 1 << 16;
 
-/// `NullChecksum`. A checksum field holding this means the sender did not
-/// compute one, and the receiver must not verify it —
-/// `yt/yt/core/bus/tcp/packet.cpp` guards every comparison with
-/// `expectedChecksum != NullChecksum`.
+/// `NullChecksum`. A checksum field with this value means that the sender did
+/// not calculate a checksum, and the receiver must not compare it.
+/// `yt/yt/core/bus/tcp/packet.cpp` puts `expectedChecksum != NullChecksum`
+/// before each comparison.
 pub const NULL_CHECKSUM: u64 = 0;
 
-/// `EPacketType` — `yt/yt/core/bus/tcp/packet.h`.
+/// `EPacketType` (`yt/yt/core/bus/tcp/packet.h`).
 ///
-/// A `match` on it needs a `_` arm: the server sends it, so a new type can
-/// arrive unasked.
+/// A `match` on it must have a `_` arm. The server sends the type, so a new
+/// type can arrive although the client did not ask for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 #[non_exhaustive]
@@ -99,8 +104,8 @@ impl PacketType {
     }
 }
 
-/// `EPacketFlags` — a bit set, so an unknown bit is preserved rather than
-/// rejected.
+/// `EPacketFlags`: a bit set. The crate keeps an unknown bit and does not
+/// refuse it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct PacketFlags(pub u16);
 
@@ -115,10 +120,10 @@ impl PacketFlags {
 
 /// One decoded packet.
 ///
-/// A part is `None` when its size word was [`NULL_PART_SIZE`]. The distinction
-/// is load-bearing: the RPC layer above sends null parts for absent optional
-/// message components, and collapsing them into empty parts changes the
-/// meaning of a message.
+/// A part is `None` when its size word was [`NULL_PART_SIZE`]. The difference
+/// is necessary: the RPC layer sends null parts for optional message
+/// components that are absent. If the null parts become empty parts, the
+/// meaning of a message changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
     pub packet_type: PacketType,
@@ -128,7 +133,7 @@ pub struct Packet {
 }
 
 impl Packet {
-    /// A message packet carrying the given parts.
+    /// A message packet that contains the given parts.
     pub fn message(id: Guid, parts: Vec<Option<Bytes>>, flags: PacketFlags) -> Self {
         Self {
             packet_type: PacketType::Message,
@@ -138,20 +143,20 @@ impl Packet {
         }
     }
 
-    /// Whether this packet carries a variable header.
+    /// True if this packet has a variable header.
     ///
-    /// Message packets always do, even with no parts; other types only when
-    /// they have parts. `yt/go/bus/bus.go` states the same rule:
+    /// A message packet always has one, also with no parts. Other types have
+    /// one only when they have parts. `yt/go/bus/bus.go` gives the same rule:
     /// "Message packets always have variable header, other only when have payload".
     fn has_variable_header(&self) -> bool {
         self.packet_type == PacketType::Message || !self.parts.is_empty()
     }
 }
 
-/// What went wrong while decoding bytes off the wire.
+/// The error from the decoding of bytes from the wire.
 ///
-/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
-/// `..`: variants and fields may be added.
+/// A `match` on it must have a `_` arm, and a pattern on a struct variant
+/// must have `..`. A subsequent version can add variants and fields.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PacketError {
@@ -189,14 +194,15 @@ pub enum PacketError {
     MessageTooLarge { size: u64, limit: u64 },
 }
 
-/// Checks a packet can be represented on the wire at all.
+/// Makes sure that the wire format can contain a packet.
 ///
-/// The part-size word is a `u32`, so a part above 4 GiB would wrap it and the
-/// receiver would read the wrong number of bytes and then parse the remainder
-/// of the payload as further packets — silent corruption of the whole
-/// connection rather than an error. The reference refuses oversized parts on
-/// the *send* path too (`connection.cpp` rejects `part.Size() >
-/// MaxMessagePartSize`), so this rejects exactly what a real peer would.
+/// The part-size word is a `u32`, so a part larger than 4 GiB wraps it. The
+/// receiver then reads the incorrect number of bytes and parses the
+/// remaining payload as more packets. That is corruption of the full
+/// connection with no error. The reference also refuses parts that are too
+/// large on the send path (`connection.cpp` refuses `part.Size() >
+/// MaxMessagePartSize`). Thus this function refuses the same parts as a real
+/// peer.
 pub fn validate(packet: &Packet) -> Result<(), PacketError> {
     if packet.parts.len() as u64 > u64::from(MAX_PART_COUNT) {
         return Err(PacketError::TooManyParts {
@@ -218,14 +224,14 @@ pub fn validate(packet: &Packet) -> Result<(), PacketError> {
 
 /// Appends the encoded packet to `out`.
 ///
-/// Checksums are always generated, which is what the Go SDK does
-/// unconditionally and what the C++ does when `generate_checksums` is on. A
-/// null part is written with [`NULL_PART_SIZE`] and [`NULL_CHECKSUM`], matching
+/// The encoder always writes checksums. The Go SDK always does this, and the
+/// C++ does it when `generate_checksums` is on. The encoder writes a null
+/// part with [`NULL_PART_SIZE`] and [`NULL_CHECKSUM`], which agrees with
 /// `SetPartChecksum(index, NullChecksum)` in the C++ encoder.
 ///
-/// Fails on a packet [`validate`] would reject, so encode and decode stay
-/// inverses of one another: anything this writes, this crate's decoder — and
-/// the proxy's — will accept.
+/// Returns an error for a packet that [`validate`] refuses. Thus `encode` and
+/// `decode` stay inverses: the decoder of this crate and the decoder of the
+/// proxy accept each packet that `encode` writes.
 pub fn encode(packet: &Packet, out: &mut BytesMut) -> Result<(), PacketError> {
     validate(packet)?;
     let part_count = packet.parts.len() as u32;
@@ -265,7 +271,7 @@ pub fn encode(packet: &Packet, out: &mut BytesMut) -> Result<(), PacketError> {
     Ok(())
 }
 
-/// The number of bytes [`encode`] will append for this packet.
+/// The number of bytes that [`encode`] appends for this packet.
 pub fn encoded_size(packet: &Packet) -> usize {
     if !packet.has_variable_header() {
         return FIXED_HEADER_SIZE;
@@ -278,23 +284,25 @@ fn variable_header_size(part_count: usize) -> usize {
     part_count * (size_of::<u32>() + size_of::<u64>()) + size_of::<u64>()
 }
 
-/// Decodes one packet from the front of `input`, if a whole one is there.
+/// Decodes one packet from the start of `input`, if a full packet is there.
 ///
-/// Returns `Ok(None)` when more bytes are needed, having consumed nothing. On
-/// success the packet's bytes are removed from `input` and the parts share its
-/// allocation rather than being copied.
+/// Returns `Ok(None)` when more bytes are necessary, and then removes no
+/// bytes. On success, the function removes the bytes of the packet from
+/// `input`, and the parts share the allocation of `input` without a copy.
 ///
-/// `max_message_size` bounds the total packet length, so a malicious or corrupt
-/// header cannot make the caller reserve an arbitrary buffer. The part-size and
-/// part-count limits from the C++ are enforced first and independently.
+/// `max_message_size` is the limit of the total packet length. Thus a
+/// malicious or corrupt header cannot make the caller reserve an arbitrary
+/// buffer. The function applies the limits of the C++ for the part size and
+/// the part count first, and independently.
 pub fn decode(input: &mut BytesMut, max_message_size: u64) -> Result<Option<Packet>, PacketError> {
     decode_with(input, max_message_size, DEFAULT_MAX_PART_COUNT)
 }
 
-/// Decodes with an explicit part-count ceiling as well as a byte ceiling.
+/// Decodes with an explicit limit of the part count and a limit of bytes.
 ///
-/// Both are needed: the byte ceiling bounds what arrives, and the part ceiling
-/// bounds what receiving it costs, which is a much larger number.
+/// The two limits are necessary. The byte limit is a limit of the data that
+/// arrives. The part limit is a limit of the memory that the data uses,
+/// which is a much larger number.
 pub fn decode_with(
     input: &mut BytesMut,
     max_message_size: u64,
@@ -317,8 +325,8 @@ pub fn decode_with(
     let part_count = u32::from_le_bytes(header[24..28].try_into().unwrap());
     let stored_checksum = u64::from_le_bytes(header[28..36].try_into().unwrap());
 
-    // The fixed header's checksum covers bytes 0..28 — everything before the
-    // checksum field itself.
+    // The checksum of the fixed header is for bytes 0..28, which are all the
+    // bytes before the checksum field.
     if stored_checksum != NULL_CHECKSUM {
         let actual = crc64::checksum(&header[..28]);
         if actual != stored_checksum {
@@ -329,9 +337,10 @@ pub fn decode_with(
         }
     }
 
-    // The protocol's limit first, then this connection's — so a packet that is
-    // illegal everywhere is reported as such, and one that is merely more
-    // than this client will carry is reported against the ceiling it broke.
+    // The limit of the protocol comes first, then the limit of this
+    // connection. Thus a packet that is illegal for all connections gets that
+    // error. A packet that is only more than this client accepts gets the
+    // error of the limit that it broke.
     if part_count > MAX_PART_COUNT.min(max_part_count) {
         return Err(PacketError::TooManyParts { count: part_count });
     }
@@ -347,9 +356,9 @@ pub fn decode_with(
         }));
     }
 
-    // Nothing is allocated from `part_count` until the bytes that justify it
-    // have actually arrived: the variable header is read only once the whole of
-    // it is buffered, and the parts only once the whole packet is.
+    // The code allocates no memory from `part_count` until the related bytes
+    // arrive. It reads the variable header only when the buffer has all of
+    // it. It reads the parts only when the buffer has the full packet.
     let variable_size = variable_header_size(part_count as usize);
     let header_total = FIXED_HEADER_SIZE + variable_size;
     if (header_total as u64) > max_message_size {
@@ -399,8 +408,9 @@ pub fn decode_with(
         return Ok(None);
     }
 
-    // Every check has passed and the whole packet is buffered; only now is
-    // anything sized by the header allocated or split off.
+    // All checks passed and the buffer has the full packet. Only at this
+    // point does the code allocate or split memory with a size from the
+    // header.
     let checksums_at = part_count * 4;
     let mut sizes = Vec::with_capacity(part_count);
     let mut checksums = Vec::with_capacity(part_count);
@@ -416,7 +426,7 @@ pub fn decode_with(
     let mut parts = Vec::with_capacity(part_count);
     for (index, size) in sizes.into_iter().enumerate() {
         if size == NULL_PART_SIZE {
-            // A null part still carries a checksum word, and the C++ encoder
+            // A null part also has a checksum word, and the C++ encoder
             // writes NullChecksum there.
             parts.push(None);
             continue;
@@ -444,10 +454,10 @@ pub fn decode_with(
     }))
 }
 
-/// The checksum of a message's parts, as the variable header stores them.
+/// The checksum of the parts of a message, as the variable header has them.
 ///
-/// Exposed for tests and for the connection's diagnostics; the encoder computes
-/// these itself.
+/// Public for tests and for the diagnostics of the connection. The encoder
+/// calculates these checksums itself.
 pub fn part_checksum(part: Option<&Bytes>) -> u64 {
     match part {
         Some(bytes) => Crc64::new().chain(bytes).finish(),
@@ -492,9 +502,10 @@ mod tests {
         encode(&packet, &mut buffer).unwrap();
 
         assert_eq!(buffer.len(), FIXED_HEADER_SIZE, "an ack is header-only");
-        // Against the literal bytes, not against `SIGNATURE`: an assertion that
-        // reads the same constant the encoder reads pins the offset and not the
-        // value, and this value is the first thing a proxy checks.
+        // The comparison is with the literal bytes, not with `SIGNATURE`. An
+        // assertion that reads the same constant as the encoder is a check of
+        // the offset and not of the value. And this value is the first item
+        // that a proxy examines.
         assert_eq!(&buffer[0..4], b"Omax");
         assert_eq!(SIGNATURE, 0x7861_6d4f);
         assert_eq!(&buffer[4..6], &1u16.to_le_bytes(), "type");
@@ -514,8 +525,8 @@ mod tests {
 
     #[test]
     fn message_packets_always_carry_a_variable_header() {
-        // Even with no parts — this is the rule that separates a zero-part
-        // message from an ack on the wire.
+        // Also with no parts. This rule makes a zero-part message different
+        // from an acknowledgement on the wire.
         let packet = Packet::message(Guid::random(), Vec::new(), PacketFlags::NONE);
         let mut buffer = BytesMut::new();
         encode(&packet, &mut buffer).unwrap();
@@ -593,8 +604,8 @@ mod tests {
         let mut whole = BytesMut::new();
         encode(&packet, &mut whole).unwrap();
 
-        // One byte at a time: nothing decodes, and nothing is consumed, until
-        // the last byte arrives.
+        // One byte at a time: the decoder decodes no packet and removes no
+        // bytes until the last byte arrives.
         let mut buffer = BytesMut::new();
         for (index, byte) in whole.iter().enumerate() {
             buffer.put_u8(*byte);
@@ -656,8 +667,9 @@ mod tests {
         )
         .unwrap();
         buffer[4] = 9;
-        // The header checksum no longer matches either, and that is what is
-        // reported first; recompute it so the type check is what runs.
+        // The header checksum also does not agree, and the decoder reports
+        // that error first. The test calculates the checksum again, so that
+        // the type check runs.
         let checksum = crc64::checksum(&buffer[..28]);
         buffer[28..36].copy_from_slice(&checksum.to_le_bytes());
         assert_eq!(
@@ -707,7 +719,7 @@ mod tests {
         );
         let mut buffer = BytesMut::new();
         encode(&packet, &mut buffer).unwrap();
-        // The first part-checksum word, inside the variable header.
+        // The first part-checksum word, in the variable header.
         buffer[FIXED_HEADER_SIZE + 4] ^= 0xff;
         assert!(matches!(
             decode(&mut buffer, NO_LIMIT),
@@ -715,10 +727,10 @@ mod tests {
         ));
     }
 
-    /// The C++ decoder skips verification when the stored checksum is
-    /// `NullChecksum`, which is how a peer that does not compute checksums —
-    /// or that checksums only its first few parts — interoperates. A decoder
-    /// that compared unconditionally would reject those packets.
+    /// The C++ decoder does not compare the checksum when the stored
+    /// checksum is `NullChecksum`. This lets a peer operate that calculates
+    /// no checksums, or calculates them only for its first parts. A decoder
+    /// that always compares refuses those packets.
     #[test]
     fn a_null_checksum_means_do_not_verify() {
         let packet = Packet::message(
@@ -729,7 +741,8 @@ mod tests {
         let mut buffer = BytesMut::new();
         encode(&packet, &mut buffer).unwrap();
 
-        // Blank all three checksums, as a sender with checksums off would.
+        // The test sets all three checksums to zero, as a sender without
+        // checksums does.
         buffer[28..36].copy_from_slice(&NULL_CHECKSUM.to_le_bytes());
         let variable_end = FIXED_HEADER_SIZE + variable_header_size(1);
         buffer[FIXED_HEADER_SIZE + 4..FIXED_HEADER_SIZE + 12]
@@ -765,8 +778,8 @@ mod tests {
         );
         let mut buffer = BytesMut::new();
         encode(&packet, &mut buffer).unwrap();
-        // Truncate: the point is that the limit fires on the header alone,
-        // before the body has arrived.
+        // The test truncates the packet. The limit must apply from the header
+        // alone, before the body arrives.
         buffer.truncate(FIXED_HEADER_SIZE + variable_header_size(1));
         assert!(matches!(
             decode(&mut buffer, 1024),
@@ -774,12 +787,14 @@ mod tests {
         ));
     }
 
-    /// A part count that is legal for the protocol but ruinous to receive.
+    /// A part count that the protocol permits but that is very expensive to
+    /// receive.
     ///
-    /// 2^27 parts is under `MAX_PART_COUNT` and, being 12 wire bytes each,
-    /// describes a 1.5 GB packet — but receiving it costs nearer 44 bytes a
-    /// part, so the byte ceiling alone is not a memory bound. Rejected here
-    /// while 36 bytes are buffered and nothing has been reserved.
+    /// 2^27 parts is less than `MAX_PART_COUNT`. At 12 wire bytes for each
+    /// part, it is a 1.5 GB packet. But the receiver uses approximately 44
+    /// bytes for each part, so the byte limit alone is not a memory limit.
+    /// The decoder refuses the packet when the buffer has 36 bytes and
+    /// before it reserves memory.
     #[test]
     fn a_huge_part_count_is_rejected_before_the_bytes_arrive() {
         let mut buffer = BytesMut::new();
@@ -791,9 +806,9 @@ mod tests {
         buffer[24..28].copy_from_slice(&(1u32 << 27).to_le_bytes());
         let checksum = crc64::checksum(&buffer[..28]);
         buffer[28..36].copy_from_slice(&checksum.to_le_bytes());
-        // The fixed header plus the trailing variable-header checksum a
-        // zero-part message packet still carries — and nothing of the 1.5 GB
-        // the header now claims.
+        // The fixed header and the variable-header checksum at the end, which
+        // a zero-part message packet also has. The test sends none of the
+        // 1.5 GB that the header declares.
         assert_eq!(buffer.len(), FIXED_HEADER_SIZE + 8);
         assert!(matches!(
             decode(&mut buffer, 64 * 1024 * 1024),
@@ -801,14 +816,14 @@ mod tests {
         ));
     }
 
-    /// The byte ceiling does not bound what receiving a packet costs, so the
-    /// part count has its own.
+    /// The byte limit is not a limit of the memory that a received packet
+    /// uses, so the part count has its own limit.
     ///
-    /// Measured before this ceiling existed: a peer sending 512 MiB that
-    /// declared 44 739 239 empty parts drove peak RSS to 2.31 GiB — every one
-    /// of those parts is 12 bytes on the wire and about 44 in memory. The
-    /// packet below is well inside a 512 MB byte ceiling and must still be
-    /// refused.
+    /// Measured without this limit: a peer that sent 512 MiB and declared
+    /// 44 739 239 empty parts increased the peak RSS to 2.31 GiB. Each of
+    /// those parts is 12 bytes on the wire and approximately 44 in memory.
+    /// The packet in this test is much smaller than a byte limit of 512 MB,
+    /// and the decoder must refuse it.
     #[test]
     fn a_part_count_within_the_byte_ceiling_is_still_bounded() {
         let mut buffer = BytesMut::new();
@@ -822,15 +837,15 @@ mod tests {
         let checksum = crc64::checksum(&buffer[..28]);
         buffer[28..36].copy_from_slice(&checksum.to_le_bytes());
 
-        // 65 537 parts is 786 KB of wire, far inside the byte ceiling.
+        // 65 537 parts are 786 KB on the wire, much less than the byte limit.
         assert!(u64::from(parts) * 12 < 512 * 1024 * 1024);
         assert_eq!(
             decode(&mut buffer.clone(), 512 * 1024 * 1024),
             Err(PacketError::TooManyParts { count: parts })
         );
 
-        // A caller that genuinely wants more can raise it, and then the byte
-        // ceiling is what applies.
+        // A caller that wants more parts can increase the limit, and then the
+        // byte limit applies.
         assert!(matches!(
             decode_with(&mut buffer, 512 * 1024 * 1024, MAX_PART_COUNT),
             Ok(None)
@@ -848,16 +863,16 @@ mod tests {
         encode(&packet, &mut whole).unwrap();
         for length in 0..whole.len() {
             let mut truncated = BytesMut::from(&whole[..length]);
-            // Either "need more" or a clean error; never a panic.
+            // The result is "need more" or a clean error, and not a panic.
             let _ = decode(&mut truncated, NO_LIMIT);
         }
     }
 
-    /// The protocol's own numbers, written out.
+    /// The numbers of the protocol, as literals.
     ///
-    /// Every other limit test is phrased as `MAX_X + 1`, which passes just as
-    /// happily if the limit itself is wrong — halving `MAX_PART_SIZE` would
-    /// start refusing traffic the protocol allows, with the suite green.
+    /// Each other limit test uses `MAX_X + 1`, which also passes if the limit
+    /// is incorrect. With half of `MAX_PART_SIZE`, the crate refuses traffic
+    /// that the protocol permits, and the tests stay green.
     #[test]
     fn the_limits_are_the_protocol_s_limits() {
         assert_eq!(
@@ -874,38 +889,47 @@ mod tests {
         assert_eq!(NULL_CHECKSUM, 0);
     }
 
-    /// A part larger than the size word can hold must be refused, not
-    /// truncated. Truncating desynchronises the connection for good: the peer
-    /// reads the declared number of bytes and then parses the rest of the
-    /// payload as further packets.
+    /// The encoder must refuse a part that is larger than the size word can
+    /// contain, and must not truncate it. A truncated part breaks the
+    /// connection permanently: the peer reads the declared number of bytes
+    /// and then parses the remaining payload as more packets.
     ///
-    /// The oversized part is never materialised — 4 GiB of zeroes would be a
-    /// hostile thing to allocate in a unit test — so this checks `validate`,
-    /// which is the function `encode` calls first.
+    /// The part is one byte larger than `MAX_PART_SIZE`. The test does not
+    /// read or write the bytes of the part: `validate` reads only the length.
     #[test]
     fn a_part_too_large_for_the_size_word_is_refused() {
-        // `MAX_PART_SIZE` is 1 GiB, well below the u32 ceiling, so the
-        // protocol limit is what fires first and no wrap is reachable.
+        // `MAX_PART_SIZE` is 1 GiB, much less than the u32 limit. Thus the
+        // protocol limit applies first and a wrap cannot occur.
         assert!(u64::from(MAX_PART_SIZE) < u64::from(u32::MAX));
 
-        struct Fake;
-        // Constructing the packet cheaply: the limit is compared against the
-        // length, so a slice long enough to exceed it is all that is needed,
-        // and `Bytes::from_static` over a leaked zeroed page would still be a
-        // gigabyte. Instead assert the boundary arithmetic directly.
-        let _ = Fake;
-        let just_under = MAX_PART_SIZE as usize;
-        let just_over = MAX_PART_SIZE as usize + 1;
-        assert!(just_under as u64 <= u64::from(MAX_PART_SIZE));
-        assert!(just_over as u64 > u64::from(MAX_PART_SIZE));
+        let too_large = MAX_PART_SIZE as usize + 1;
+        let packet = Packet::message(
+            Guid::NULL,
+            vec![Some(Bytes::from(vec![0_u8; too_large]))],
+            PacketFlags::NONE,
+        );
+        assert!(matches!(
+            validate(&packet),
+            Err(PacketError::PartTooLarge { index: 0, size }) if size == MAX_PART_SIZE + 1
+        ));
+
+        // `encode` calls `validate` first, and it writes nothing for a
+        // packet that `validate` refuses.
+        let mut out = BytesMut::new();
+        assert!(matches!(
+            encode(&packet, &mut out),
+            Err(PacketError::PartTooLarge { index: 0, size }) if size == MAX_PART_SIZE + 1
+        ));
+        assert!(out.is_empty());
     }
 
     #[test]
-    fn too_many_parts_are_refused_by_the_encoder() {
-        // The decoder rejects this count; so must the encoder, or the two are
-        // not inverses. Building 2^28 parts is not practical, so the check is
-        // on `validate`'s comparison, exercised through a packet whose count is
-        // legal, plus the decoder-side test above for the rejection itself.
+    fn a_packet_with_one_part_passes_validate() {
+        // `validate` accepts a packet that has a legal part count. It is not
+        // practical to make 2^28 parts, thus this test does not examine the
+        // refusal of a count that is too large.
+        // `an_absurd_part_count_is_rejected_without_allocating` examines the
+        // refusal of the decoder.
         let packet = Packet::message(
             Guid::NULL,
             vec![Some(Bytes::from_static(b"small"))],

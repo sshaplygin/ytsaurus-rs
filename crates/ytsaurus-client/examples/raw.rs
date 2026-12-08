@@ -1,19 +1,20 @@
-//! `raw`: sending commands through `Client::raw_command` and its variants,
-//! with the verb, parameters and decoding chosen by the caller.
+//! `raw`: sends commands through `Client::raw_command` and its variants. The
+//! caller selects the verb, the parameters and the decoding.
 //!
-//! Four commands are used here:
+//! The example uses four commands:
 //!
 //! - `get_supported_features`: no parameters, a small structured answer, a GET.
-//! - `write_file` and a streamed `read_file`: data in both directions, neither
-//!   holding more of the file than a buffer. `Client::read_file` and
+//! - `write_file` and a streamed `read_file`: data in the two directions, and
+//!   each holds a maximum of one buffer of the file. `Client::read_file` and
 //!   `Client::read_file_streaming` model the same request.
-//! - `list_operations`: a read that is safe to repeat, which is what
-//!   `Repeatable` is for.
+//! - `list_operations`: a read that is safe to send again, which is the
+//!   function of `Repeatable`.
 //!
-//! It also sends a raw `create` inside a transaction and checks two requests
-//! the client refuses. Each answer is checked. The verb follows the HTTP proxy
-//! reference: *"If the command has an input data stream, then PUT. If the
-//! command is mutating, then POST. Otherwise GET."*
+//! It also sends a raw `create` in a transaction, and does a check of two
+//! requests that the client does not send. It does a check of each answer.
+//! The verb obeys the HTTP proxy reference: *"If the command has an input
+//! data stream, then PUT. If the command is mutating, then POST. Otherwise
+//! GET."*
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -26,7 +27,7 @@ use std::process::ExitCode;
 use ytsaurus_client::{Client, ClientError, Method, Repeatable, yson_build};
 use ytsaurus_yson::{YsonFormat, YsonNode, from_slice};
 
-/// Where this example works, removed on the way out.
+/// The location where this example works. The example removes it at the end.
 const ROOT: &str = "//tmp/ytsaurus_rs_raw";
 
 fn main() -> ExitCode {
@@ -55,16 +56,16 @@ fn run() -> Result<(), ClientError> {
 
     client.remove_tree(ROOT)?;
 
-    println!("\nFour unmodelled commands, sent without forking the crate.");
+    println!("\nFour commands, sent through raw_command with no fork of the crate.");
     Ok(())
 }
 
-/// The simplest possible use: a GET with no parameters.
+/// The simplest use: a GET with no parameters.
 fn supported_features(client: &Client) -> Result<(), ClientError> {
     step("A command with no parameters at all");
 
-    // `map([])` cannot infer its key type; `empty_map` is for a command with no
-    // parameters.
+    // `map([])` cannot infer its key type. `empty_map` is for a command with
+    // no parameters.
     let body = client.raw_command(
         Method::Get,
         "get_supported_features",
@@ -72,9 +73,9 @@ fn supported_features(client: &Client) -> Result<(), ClientError> {
         None,
     )?;
 
-    // The answer is the response body as the proxy sent it; decoding it is the
-    // caller's job. The envelope is keyed by what the command returns:
-    // `exists` answers `{value=…}` and this one `{features=…}`.
+    // The answer is the response body as the proxy sent it. The caller must
+    // decode it. The key of the envelope is the key that the command returns:
+    // `exists` answers `{value=…}` and this command answers `{features=…}`.
     let answer = decode(&body, "get_supported_features")?;
     let features = field(&answer, "features").ok_or_else(|| {
         ClientError::decode(
@@ -96,7 +97,7 @@ fn supported_features(client: &Client) -> Result<(), ClientError> {
         !named.is_empty(),
     )?;
 
-    // One of them read out in full.
+    // The code reads one of them in full.
     let codecs = field(&features, "compression_codecs")
         .map(|c| match &c.node {
             YsonNode::List(items) => items.len(),
@@ -109,8 +110,8 @@ fn supported_features(client: &Client) -> Result<(), ClientError> {
     )
 }
 
-/// A file written and read back through raw commands, the read never holding
-/// the whole file. `Client::read_file_streaming` sends the same request.
+/// Writes a file and reads it back through raw commands. The read does not
+/// hold the full file. `Client::read_file_streaming` sends the same request.
 fn a_file_through_the_raw_door(client: &Client) -> Result<(), ClientError> {
     step("A file, uploaded and streamed back");
 
@@ -120,8 +121,8 @@ fn a_file_through_the_raw_door(client: &Client) -> Result<(), ClientError> {
     // Larger than a buffer.
     let contents: Vec<u8> = (0..4_000_000_u32).map(|n| (n % 251) as u8).collect();
 
-    // `write_file` is a PUT: it has an input data stream. Sent from a reader
-    // rather than a slice, so the bytes never have to be in memory twice.
+    // `write_file` is a PUT: it has an input data stream. The data comes from
+    // a reader and not a slice, thus the bytes are not in memory two times.
     client.raw_command_upload(
         Method::Put,
         "write_file",
@@ -129,15 +130,15 @@ fn a_file_through_the_raw_door(client: &Client) -> Result<(), ClientError> {
         std::io::Cursor::new(&contents),
     )?;
 
-    // `read_file` is a heavy GET: its answer is the data, which `raw_command`
-    // would hold in memory whole.
+    // `read_file` is a heavy GET: its answer is the data, and `raw_command`
+    // holds all of an answer in memory.
     let mut stream = client.raw_command_streaming(
         Method::Get,
         "read_file",
         &yson_build::map([("path", yson_build::string(&path))]),
     )?;
 
-    // Summed as it arrives rather than collected.
+    // The code adds the bytes as they come, and does not collect them.
     let mut sum = 0_u64;
     let mut read = 0_u64;
     let mut buffer = vec![0_u8; 64 * 1024];
@@ -163,15 +164,17 @@ fn a_file_through_the_raw_door(client: &Client) -> Result<(), ClientError> {
     )
 }
 
-/// A raw command sent through a transaction joins it.
+/// A raw command that goes through a transaction is a part of the
+/// transaction.
 fn a_raw_command_inside_a_transaction(client: &Client) -> Result<(), ClientError> {
     step("A raw command joins the transaction it was sent through");
 
     let path = format!("{ROOT}/staged");
     let transaction = client.start_transaction()?;
 
-    // `create` is modelled, which gives something to check against; any
-    // command sent this way is stamped with the transaction the same way.
+    // The crate models `create`, thus there is a result to compare with. Each
+    // command that the caller sends through a transaction gets the
+    // transaction by the same method.
     transaction.raw_command(
         Method::Post,
         "create",
@@ -182,7 +185,8 @@ fn a_raw_command_inside_a_transaction(client: &Client) -> Result<(), ClientError
         None,
     )?;
 
-    // A different client is outside the transaction, and must not see it.
+    // A different client is not in the transaction, and must not get the
+    // node.
     check(
         "the node is invisible outside the transaction",
         !client.exists(&path)?,
@@ -195,13 +199,13 @@ fn a_raw_command_inside_a_transaction(client: &Client) -> Result<(), ClientError
     )
 }
 
-/// Retries are the caller's call, because only the caller knows the command.
+/// The caller decides on retries, because only the caller knows the command.
 fn a_read_the_caller_says_is_repeatable(client: &Client) -> Result<(), ClientError> {
     step("A read the caller marks as safe to repeat");
 
-    // `raw_command` is `Repeatable::Never`: an unknown command cannot be
-    // assumed idempotent. `list_operations` is a non-mutating, light read, so
-    // the caller marks it `Freely` and gets retries.
+    // `raw_command` is `Repeatable::Never`: the client does not know if an
+    // unknown command is idempotent. `list_operations` is a light read that
+    // does not mutate, thus the caller marks it `Freely` and gets retries.
     let body = client.raw_command_with(
         Method::Get,
         "list_operations",
@@ -222,18 +226,18 @@ fn a_read_the_caller_says_is_repeatable(client: &Client) -> Result<(), ClientErr
         keys > 0,
     )?;
 
-    // `list_operations` is on the `NO_TRANSACTION` list that modelled commands
-    // use too, so it is not stamped with a transaction even from a bound
-    // client.
+    // `list_operations` is on the `NO_TRANSACTION` list, which the modeled
+    // commands also use. Thus it does not get a transaction, also not from a
+    // bound client.
     Ok(())
 }
 
-/// Two requests the client refuses before sending.
+/// Two requests for which the client returns an error and sends nothing.
 fn what_it_refuses(client: &Client) -> Result<(), ClientError> {
     step("What it will not send");
 
-    // The name goes into `/api/v4/{command}` as it is, so a name that would
-    // change the URL is refused.
+    // The name goes into `/api/v4/{command}` as it is. Thus the client does
+    // not accept a name that changes the URL.
     let error = client
         .raw_command(
             Method::Get,
@@ -247,8 +251,9 @@ fn what_it_refuses(client: &Client) -> Result<(), ClientError> {
         matches!(error, Some(ClientError::Config(_))),
     )?;
 
-    // A GET carries no body, in ureq and in the protocol: a command with an
-    // input data stream is a PUT. The payload would otherwise be dropped.
+    // A GET has no body, in ureq and in the protocol: a command with an
+    // input data stream is a PUT. Without the error, the payload does not go
+    // to the cluster.
     let error = client
         .raw_command(
             Method::Get,
@@ -262,7 +267,8 @@ fn what_it_refuses(client: &Client) -> Result<(), ClientError> {
         matches!(error, Some(ClientError::Config(_))),
     )?;
 
-    // Nothing was sent for either: both refusals happen before the socket.
+    // The client sent nothing for the two requests: the two errors occur
+    // before the socket.
     Ok(())
 }
 

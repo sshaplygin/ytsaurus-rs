@@ -1,25 +1,27 @@
-//! YTsaurus GUIDs: 16 bytes, four little-endian words, printed backwards.
+//! YTsaurus GUIDs: 16 bytes, four little-endian words, last word first in text.
 //!
-//! The text form is YTsaurus's own and not RFC 4122's — `yt/go/guid/guid.go`
-//! says so out loud ("Unfortunately YT uses non standard text representation").
-//! It is `%x-%x-%x-%x` over the four words in *descending* order, with each
-//! word printed without leading zeroes.
+//! The text form is that of YTsaurus and not that of RFC 4122.
+//! `yt/go/guid/guid.go` says so ("Unfortunately YT uses non standard text
+//! representation"). The form is `%x-%x-%x-%x` for the four words in
+//! descending sequence, and each word has no leading zeros.
 
 use std::fmt;
 
 /// A YTsaurus GUID.
 ///
-/// Stored as the 16 wire bytes, so conversion to and from the protobuf halves
-/// and the packet header words is a matter of slicing, never of guessing an
-/// order.
+/// The value is the 16 wire bytes. Thus a conversion to and from the protobuf
+/// halves and the packet header words is a slice of the bytes. No conversion
+/// guesses a sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Guid(pub [u8; 16]);
 
 impl Guid {
-    /// The all-zero GUID, which several protocol fields use to mean "none".
+    /// The GUID of all zeros. Some protocol fields use it with the meaning
+    /// "none".
     pub const NULL: Self = Self([0; 16]);
 
-    /// A fresh random GUID (version 4 layout, as the Go SDK's `guid.New` uses).
+    /// A new random GUID (the version 4 layout, which `guid.New` of the Go SDK
+    /// uses).
     pub fn random() -> Self {
         let mut bytes = [0u8; 16];
         rand::fill(&mut bytes);
@@ -28,10 +30,10 @@ impl Guid {
         Self(bytes)
     }
 
-    /// The four little-endian 32-bit words, in wire order.
+    /// The four little-endian 32-bit words, in the sequence of the wire.
     ///
-    /// This is the order they appear in a bus packet header — see
-    /// `yt/go/bus/bus.go`, which writes `Parts()` into bytes 8..24.
+    /// A bus packet header has the words in this sequence (`yt/go/bus/bus.go`
+    /// writes `Parts()` into bytes 8..24).
     pub fn parts(&self) -> [u32; 4] {
         let mut parts = [0u32; 4];
         for (index, part) in parts.iter_mut().enumerate() {
@@ -41,7 +43,8 @@ impl Guid {
         parts
     }
 
-    /// Builds a GUID from the four little-endian words, in wire order.
+    /// Makes a GUID from the four little-endian words, in the sequence of the
+    /// wire.
     pub fn from_parts(parts: [u32; 4]) -> Self {
         let mut bytes = [0u8; 16];
         for (index, part) in parts.iter().enumerate() {
@@ -51,8 +54,8 @@ impl Guid {
         Self(bytes)
     }
 
-    /// The two little-endian 64-bit halves, which is how `TGuid` carries a GUID
-    /// through protobuf (`first` = bytes 0..8, `second` = bytes 8..16).
+    /// The two little-endian 64-bit halves. `TGuid` contains a GUID in this
+    /// form in protobuf (`first` = bytes 0..8, `second` = bytes 8..16).
     pub fn halves(&self) -> (u64, u64) {
         (
             u64::from_le_bytes(self.0[0..8].try_into().unwrap()),
@@ -60,7 +63,7 @@ impl Guid {
         )
     }
 
-    /// Builds a GUID from the two `TGuid` halves.
+    /// Makes a GUID from the two `TGuid` halves.
     pub fn from_halves(first: u64, second: u64) -> Self {
         let mut bytes = [0u8; 16];
         bytes[0..8].copy_from_slice(&first.to_le_bytes());
@@ -68,8 +71,8 @@ impl Guid {
         Self(bytes)
     }
 
-    /// The protobuf form. Both halves are `required` in `guid.proto`, so they
-    /// are plain values rather than options.
+    /// The protobuf form. The two halves are `required` in `guid.proto`, so
+    /// they are plain values and not options.
     pub fn to_proto(self) -> crate::proto::misc::TGuid {
         let (first, second) = self.halves();
         crate::proto::misc::TGuid { first, second }
@@ -80,7 +83,7 @@ impl Guid {
         Self::from_halves(proto.first, proto.second)
     }
 
-    /// True for the all-zero GUID.
+    /// True for the GUID of all zeros.
     pub fn is_null(&self) -> bool {
         self.0 == [0; 16]
     }
@@ -106,7 +109,8 @@ impl std::str::FromStr for Guid {
             if field.is_empty() || field.len() > 8 {
                 return Err(ParseGuidError);
             }
-            // Printed most-significant word first, so fill backwards.
+            // The text has the most significant word first, so the loop fills
+            // the words from the last to the first.
             words[3 - index] = u32::from_str_radix(field, 16).map_err(|_| ParseGuidError)?;
             seen += 1;
         }
@@ -117,10 +121,10 @@ impl std::str::FromStr for Guid {
     }
 }
 
-/// A GUID that is not four hexadecimal words separated by dashes.
+/// A GUID that is not four hexadecimal words with dashes between them.
 ///
-/// Returned by [`Guid`]'s `FromStr`; only this crate builds it, and a pattern
-/// on it needs `..`.
+/// The `FromStr` of [`Guid`] returns it. Only this crate makes it, and a
+/// pattern on it must have `..`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ParseGuidError;
@@ -140,8 +144,9 @@ mod tests {
     #[test]
     fn parts_are_little_endian_words_in_wire_order() {
         let guid = Guid::from_parts([1, 0, 0, 0]);
-        // The handshake packet id, and the one place the exact bytes are
-        // pinned by the protocol: `yt/go/bus/bus.go` sends guid.FromParts(1,0,0,0).
+        // The packet ID of the handshake. This is the one place where the
+        // protocol sets the bytes: `yt/go/bus/bus.go` sends
+        // guid.FromParts(1,0,0,0).
         assert_eq!(
             guid.0,
             [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -161,7 +166,7 @@ mod tests {
 
     #[test]
     fn text_form_prints_the_words_backwards() {
-        // Matches Go's `fmt.Sprintf("%x-%x-%x-%x", d, c, b, a)`.
+        // Agrees with `fmt.Sprintf("%x-%x-%x-%x", d, c, b, a)` of Go.
         let guid = Guid::from_parts([0xa, 0xb, 0xc, 0xd]);
         assert_eq!(guid.to_string(), "d-c-b-a");
     }

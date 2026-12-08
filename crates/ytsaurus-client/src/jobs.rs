@@ -1,44 +1,49 @@
-//! Job-level diagnostics: a failed operation reports only a category, and the
-//! reason is in what its jobs printed. `list_jobs` names the failed jobs and
-//! `get_job_stderr` returns their stderr
+//! Diagnostics at the job level. A failed operation gives only a category,
+//! and the cause is in the text that its jobs wrote. `list_jobs` names the
+//! failed jobs and `get_job_stderr` returns their stderr
 //! ([command reference](https://ytsaurus.tech/docs/en/api/commands)).
 
 use ytsaurus_yson::{YsonNode, YsonValue};
 
-/// One job of an operation, as `list_jobs` reports it: enough to name it and
-/// say why it failed.
+/// One job of an operation, as `list_jobs` gives it. It has sufficient data
+/// to name the job and to tell why the job failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct JobInfo {
-    /// Job ID, in the form [`Client::get_job_stderr`](crate::Client::get_job_stderr) expects.
+    /// Job ID, in the form that
+    /// [`Client::get_job_stderr`](crate::Client::get_job_stderr) uses.
     pub id: String,
     /// Job state: `failed`, `completed`, `running`, `aborted`, …
     pub state: String,
-    /// The exec node that ran it, as `host:port`.
+    /// The exec node that ran the job, as `host:port`.
     pub address: Option<String>,
-    /// The error that ended the job, flattened to one line.
+    /// The error that stopped the job, as one line.
     pub error: Option<String>,
-    /// How much stderr the cluster says it saved: a hint, not a length (a local
-    /// cluster reported `1` for several hundred bytes). `None` if absent.
+    /// The quantity of stderr that the cluster says it saved. It is a hint,
+    /// not a length: a local cluster gave `1` for some hundred bytes. `None`
+    /// if the answer does not have the field.
     pub stderr_size: Option<u64>,
 }
 
-/// A failed job and what it printed, as carried by
-/// [`ClientError::OperationFailed`](crate::ClientError::OperationFailed).
+/// A failed job and the text that it wrote, which
+/// [`ClientError::OperationFailed`](crate::ClientError::OperationFailed)
+/// contains.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct JobFailure {
     /// Job ID, for `get_job_stderr` or the web UI.
     pub id: String,
-    /// The exec node that ran it, as `host:port`.
+    /// The exec node that ran the job, as `host:port`.
     pub address: Option<String>,
-    /// The error that ended the job, flattened to one line.
+    /// The error that stopped the job, as one line.
     pub error: Option<String>,
-    /// The tail of the job's stderr, bounded and decoded lossily.
+    /// The end of the stderr of the job, with a limit on its length and a
+    /// lossy decoding.
     pub stderr: Option<String>,
 }
 
-/// Reads the `jobs` list of a `list_jobs` response, dropping a job with no ID.
+/// Reads the `jobs` list of a `list_jobs` response. Does not include a job
+/// with no ID.
 pub(crate) fn parse_jobs(jobs: &YsonValue) -> Vec<JobInfo> {
     let YsonNode::List(items) = &jobs.node else {
         return Vec::new();
@@ -46,8 +51,8 @@ pub(crate) fn parse_jobs(jobs: &YsonValue) -> Vec<JobInfo> {
     items.iter().filter_map(parse_job).collect()
 }
 
-/// Reads one job from `list_jobs`, or from `get_job`, which answers unwrapped
-/// and calls the id `job_id`.
+/// Reads one job from `list_jobs` or from `get_job`. `get_job` answers with
+/// no wrapper and gives the ID the name `job_id`.
 pub(crate) fn parse_job(job: &YsonValue) -> Option<JobInfo> {
     let id = text(field(job, "id").or_else(|| field(job, "job_id"))?)?;
 
@@ -60,13 +65,14 @@ pub(crate) fn parse_job(job: &YsonValue) -> Option<JobInfo> {
     })
 }
 
-/// Flattens a YTsaurus error document to one line: the outer message, which is
-/// a category, and the innermost of `inner_errors`, which is the cause. For a
-/// [`Client::raw_command`](crate::Client::raw_command) answer; [`JobInfo::error`]
-/// and the operation errors are built the same way.
+/// Changes a YTsaurus error document to one line. The line has the outer
+/// message, which is a category, and the innermost message of
+/// `inner_errors`, which is the cause. This function is for an answer of
+/// [`Client::raw_command`](crate::Client::raw_command). The client makes
+/// [`JobInfo::error`] and the operation errors with the same procedure.
 ///
-/// `None` when the document has no `message`; `{code=0;message=""}` gives
-/// `Some("")`.
+/// Returns `None` when the document has no `message`.
+/// `{code=0;message=""}` gives `Some("")`.
 ///
 /// # Examples
 ///
@@ -100,7 +106,8 @@ fn innermost_message(error: &YsonValue) -> Option<String> {
     innermost_message(first).or_else(|| field(first, "message").and_then(text))
 }
 
-/// A dict entry, without the panic `YsonValue`'s `Index` would give.
+/// An entry of a YSON map, without the panic that the `Index` of `YsonValue`
+/// gives.
 pub(crate) fn field<'a>(value: &'a YsonValue, key: &str) -> Option<&'a YsonValue> {
     match &value.node {
         YsonNode::Map(m) => m.get(key.as_bytes()),
@@ -108,8 +115,8 @@ pub(crate) fn field<'a>(value: &'a YsonValue, key: &str) -> Option<&'a YsonValue
     }
 }
 
-/// A string field. YSON strings are byte strings, so this decodes lossily
-/// rather than refusing a name the cluster is happy with.
+/// A string field. YSON strings are byte strings, so the decoding is lossy.
+/// The function does not refuse a name that the cluster accepts.
 pub(crate) fn text(value: &YsonValue) -> Option<String> {
     match &value.node {
         YsonNode::String(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
@@ -117,7 +124,8 @@ pub(crate) fn text(value: &YsonValue) -> Option<String> {
     }
 }
 
-/// A byte count, unsigned on the wire and accepted signed.
+/// A byte count. It is unsigned on the wire, and this function also accepts
+/// a signed value.
 fn count(value: &YsonValue) -> Option<u64> {
     match value.node {
         YsonNode::Int64(v) => u64::try_from(v).ok(),
@@ -135,8 +143,8 @@ mod tests {
         from_slice(text.as_bytes(), YsonFormat::Text).expect("valid YSON")
     }
 
-    /// The response shape from the command reference, trimmed to the fields
-    /// this client reads.
+    /// The structure of the response from the command reference, with only
+    /// the fields that this client reads.
     const LIST_JOBS_RESPONSE: &str = r#"{
         "jobs" = [
             {
@@ -182,19 +190,20 @@ mod tests {
             Some("User job failed: Process exited with code 101")
         );
 
-        // A running job has no error and no saved stderr, and the absence must
-        // stay distinguishable from "the cluster saved nothing".
+        // A job in the `running` state has no error and no saved stderr.
+        // The difference between `None` and "the cluster saved nothing"
+        // must stay clear to the caller.
         assert_eq!(jobs[1].state, "running");
         assert_eq!(jobs[1].error, None);
         assert_eq!(jobs[1].stderr_size, None);
     }
 
-    /// A real `list_jobs` response, captured from the local cluster after
-    /// running `cargo run -p ytsaurus-client --example diagnose`. The
-    /// documented shape above is what the reference promises; this is what a
-    /// cluster actually sends, which is not the same thing — it carries
-    /// `attributes` maps full of `u64`s, an entity `cypress_job_count`, and a
-    /// `brief_statistics` with YSON attributes on it.
+    /// A `list_jobs` response from the local cluster, recorded after a run
+    /// of `cargo run -p ytsaurus-client --example diagnose`. The structure
+    /// before this constant is from the reference. This constant is the
+    /// response that a cluster sends, which is different. It has
+    /// `attributes` maps with many `u64` values, a `cypress_job_count` that
+    /// is an entity, and a `brief_statistics` that has YSON attributes.
     const CAPTURED: &str = include_str!("../tests/fixtures/list_jobs_failed.yson");
 
     #[test]
@@ -213,14 +222,14 @@ mod tests {
              panic=abort, and only the inner error names it"
         );
 
-        // The cluster said one byte; the job's stderr was several hundred. The
-        // client asks for stderr regardless, and this is why.
+        // The cluster gave one byte, and the stderr of the job had some
+        // hundred bytes. For that cause the client always asks for stderr.
         assert_eq!(jobs[0].stderr_size, Some(1));
     }
 
-    /// A real `get_job` answer, captured from the local cluster. It differs
-    /// from a `list_jobs` entry in two ways that matter: there is no
-    /// `{jobs=[…]}` around it, and the id is called `job_id`.
+    /// A `get_job` answer from the local cluster. It has two important
+    /// differences from a `list_jobs` entry: it has no `{jobs=[…]}` around
+    /// it, and the ID has the name `job_id`.
     const GET_JOB: &str = include_str!("../tests/fixtures/get_job.yson");
 
     #[test]
@@ -288,8 +297,9 @@ mod tests {
 
     #[test]
     fn a_non_utf8_field_is_kept_lossily() {
-        // A job address the cluster is happy with but Rust would not accept as
-        // a `&str`. Dropping the job over it would lose the failure.
+        // The cluster accepts this job address, but Rust does not accept it
+        // as a `&str`. If the client removes the job because of the address,
+        // the caller does not get the failed job.
         let job = YsonValue {
             attributes: None,
             node: YsonNode::Map(

@@ -1,19 +1,25 @@
-//! `batch`: a dozen commands in one round trip, and the answers one by one.
+//! `batch`: 12 commands in one round trip, with one answer for each command.
 //!
-//! `execute_batch` sends commands together and answers per part, so one table
-//! that already exists does not cost the others their creation. This also
-//! checks a batch in a transaction, a split batch, a split batch that stops
-//! partway, and a replayed mutation id.
+//! `execute_batch` sends commands together and gives an answer for each
+//! part. Thus one table that is there before the batch does not stop the
+//! creation of the other tables. This example also does a check of these
+//! items:
+//!
+//! - A batch in a transaction.
+//! - A split batch.
+//! - A split batch that stops before its end.
+//! - A mutation ID that the client sends again.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
 //! cargo run -p ytsaurus-client --example batch
 //! ```
 //!
-//! It checks what the cluster did, not that one request was sent: that is
-//! `a_dozen_creates_are_one_request` in `tests/batch.rs`, against an in-process
-//! socket that counts. Measured through a counting TCP relay: one request,
-//! 9.16 ms, against 140.77 ms for the same twelve creates one at a time.
+//! The example does a check of what the cluster did, not that the client
+//! sent one request. That check is `a_dozen_creates_are_one_request` in
+//! `tests/batch.rs`, with an in-process socket that counts. Measured through
+//! a TCP relay that counts: one request, 9.16 ms. The same twelve `create`
+//! commands, one at a time: 140.77 ms.
 
 use std::process::ExitCode;
 
@@ -21,10 +27,10 @@ use ytsaurus_client::{
     BatchRequest, Client, ClientError, Column, ColumnType, MutationId, TableSchema,
 };
 
-/// Where the demo keeps its tree.
+/// The location where the example keeps its tree.
 const BASE: &str = "//tmp/ytsaurus_rs_batch";
 
-/// How many tables the one-round-trip step creates.
+/// The number of tables that the step with one round trip makes.
 const TABLES: usize = 12;
 
 fn main() -> ExitCode {
@@ -52,8 +58,9 @@ fn run() -> Result<(), ClientError> {
         let answer = part
             .as_ref()
             .map_err(|e| ClientError::Config(format!("creating {} failed: {e}", table(index))))?;
-        // The envelope is keyed by what the part's command returns: a
-        // create answers `{node_id=…}`, exactly as it would alone.
+        // The key of the envelope is the key that the command of the part
+        // returns. A `create` answers `{node_id=…}`, the same as a `create`
+        // alone.
         if answer["node_id"].as_str().is_none() {
             return Err(ClientError::Config(format!(
                 "a create answered without a node id: {answer:?}"
@@ -82,7 +89,7 @@ fn run() -> Result<(), ClientError> {
     ]);
     let mut mixed = BatchRequest::new();
     mixed
-        .create_table(&table(0), &schema)? // fails: the path already exists
+        .create_table(&table(0), &schema)? // an error: there is a node at the path
         .set_attribute(
             &table(1),
             "note",
@@ -125,16 +132,18 @@ fn run() -> Result<(), ClientError> {
         answers.len() == TABLES
             && answers.iter().enumerate().all(|(index, part)| match part {
                 Ok(answer) => answer["value"].as_str() == Some("table"),
-                // Table 3 was removed a step ago, so its part fails — the
-                // split must keep failures at their own index too.
+                // A step before this one removed table 3, thus its part
+                // gives an error. The split must also keep each error at
+                // its index.
                 Err(_) => index == 3,
             }),
     )?;
 
     step("A split batch that stops says which parts it was answered for");
-    // A part naming an unknown command fails the whole request, so one in the
-    // second chunk of a split batch fails after the first chunk is applied.
-    // Nothing is rolled back, and the error carries the answered prefix.
+    // A part that names an unknown command makes the full request fail. Thus
+    // such a part in the second request of a split batch gives an error
+    // after the cluster applies the first request. The cluster reverts
+    // nothing, and the error has the parts that got an answer.
     let mut stopping = BatchRequest::new().with_max_part_size(2);
     stopping
         .create("table", &format!("{BASE}/applied0"))
@@ -170,12 +179,13 @@ fn run() -> Result<(), ClientError> {
         client.exists(&format!("{BASE}/applied0"))?
             && client.exists(&format!("{BASE}/applied1"))?,
     )?;
-    // `answered` reports what came back, not what was applied: the failed
-    // request still ran every part it did not answer for. The driver runs all
-    // sub-requests and then discards the results because one is the unknown
-    // name; neither ordering nor `concurrency` changes that. Reported, not
-    // asserted: a cluster that stopped doing this would be a fix, not a
-    // regression, so the example must not fail on it.
+    // `answered` reports the answers that came back, not the parts that the
+    // cluster applied: the failed request also ran each part that has no
+    // answer. The driver runs all sub-requests and then discards the results
+    // because one has the unknown name. The sequence and `concurrency` do not
+    // change that. The example reports this and does not assert it. A
+    // cluster that stops this behavior has a correction, not a regression,
+    // thus the example must not fail on it.
     done(&format!(
         "the create beside the unknown command {} — a refused request runs anyway",
         if client.exists(&format!("{BASE}/never"))? {
@@ -186,9 +196,10 @@ fn run() -> Result<(), ClientError> {
     ));
 
     step("One mutation id, replayed, is answered with the first result");
-    // Persist the id, and after a crash the same batch is deduplicated rather
-    // than applied twice. `create_table` omits `ignore_existing`, so a second
-    // send not recognised as a replay would fail.
+    // If the caller keeps the ID in storage, then after a crash the cluster
+    // does not apply the same batch two times. `create_table` does not set
+    // `ignore_existing`. Thus a second send that the cluster does not
+    // identify as a retry gives an error.
     let replayed: Vec<String> = ["replay0", "replay1"]
         .iter()
         .map(|name| format!("{BASE}/{name}"))
@@ -238,13 +249,14 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The `index`-th table of the demo.
+/// The table of the example that has the index `index`.
 fn table(index: usize) -> String {
     format!("{BASE}/t{index}")
 }
 
-/// The node ids of a batch of creates, in part order — every part an `Ok`
-/// answering under `node_id`, or the whole thing is a failure worth reporting.
+/// The node IDs of a batch of `create` commands, in part sequence. Each
+/// part must be an `Ok` that has the key `node_id`. If not, the function
+/// returns an error.
 fn node_ids(
     parts: Vec<Result<ytsaurus_yson::YsonValue, ClientError>>,
 ) -> Result<Vec<String>, ClientError> {

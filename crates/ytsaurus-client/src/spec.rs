@@ -1,5 +1,6 @@
-//! Operation specifications: builders for what launching a `ytsaurus-job`
-//! worker needs, with [`MapSpec::with_raw`] and its siblings for any other
+//! Operation specifications: builders for the fields that the start of a
+//! `ytsaurus-job` worker uses. [`MapSpec::with_raw`] and the equivalent
+//! methods of the other builders set each other
 //! [option](https://ytsaurus.tech/docs/en/user-guide/data-processing/operations/operations-options).
 
 use ytsaurus_format::DataFormat;
@@ -8,14 +9,14 @@ use ytsaurus_yson::YsonValue;
 
 use crate::yson_build::{boolean, insert, int, list, map, string, with_attributes};
 
-/// A `file_paths` entry that lands in the sandbox under `name`.
+/// A `file_paths` entry that arrives in the sandbox with the name `name`.
 fn named_file(path: impl Into<String>, name: impl AsRef<str>) -> YsonValue {
     with_attributes(string(path.into()), [("file_name", string(name.as_ref()))])
 }
 
-/// Describes a Skiff format whose schema count differs from `tables`, the
-/// number of tables it will meet; `None` for YSON or a match. Skiff is
-/// positional: schema `k` describes table `k`.
+/// Returns a message about a Skiff format with a schema count that is
+/// different from `tables`, the number of its tables. Returns `None` for YSON
+/// or for an equal count. Skiff is positional: schema `k` is for table `k`.
 fn skiff_table_mismatch(
     what: &str,
     format: &DataFormat,
@@ -41,31 +42,34 @@ fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// The kind of operation to start: all nine the cluster registers. Each has a
-/// spec builder except [`OperationType::JoinReduce`].
+/// The type of operation to start: all nine types that the cluster registers.
+/// Each type has a specification builder, but not
+/// [`OperationType::JoinReduce`].
 ///
-/// A `match` on it needs a `_` arm: the scheduler can register more types.
+/// A `match` on it must have a `_` arm, because the scheduler can register
+/// more types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OperationType {
     /// A map operation.
     Map,
-    /// A map-reduce operation.
+    /// A MapReduce operation.
     MapReduce,
-    /// A reduce operation over sorted input.
+    /// A reduce operation on sorted input.
     Reduce,
     /// A sort operation.
     Sort,
     /// An operation with no input tables.
     Vanilla,
-    /// A merge of several tables into one. See [`MergeSpec`].
+    /// A merge of tables into one table (refer to [`MergeSpec`]).
     Merge,
-    /// Deletion of rows from one table. See [`EraseSpec`].
+    /// Deletion of rows from one table (refer to [`EraseSpec`]).
     Erase,
-    /// A copy of a table from another cluster. See [`RemoteCopySpec`].
+    /// A copy of a table from a different cluster (refer to
+    /// [`RemoteCopySpec`]).
     RemoteCopy,
-    /// A reduce that joins foreign tables, in an older spelling the current
-    /// documentation no longer lists; for
+    /// A reduce that joins foreign tables. The documentation listed this
+    /// name before, and does not list it at this time. It is for
     /// [`Client::start_operation`](crate::Client::start_operation) only. A
     /// [reduce with foreign tables](https://ytsaurus.tech/docs/en/user-guide/data-processing/operations/reduce)
     /// is a `reduce` with `join_by` and `enable_key_guarantee=%false`:
@@ -80,7 +84,7 @@ pub enum OperationType {
 }
 
 impl OperationType {
-    /// The wire name, as `start_operation` expects it.
+    /// The wire name, in the form that `start_operation` accepts.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -97,12 +101,12 @@ impl OperationType {
     }
 }
 
-/// The parts of a user-job spec shared by mappers and reducers.
+/// The parts of a user job specification that mappers and reducers have.
 #[derive(Debug, Clone)]
 struct UserJob {
     command: String,
-    /// Rendered `file_paths` entries; values, because a path may carry a
-    /// `file_name` attribute (`<file_name="cat">//tmp/…`).
+    /// The rendered `file_paths` entries. They are values, because a path can
+    /// have a `file_name` attribute (`<file_name="cat">//tmp/…`).
     files: Vec<YsonValue>,
     memory_limit: Option<i64>,
     environment: Vec<(String, String)>,
@@ -130,7 +134,8 @@ impl UserJob {
     fn to_yson(&self) -> YsonValue {
         let mut job = map([
             ("command", string(&self.command)),
-            // Binary YSON both ways unless `with_formats` replaces both.
+            // Binary YSON in the two directions, unless `with_formats`
+            // replaces the two.
             ("input_format", self.input_format.to_yson()),
             ("output_format", self.output_format.to_yson()),
         ]);
@@ -174,7 +179,7 @@ pub struct MapSpec {
 }
 
 impl MapSpec {
-    /// A map running `command` over `inputs`, writing `outputs`.
+    /// A map that runs `command` on `inputs` and writes `outputs`.
     #[must_use]
     pub fn new<I, O>(command: impl Into<String>, inputs: I, outputs: O) -> Self
     where
@@ -193,32 +198,32 @@ impl MapSpec {
         }
     }
 
-    /// Adds a Cypress file the job needs — normally the worker binary.
+    /// Adds a Cypress file that the job uses, usually the worker binary.
     #[must_use]
     pub fn with_local_file(mut self, path: impl Into<String>) -> Self {
         self.mapper.files.push(string(path.into()));
         self
     }
 
-    /// Adds a Cypress file under another name in the job's sandbox: a file
-    /// cached under its MD5 hash arrives as `4c8f…`, where `./my_job` would not
-    /// find it.
+    /// Adds a Cypress file with a different name in the sandbox of the job.
+    /// A file in the file cache has its MD5 hash as its name. It arrives as
+    /// `4c8f…`, where `./my_job` does not find it.
     #[must_use]
     pub fn with_local_file_named(mut self, path: impl Into<String>, name: impl AsRef<str>) -> Self {
         self.mapper.files.push(named_file(path, name));
         self
     }
 
-    /// Sets the mapper's memory limit, in bytes.
+    /// Sets the memory limit of the mapper, in bytes.
     #[must_use]
     pub fn with_memory_limit(mut self, bytes: i64) -> Self {
         self.mapper.memory_limit = Some(bytes);
         self
     }
 
-    /// Selects the mapper's input and output data formats, binary YSON by
-    /// default. A YSON selection applies to every table; a Skiff one needs one
-    /// table schema per table, in order.
+    /// Selects the input and output data formats of the mapper. The default
+    /// is binary YSON. A YSON selection applies to each table. A Skiff
+    /// selection must have one table schema for each table, in sequence.
     #[must_use]
     pub fn with_formats(mut self, input: DataFormat, output: DataFormat) -> Self {
         self.mapper.with_formats(input, output);
@@ -231,14 +236,14 @@ impl MapSpec {
         self.with_formats(DataFormat::skiff(input), DataFormat::skiff(output))
     }
 
-    /// Sets an environment variable for the job, e.g. `RUST_BACKTRACE`.
+    /// Sets an environment variable for the job, for example `RUST_BACKTRACE`.
     #[must_use]
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.mapper.environment.push((key.into(), value.into()));
         self
     }
 
-    /// Delivers the input table index with each row; without it,
+    /// Sends the input table index with each row. Without it,
     /// `Row::table_index` is always 0.
     #[must_use]
     pub fn with_input_table_index(mut self) -> Self {
@@ -246,18 +251,20 @@ impl MapSpec {
         self
     }
 
-    /// Requests a specific job count.
+    /// Asks for a specified job count.
     #[must_use]
     pub fn with_job_count(mut self, count: i64) -> Self {
         self.job_count = Some(count);
         self
     }
 
-    /// Describes a Skiff format whose schema count does not match this spec's
-    /// tables, or `None`. A mismatched spec would be submitted anyway, and the
-    /// cluster may refuse it or a job fail mid-stream after writing output.
-    /// [`Client::start_map`](crate::Client::start_map) checks this; call it
-    /// yourself when rendering with [`MapSpec::to_yson`].
+    /// Returns a message about a Skiff format with a schema count that is
+    /// different from the table count of this specification, or `None`.
+    /// Without this check, the client sends the specification. The cluster
+    /// can then refuse it, or a job can fail in the middle of the stream
+    /// after it writes output. [`Client::start_map`](crate::Client::start_map)
+    /// does this check. A caller that renders with [`MapSpec::to_yson`] calls
+    /// this method itself.
     #[must_use]
     pub fn skiff_table_mismatch(&self) -> Option<String> {
         skiff_table_mismatch(
@@ -276,14 +283,14 @@ impl MapSpec {
         })
     }
 
-    /// Sets any spec field this builder does not model.
+    /// Sets a specification field that this builder does not model.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
         self
     }
 
-    /// Renders the spec.
+    /// Renders the specification.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         let mut mapper = self.mapper.to_yson();
@@ -307,15 +314,16 @@ impl MapSpec {
     }
 }
 
-/// A map-reduce operation. Without a mapper, the input goes straight to the
+/// A MapReduce operation. Without a mapper, the input goes directly to the
 /// reducer.
 #[derive(Debug, Clone)]
 pub struct MapReduceSpec {
     mapper: Option<UserJob>,
-    /// Applied at render time, so it may be set before `with_mapper`.
+    /// Applied at render time, and thus a caller can set it before
+    /// `with_mapper`.
     mapper_formats: Option<(DataFormat, DataFormat)>,
     reducer: UserJob,
-    /// With `memory_limit`, applied to both phases at render time.
+    /// With `memory_limit`, applied to the two phases at render time.
     files: Vec<YsonValue>,
     memory_limit: Option<i64>,
     inputs: Vec<String>,
@@ -327,7 +335,8 @@ pub struct MapReduceSpec {
 }
 
 impl MapReduceSpec {
-    /// A map-reduce running `reducer` over `inputs`, grouped by `reduce_by`.
+    /// A MapReduce operation that runs `reducer` on `inputs`, grouped by
+    /// `reduce_by`.
     #[must_use]
     pub fn new<I, O, K>(reducer: impl Into<String>, inputs: I, outputs: O, reduce_by: K) -> Self
     where
@@ -348,7 +357,7 @@ impl MapReduceSpec {
             outputs: outputs.into_iter().map(Into::into).collect(),
             reduce_by: reduce_by.into_iter().map(Into::into).collect(),
             sort_by: Vec::new(),
-            // On: without it a `JobReader::groups` reducer sees one group.
+            // On: without it, a `JobReader::groups` reducer gets one group.
             key_switch: true,
             extra: Vec::new(),
         }
@@ -361,45 +370,48 @@ impl MapReduceSpec {
         self
     }
 
-    /// Selects the mapper phase's input and output data formats, before or
-    /// after [`Self::with_mapper`]. A Skiff format needs one schema per table.
+    /// Selects the input and output data formats of the mapper phase, before
+    /// or after [`Self::with_mapper`]. A Skiff format must have one schema for
+    /// each table.
     #[must_use]
     pub fn with_mapper_formats(mut self, input: DataFormat, output: DataFormat) -> Self {
         self.mapper_formats = Some((input, output));
         self
     }
 
-    /// Uses validated Skiff formats for the mapper, via [`Self::with_mapper_formats`].
+    /// Uses validated Skiff formats for the mapper, through
+    /// [`Self::with_mapper_formats`].
     #[must_use]
     pub fn with_mapper_skiff_formats(self, input: SkiffFormat, output: SkiffFormat) -> Self {
         self.with_mapper_formats(DataFormat::skiff(input), DataFormat::skiff(output))
     }
 
-    /// Selects the reducer phase's input and output data formats. A Skiff
-    /// format needs one schema per table, in the order YTsaurus uses for that
-    /// phase.
+    /// Selects the input and output data formats of the reducer phase. A
+    /// Skiff format must have one schema for each table, in the sequence that
+    /// YTsaurus uses for that phase.
     #[must_use]
     pub fn with_reducer_formats(mut self, input: DataFormat, output: DataFormat) -> Self {
         self.reducer.with_formats(input, output);
         self
     }
 
-    /// Uses validated Skiff formats for the reducer, via [`Self::with_reducer_formats`].
+    /// Uses validated Skiff formats for the reducer, through
+    /// [`Self::with_reducer_formats`].
     #[must_use]
     pub fn with_reducer_skiff_formats(self, input: SkiffFormat, output: SkiffFormat) -> Self {
         self.with_reducer_formats(DataFormat::skiff(input), DataFormat::skiff(output))
     }
 
-    /// Adds a Cypress file to both phases, since one binary usually serves
-    /// both, dispatching on `argv[1]`. Order relative to
-    /// [`MapReduceSpec::with_mapper`] does not matter.
+    /// Adds a Cypress file to the two phases, because one binary usually
+    /// serves the two and selects the phase from `argv[1]`. The sequence of
+    /// this call and [`MapReduceSpec::with_mapper`] has no effect.
     #[must_use]
     pub fn with_local_file(self, path: impl Into<String>) -> Self {
         self.attach(string(path.into()))
     }
 
-    /// Adds a Cypress file to both phases under another sandbox name; see
-    /// [`MapSpec::with_local_file_named`].
+    /// Adds a Cypress file to the two phases with a different sandbox name
+    /// (refer to [`MapSpec::with_local_file_named`]).
     #[must_use]
     pub fn with_local_file_named(self, path: impl Into<String>, name: impl AsRef<str>) -> Self {
         self.attach(named_file(path, name))
@@ -410,15 +422,16 @@ impl MapReduceSpec {
         self
     }
 
-    /// Sets the memory limit for both phases, in bytes, in any order relative
-    /// to [`MapReduceSpec::with_mapper`].
+    /// Sets the memory limit of the two phases, in bytes. The sequence of
+    /// this call and [`MapReduceSpec::with_mapper`] has no effect.
     #[must_use]
     pub fn with_memory_limit(mut self, bytes: i64) -> Self {
         self.memory_limit = Some(bytes);
         self
     }
 
-    /// A phase's job spec, with the spec-level settings applied.
+    /// The job specification of a phase, with the settings of the operation
+    /// specification applied.
     fn phase(&self, job: &UserJob, formats: Option<&(DataFormat, DataFormat)>) -> YsonValue {
         let mut job = job.clone();
         if let Some((input, output)) = formats {
@@ -431,7 +444,7 @@ impl MapReduceSpec {
         job.to_yson()
     }
 
-    /// Sets the sort columns, when they differ from the reduce columns.
+    /// Sets the sort columns, when they are different from the reduce columns.
     #[must_use]
     pub fn with_sort_by<K>(mut self, columns: K) -> Self
     where
@@ -442,19 +455,21 @@ impl MapReduceSpec {
         self
     }
 
-    /// Turns off `key_switch` delivery to the reducer; `JobReader::groups`
-    /// then sees the whole input as one group.
+    /// Stops the `key_switch` records for the reducer. `JobReader::groups`
+    /// then gets the full input as one group.
     #[must_use]
     pub fn without_key_switch(mut self) -> Self {
         self.key_switch = false;
         self
     }
 
-    /// As [`MapSpec::skiff_table_mismatch`], for the mapper's input and the
-    /// reducer's output only: the shuffle streams have no table count here, and
-    /// with `mapper_output_table_count` set through [`Self::with_raw`] the output
-    /// side is left to the cluster, as the Go SDK leaves it.
-    /// [`Client::start_map_reduce`](crate::Client::start_map_reduce) checks this.
+    /// The same as [`MapSpec::skiff_table_mismatch`], for the input of the
+    /// mapper and the output of the reducer only. The shuffle streams have no
+    /// table count here. With `mapper_output_table_count` set through
+    /// [`Self::with_raw`], this method does not examine the output side, and
+    /// the cluster does, as with the Go SDK.
+    /// [`Client::start_map_reduce`](crate::Client::start_map_reduce) does this
+    /// check.
     #[must_use]
     pub fn skiff_table_mismatch(&self) -> Option<String> {
         let split_outputs = self
@@ -486,14 +501,14 @@ impl MapReduceSpec {
             })
     }
 
-    /// Sets any spec field this builder does not model.
+    /// Sets a specification field that this builder does not model.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
         self
     }
 
-    /// Renders the spec.
+    /// Renders the specification.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         let mut spec = map([
@@ -520,7 +535,8 @@ impl MapReduceSpec {
 
         if self.key_switch {
             // `reduce_job_io`, not `job_io`: each job type has its own I/O
-            // section, and `job_io` here is ignored, leaving no key switches.
+            // section. The cluster ignores `job_io` here, and then there are
+            // no key switches.
             insert(
                 &mut spec,
                 "reduce_job_io",
@@ -538,9 +554,9 @@ impl MapReduceSpec {
     }
 }
 
-/// A reduce operation over input already sorted by columns starting with
-/// `reduce_by` ([`SortSpec`] sorts a table). It skips the shuffle a map-reduce
-/// over the same data would pay for.
+/// A reduce operation on sorted input. The sort columns of the input start
+/// with `reduce_by` ([`SortSpec`] sorts a table). It has no shuffle, which a
+/// MapReduce operation on the same data must do.
 ///
 /// ```
 /// use ytsaurus_client::ReduceSpec;
@@ -561,7 +577,7 @@ pub struct ReduceSpec {
 }
 
 impl ReduceSpec {
-    /// A reduce running `command` over `inputs`, grouped by `reduce_by`.
+    /// A reduce that runs `command` on `inputs`, grouped by `reduce_by`.
     #[must_use]
     pub fn new<I, O, K>(command: impl Into<String>, inputs: I, outputs: O, reduce_by: K) -> Self
     where
@@ -579,40 +595,43 @@ impl ReduceSpec {
             reduce_by: reduce_by.into_iter().map(Into::into).collect(),
             sort_by: Vec::new(),
             job_count: None,
-            // On by default, as for map-reduce.
+            // On by default, as for a MapReduce operation.
             key_switch: true,
             input_table_index: false,
             extra: Vec::new(),
         }
     }
 
-    /// Adds a Cypress file the job needs — normally the worker binary.
+    /// Adds a Cypress file that the job uses, usually the worker binary.
     #[must_use]
     pub fn with_local_file(mut self, path: impl Into<String>) -> Self {
         self.reducer.files.push(string(path.into()));
         self
     }
 
-    /// Adds a Cypress file under another sandbox name; see [`MapSpec::with_local_file_named`].
+    /// Adds a Cypress file with a different sandbox name (refer to
+    /// [`MapSpec::with_local_file_named`]).
     #[must_use]
     pub fn with_local_file_named(mut self, path: impl Into<String>, name: impl AsRef<str>) -> Self {
         self.reducer.files.push(named_file(path, name));
         self
     }
 
-    /// Sets the reducer's memory limit, in bytes.
+    /// Sets the memory limit of the reducer, in bytes.
     #[must_use]
     pub fn with_memory_limit(mut self, bytes: i64) -> Self {
         self.reducer.memory_limit = Some(bytes);
         self
     }
 
-    /// Selects the reducer's input and output data formats, binary YSON by
-    /// default. A YSON selection applies to every table; a Skiff one needs one
-    /// table schema per table, in order. A Skiff reducer gets key switches as a
-    /// `$key_switch` boolean column, which the input schema must declare for
-    /// `ytsaurus-job`'s `SkiffJobReader` to report them; without it a grouping
-    /// reducer sees one group.
+    /// Selects the input and output data formats of the reducer. The default
+    /// is binary YSON. A YSON selection applies to each table. A Skiff
+    /// selection must have one table schema for each table, in sequence.
+    ///
+    /// A Skiff reducer gets key switches as a `$key_switch` boolean column.
+    /// The input schema must declare that column. If not, the
+    /// `SkiffJobReader` of `ytsaurus-job` does not report key switches, and a
+    /// reducer that groups rows gets one group.
     #[must_use]
     pub fn with_formats(mut self, input: DataFormat, output: DataFormat) -> Self {
         self.reducer.with_formats(input, output);
@@ -625,16 +644,16 @@ impl ReduceSpec {
         self.with_formats(DataFormat::skiff(input), DataFormat::skiff(output))
     }
 
-    /// Sets an environment variable for the job, e.g. `RUST_BACKTRACE`.
+    /// Sets an environment variable for the job, for example `RUST_BACKTRACE`.
     #[must_use]
     pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.reducer.environment.push((key.into(), value.into()));
         self
     }
 
-    /// Sets the columns the input is sorted by, of which `reduce_by` must be a
-    /// prefix. The cluster then checks the input order, and rows within a group
-    /// arrive in that order.
+    /// Sets the columns by which the input is sorted. `reduce_by` must be a
+    /// prefix of them. The cluster then does a check of the sort order of the
+    /// input, and the rows in a group arrive in that sort order.
     #[must_use]
     pub fn with_sort_by<K>(mut self, columns: K) -> Self
     where
@@ -645,31 +664,32 @@ impl ReduceSpec {
         self
     }
 
-    /// Requests a specific job count.
+    /// Asks for a specified job count.
     #[must_use]
     pub fn with_job_count(mut self, count: i64) -> Self {
         self.job_count = Some(count);
         self
     }
 
-    /// Delivers the input table index with each row, which is how a reduce
-    /// over several tables tells which one a row came from.
+    /// Sends the input table index with each row. A reduce on more than one
+    /// table uses it to find the table of a row.
     #[must_use]
     pub fn with_input_table_index(mut self) -> Self {
         self.input_table_index = true;
         self
     }
 
-    /// Turns off `key_switch` delivery to the reducer.
+    /// Stops the `key_switch` records for the reducer.
     #[must_use]
     pub fn without_key_switch(mut self) -> Self {
         self.key_switch = false;
         self
     }
 
-    /// As [`MapSpec::skiff_table_mismatch`]. The input format describes every
-    /// input table, as the Go SDK's `setupSkiffInputFormat` requires.
-    /// [`Client::start_reduce`](crate::Client::start_reduce) checks this.
+    /// The same as [`MapSpec::skiff_table_mismatch`]. The input format must
+    /// have a schema for each input table, as in `setupSkiffInputFormat` of
+    /// the Go SDK. [`Client::start_reduce`](crate::Client::start_reduce) does
+    /// this check.
     #[must_use]
     pub fn skiff_table_mismatch(&self) -> Option<String> {
         skiff_table_mismatch(
@@ -688,14 +708,14 @@ impl ReduceSpec {
         })
     }
 
-    /// Sets any spec field this builder does not model.
+    /// Sets a specification field that this builder does not model.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
         self
     }
 
-    /// Renders the spec.
+    /// Renders the specification.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         let mut reducer = self.reducer.to_yson();
@@ -719,7 +739,8 @@ impl ReduceSpec {
 
         if self.key_switch {
             // `job_io`, not `reduce_job_io`: a reduce has one job type. The
-            // wrong section is ignored, and the reducer sees one group.
+            // cluster ignores the incorrect section, and the reducer gets one
+            // group.
             insert(
                 &mut spec,
                 "job_io",
@@ -737,8 +758,8 @@ impl ReduceSpec {
     }
 }
 
-/// A sort operation, done by the cluster with no user job. Its result is the
-/// sorted table [`ReduceSpec`] needs.
+/// A sort operation, which the cluster does with no user job. Its result is
+/// the sorted table that [`ReduceSpec`] must have.
 ///
 /// ```
 /// use ytsaurus_client::SortSpec;
@@ -753,7 +774,8 @@ pub struct SortSpec {
 }
 
 impl SortSpec {
-    /// Sorts `inputs` into the single table `output`, ordered by `sort_by`.
+    /// Sorts `inputs` into the one table `output`, in the sort order of
+    /// `sort_by`.
     #[must_use]
     pub fn new<I, K>(inputs: I, output: impl Into<String>, sort_by: K) -> Self
     where
@@ -770,20 +792,21 @@ impl SortSpec {
         }
     }
 
-    /// Sets any spec field this builder does not model — `partition_count`,
-    /// `data_size_per_partition_job` and the rest of the sort tuning knobs.
+    /// Sets a specification field that this builder does not model, for
+    /// example `partition_count`, `data_size_per_partition_job` and the other
+    /// sort parameters.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
         self
     }
 
-    /// Renders the spec.
+    /// Renders the specification.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         let mut spec = map([
             ("input_table_paths", list(self.inputs.iter().map(string))),
-            // Singular, a string: the cluster rejects `output_table_paths`.
+            // Singular, and a string: the cluster rejects `output_table_paths`.
             ("output_table_path", string(&self.output)),
             ("sort_by", list(self.sort_by.iter().map(string))),
         ]);
@@ -799,18 +822,20 @@ impl SortSpec {
 /// ([reference](https://ytsaurus.tech/docs/en/user-guide/data-processing/operations/merge)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergeMode {
-    /// Rows in no particular order. The cluster's own default, and the cheapest.
+    /// Rows in no specified sequence. This is the default of the cluster, and
+    /// it has the smallest cost.
     Unordered,
-    /// Rows in the order of the input tables, each table's order preserved.
+    /// Rows in the sequence of the input tables. The sequence in each table
+    /// stays.
     Ordered,
-    /// A sorted merge of sorted inputs, producing a sorted table. Without
-    /// [`MergeSpec::with_merge_by`], the cluster merges by the inputs' own sort
-    /// columns.
+    /// A sorted merge of sorted inputs, which gives a sorted table. Without
+    /// [`MergeSpec::with_merge_by`], the cluster merges by the sort columns
+    /// of the inputs.
     Sorted,
 }
 
 impl MergeMode {
-    /// The wire name, as the spec's `mode` expects it.
+    /// The wire name, in the form that `mode` of the specification accepts.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -821,8 +846,8 @@ impl MergeMode {
     }
 }
 
-/// A merge operation: several tables into one, with no user job.
-/// [`MergeMode::Sorted`] combines sorted tables without sorting them again.
+/// A merge operation: tables into one table, with no user job.
+/// [`MergeMode::Sorted`] combines sorted tables and does not sort them again.
 ///
 /// ```
 /// use ytsaurus_client::{MergeMode, MergeSpec};
@@ -862,16 +887,16 @@ impl MergeSpec {
         }
     }
 
-    /// Chooses how the inputs are combined.
+    /// Selects how the merge combines the inputs.
     #[must_use]
     pub fn with_mode(mut self, mode: MergeMode) -> Self {
         self.mode = mode;
         self
     }
 
-    /// The columns a [`MergeMode::Sorted`] merge merges by, and the output's
-    /// sort columns. Optional: unset, the cluster uses the inputs' sort
-    /// columns; set, it can name a prefix of them.
+    /// The columns by which a [`MergeMode::Sorted`] merge merges, and the
+    /// sort columns of the output. Optional. When unset, the cluster uses the
+    /// sort columns of the inputs. When set, it can name a prefix of them.
     #[must_use]
     pub fn with_merge_by<K>(mut self, columns: K) -> Self
     where
@@ -882,38 +907,39 @@ impl MergeSpec {
         self
     }
 
-    /// Asks the cluster to combine small chunks while it merges, so a table
-    /// written in many pieces reads faster.
+    /// Asks the cluster to combine small chunks while it merges. A read of a
+    /// table that has many small parts is then faster.
     #[must_use]
     pub fn with_combine_chunks(mut self, combine: bool) -> Self {
         self.combine_chunks = Some(combine);
         self
     }
 
-    /// Runs jobs even where relinking chunks would do: needed when the point
-    /// is the rewrite, such as a change of compression codec or erasure coding.
+    /// Runs jobs also where a new link to the chunks is sufficient. This is
+    /// necessary to write the data again, for example to change the
+    /// compression codec or the erasure coding.
     #[must_use]
     pub fn with_force_transform(mut self, force: bool) -> Self {
         self.force_transform = Some(force);
         self
     }
 
-    /// Asks for a number of jobs, overriding `data_size_per_job`.
+    /// Asks for a job count, which overrides `data_size_per_job`.
     #[must_use]
     pub fn with_job_count(mut self, count: i64) -> Self {
         self.job_count = Some(count);
         self
     }
 
-    /// Sets any spec field this builder does not model — `data_size_per_job`,
-    /// `schema_inference_mode` and the rest.
+    /// Sets a specification field that this builder does not model, for
+    /// example `data_size_per_job` and `schema_inference_mode`.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
         self
     }
 
-    /// Renders the spec.
+    /// Renders the specification.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         let mut spec = map([
@@ -947,9 +973,9 @@ impl MergeSpec {
     }
 }
 
-/// An erase operation: deletes in place the rows the path's row range names,
-/// as in `//tmp/log[#10:#100]`. Without a range it erases every row and keeps
-/// the table and its schema.
+/// An erase operation: deletes in place the rows that the row range of the
+/// path names, as in `//tmp/log[#10:#100]`. Without a range it erases all rows
+/// and keeps the table and its schema.
 ///
 /// ```
 /// use ytsaurus_client::EraseSpec;
@@ -964,8 +990,8 @@ pub struct EraseSpec {
 }
 
 impl EraseSpec {
-    /// Erases the rows `table` names. The range is written into the path as
-    /// text; this constructor takes no [`TablePath`](crate::TablePath).
+    /// Erases the rows that `table` names. The range is in the path as text.
+    /// This constructor does not accept a [`TablePath`](crate::TablePath).
     #[must_use]
     pub fn new(table: impl Into<String>) -> Self {
         Self {
@@ -975,24 +1001,25 @@ impl EraseSpec {
         }
     }
 
-    /// Asks the cluster to combine what is left into larger chunks.
+    /// Asks the cluster to combine the data that stays into larger chunks.
     #[must_use]
     pub fn with_combine_chunks(mut self, combine: bool) -> Self {
         self.combine_chunks = Some(combine);
         self
     }
 
-    /// Sets any spec field this builder does not model.
+    /// Sets a specification field that this builder does not model.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
         self
     }
 
-    /// Renders the spec.
+    /// Renders the specification.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
-        // `table_path`: erase reads and writes one table, named once.
+        // `table_path`: an erase reads and writes one table, and names it one
+        // time.
         let mut spec = map([("table_path", string(&self.table))]);
 
         if let Some(combine) = self.combine_chunks {
@@ -1005,9 +1032,10 @@ impl EraseSpec {
     }
 }
 
-/// A remote-copy operation: a table from another cluster onto this one.
-/// `cluster_name` is the source, as this cluster's configuration names it; the
-/// operation runs here and writes here.
+/// A remote-copy operation: a table from a different cluster to this cluster.
+/// `cluster_name` is the source, with the name that the configuration of this
+/// cluster gives it. The operation runs on this cluster and writes to this
+/// cluster.
 ///
 /// ```
 /// use ytsaurus_client::RemoteCopySpec;
@@ -1026,7 +1054,8 @@ pub struct RemoteCopySpec {
 }
 
 impl RemoteCopySpec {
-    /// Copies `inputs` from the cluster `cluster_name` into `output` here.
+    /// Copies `inputs` from the cluster `cluster_name` into `output` on this
+    /// cluster.
     #[must_use]
     pub fn new<I>(cluster_name: impl Into<String>, inputs: I, output: impl Into<String>) -> Self
     where
@@ -1044,23 +1073,23 @@ impl RemoteCopySpec {
         }
     }
 
-    /// Uses a named network to reach the source cluster, for installations that
-    /// separate networks.
+    /// Uses a named network to connect to the source cluster, for
+    /// installations that have more than one network.
     #[must_use]
     pub fn with_network_name(mut self, network: impl Into<String>) -> Self {
         self.network_name = Some(network.into());
         self
     }
 
-    /// Copies the source table's attributes along with its rows; the cluster's
-    /// default is not to.
+    /// Copies the attributes of the source table with its rows. By default,
+    /// the cluster does not copy them.
     #[must_use]
     pub fn with_copy_attributes(mut self, copy: bool) -> Self {
         self.copy_attributes = Some(copy);
         self
     }
 
-    /// Copies only these attributes; meaningful only with
+    /// Copies only these attributes. This has an effect only with
     /// [`RemoteCopySpec::with_copy_attributes`].
     #[must_use]
     pub fn with_attribute_keys<K>(mut self, keys: K) -> Self
@@ -1072,15 +1101,16 @@ impl RemoteCopySpec {
         self
     }
 
-    /// Sets any spec field this builder does not model — `cluster_connection`,
-    /// `schema_inference_mode`, `allow_unfrozen_input_tables`.
+    /// Sets a specification field that this builder does not model, for
+    /// example `cluster_connection`, `schema_inference_mode` and
+    /// `allow_unfrozen_input_tables`.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
         self
     }
 
-    /// Renders the spec.
+    /// Renders the specification.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         let mut spec = map([
@@ -1110,8 +1140,8 @@ impl RemoteCopySpec {
     }
 }
 
-/// One task of a vanilla operation: a named group of identical jobs, of which
-/// the scheduler keeps `job_count` running.
+/// One task of a vanilla operation: a named group of jobs that are the same.
+/// The scheduler makes sure that `job_count` of them run.
 #[derive(Debug, Clone)]
 pub struct VanillaTask {
     name: String,
@@ -1122,8 +1152,8 @@ pub struct VanillaTask {
 }
 
 impl VanillaTask {
-    /// `job_count` jobs running `command`, under `name`, which appears in the
-    /// web interface and the operation's progress.
+    /// `job_count` jobs that run `command`, with the name `name`. The web
+    /// interface and the progress of the operation show that name.
     #[must_use]
     pub fn new(name: impl Into<String>, command: impl Into<String>, job_count: i64) -> Self {
         Self {
@@ -1135,22 +1165,23 @@ impl VanillaTask {
         }
     }
 
-    /// Adds a Cypress file the jobs need — normally the worker binary.
+    /// Adds a Cypress file that the jobs use, usually the worker binary.
     #[must_use]
     pub fn with_local_file(mut self, path: impl Into<String>) -> Self {
         self.job.files.push(string(path.into()));
         self
     }
 
-    /// Adds a Cypress file under another sandbox name; see [`MapSpec::with_local_file_named`].
+    /// Adds a Cypress file with a different sandbox name (refer to
+    /// [`MapSpec::with_local_file_named`]).
     #[must_use]
     pub fn with_local_file_named(mut self, path: impl Into<String>, name: impl AsRef<str>) -> Self {
         self.job.files.push(named_file(path, name));
         self
     }
 
-    /// Sets the tables these jobs write: table `k` on descriptor `3k + 1`, as
-    /// anywhere else.
+    /// Sets the tables that these jobs write: table `k` on descriptor
+    /// `3k + 1`, as in each other operation.
     #[must_use]
     pub fn with_outputs<O>(mut self, paths: O) -> Self
     where
@@ -1161,23 +1192,24 @@ impl VanillaTask {
         self
     }
 
-    /// Sets the memory limit for these jobs, in bytes.
+    /// Sets the memory limit of these jobs, in bytes.
     #[must_use]
     pub fn with_memory_limit(mut self, bytes: i64) -> Self {
         self.job.memory_limit = Some(bytes);
         self
     }
 
-    /// Selects the data format these jobs write. The input format stays binary
-    /// YSON, since a vanilla task has no input. A Skiff selection needs one
-    /// schema per table set by [`Self::with_outputs`], in order.
+    /// Selects the data format that these jobs write. The input format stays
+    /// binary YSON, because a vanilla task has no input. A Skiff selection
+    /// must have one schema for each table that [`Self::with_outputs`] set,
+    /// in sequence.
     #[must_use]
     pub fn with_output_format(mut self, output: DataFormat) -> Self {
         self.job.output_format = output;
         self
     }
 
-    /// Uses a validated Skiff format for these jobs' output, through
+    /// Uses a validated Skiff format for the output of these jobs, through
     /// [`Self::with_output_format`].
     #[must_use]
     pub fn with_skiff_output_format(self, output: SkiffFormat) -> Self {
@@ -1191,8 +1223,8 @@ impl VanillaTask {
         self
     }
 
-    /// Sets any task field this builder does not model — `gang_options` for a
-    /// coordinated distributed process, for instance.
+    /// Sets a task field that this builder does not model, for example
+    /// `gang_options` for a coordinated distributed process.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
@@ -1202,7 +1234,8 @@ impl VanillaTask {
     fn to_yson(&self) -> YsonValue {
         let mut task = self.job.to_yson();
         insert(&mut task, "job_count", int(self.job_count));
-        // Always sent: an empty list is how a task says it has no outputs.
+        // Always sent: an empty list tells the cluster that a task has no
+        // outputs.
         insert(
             &mut task,
             "output_table_paths",
@@ -1217,8 +1250,9 @@ impl VanillaTask {
 }
 
 /// A vanilla operation: jobs with no input tables, for work that is not a
-/// transformation of a table. The cluster keeps each task's `job_count` jobs
-/// running; coordinating them is the user's.
+/// transformation of a table. The cluster makes sure that the `job_count`
+/// jobs of each task run. The coordination of the jobs is the work of the
+/// user.
 ///
 /// ```
 /// use ytsaurus_client::{VanillaSpec, VanillaTask};
@@ -1244,17 +1278,20 @@ impl VanillaSpec {
         }
     }
 
-    /// Adds another task, which needs its own name; see [`VanillaSpec::duplicate_task`].
+    /// Adds one more task, which must have its own name (refer to
+    /// [`VanillaSpec::duplicate_task`]).
     #[must_use]
     pub fn with_task(mut self, task: VanillaTask) -> Self {
         self.tasks.push(task);
         self
     }
 
-    /// The name two tasks share, if any. Tasks are keyed by name, so the later
-    /// replaces the earlier and the operation completes having run part of the
-    /// work. [`Client::start_vanilla`](crate::Client::start_vanilla) checks
-    /// this; call it yourself when rendering with [`VanillaSpec::to_yson`].
+    /// The name that two tasks have, if there is one. The key of a task is
+    /// its name. Thus the second task replaces the first, and the operation
+    /// completes after it ran only a part of the work.
+    /// [`Client::start_vanilla`](crate::Client::start_vanilla) does this
+    /// check. A caller that renders with [`VanillaSpec::to_yson`] calls this
+    /// method itself.
     #[must_use]
     pub fn duplicate_task(&self) -> Option<&str> {
         let mut seen = std::collections::HashSet::new();
@@ -1264,8 +1301,9 @@ impl VanillaSpec {
             .map(|task| task.name.as_str())
     }
 
-    /// As [`MapSpec::skiff_table_mismatch`], for each task's output format.
-    /// [`Client::start_vanilla`](crate::Client::start_vanilla) checks this.
+    /// The same as [`MapSpec::skiff_table_mismatch`], for the output format
+    /// of each task. [`Client::start_vanilla`](crate::Client::start_vanilla)
+    /// does this check.
     #[must_use]
     pub fn skiff_table_mismatch(&self) -> Option<String> {
         self.tasks.iter().find_map(|task| {
@@ -1278,14 +1316,14 @@ impl VanillaSpec {
         })
     }
 
-    /// Sets any spec field this builder does not model.
+    /// Sets a specification field that this builder does not model.
     #[must_use]
     pub fn with_raw(mut self, key: impl Into<String>, value: YsonValue) -> Self {
         self.extra.push((key.into(), value));
         self
     }
 
-    /// Renders the spec.
+    /// Renders the specification.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         let mut spec = map([(
@@ -1362,7 +1400,7 @@ mod tests {
                 .skiff_table_mismatch()
                 .is_none()
         );
-        // A YSON selection applies to every table, so it has nothing to count.
+        // A YSON selection applies to each table, and thus has no count.
         assert!(two_in_one_out.skiff_table_mismatch().is_none());
     }
 
@@ -1394,8 +1432,8 @@ mod tests {
             .expect("the mapper still reads the operation's input tables");
         assert!(reason.contains("input_format"), "{reason}");
 
-        // Two schemas for what this builder renders as one shuffle stream is
-        // exactly the count it refuses to guess at.
+        // The format has two schemas, and this builder renders one shuffle
+        // stream. The method does not guess that count.
         let shuffle = MapReduceSpec::new("./r", ["//a"], ["//out"], ["key"])
             .with_mapper("./m")
             .with_mapper_skiff_formats(skiff_tables(&["one"]), skiff_tables(&["x", "y"]))
@@ -1499,8 +1537,9 @@ mod tests {
         assert!(asked.contains("enable_input_table_index=%true"), "{asked}");
     }
 
-    /// The mistake that cost real debugging time: on a map-reduce the reducer's
-    /// section is `reduce_job_io`, and `job_io` is silently ignored.
+    /// The error that this test prevents: in a MapReduce operation the
+    /// section of the reducer is `reduce_job_io`, and the cluster ignores
+    /// `job_io` with no message.
     #[test]
     fn map_reduce_puts_key_switch_under_reduce_job_io() {
         let spec = MapReduceSpec::new("./wc reduce", ["//in"], ["//out"], ["word"])
@@ -1511,8 +1550,8 @@ mod tests {
             out.contains("reduce_job_io={control_attributes={enable_key_switch=%true}}"),
             "{out}"
         );
-        // `reduce_job_io` ends with `job_io`, so a naive substring check would
-        // always pass. Anchor on the key boundary instead.
+        // `reduce_job_io` ends with `job_io`, and thus a plain substring
+        // check always passes. The check uses the start of the key.
         assert!(
             !out.contains(";job_io=") && !out.contains("{job_io="),
             "must not use the plain job_io section: {out}"
@@ -1547,8 +1586,8 @@ mod tests {
         );
     }
 
-    /// Formats are chosen for a phase that may not exist yet, so the two call
-    /// orders have to render the same spec.
+    /// A caller can select formats for a phase that is not there at that
+    /// time. Thus the two call sequences must render the same specification.
     #[test]
     fn a_mapper_added_last_still_gets_its_formats() {
         let before = render(
@@ -1607,8 +1646,8 @@ mod tests {
         );
     }
 
-    /// Builder order must not change the program: a file or memory limit added
-    /// before `with_mapper` reaches the mapper all the same.
+    /// The sequence of the builder calls must not change the program: a file
+    /// or a memory limit added before `with_mapper` also gets to the mapper.
     #[test]
     fn a_mapper_added_last_still_gets_the_files_and_the_limit() {
         let out = render(
@@ -1630,8 +1669,9 @@ mod tests {
         );
     }
 
-    /// A cached file is named after its hash, so the sandbox name has to come
-    /// from an attribute or the job's command finds nothing to run.
+    /// A file in the file cache has its hash as its name. Thus the sandbox
+    /// name must come from an attribute, or the command of the job finds no
+    /// file to run.
     #[test]
     fn a_named_file_carries_its_sandbox_name() {
         let cached = "//tmp/yt_wrapper/file_storage/new_cache/da/2c76e46b90e8b9d5ec25397e14c043da";
@@ -1680,9 +1720,10 @@ mod tests {
         assert!(out.contains("max_failed_job_count=3"), "{out}");
     }
 
-    /// All nine the cluster registers. The four at the bottom were unreachable
-    /// until this enum could name them — not even through a hand-built spec,
-    /// because the type is a parameter of the command and not part of the spec.
+    /// All nine types that the cluster registers. Without a name in this
+    /// enum, a caller cannot start the last four types. A hand-built
+    /// specification does not help, because the type is a parameter of the
+    /// command and not a part of the specification.
     #[test]
     fn operation_type_wire_names() {
         assert_eq!(OperationType::Map.as_str(), "map");
@@ -1703,8 +1744,8 @@ mod tests {
         assert_eq!(MergeMode::Sorted.as_str(), "sorted");
     }
 
-    /// A merge writes **one** table and names it `output_table_path`, the
-    /// singular spelling a sort uses — the plural is rejected.
+    /// A merge writes one table and names it `output_table_path`, the
+    /// singular name that a sort uses. The cluster rejects the plural.
     #[test]
     fn a_merge_spec_names_one_output() {
         let out = render(&MergeSpec::new(["//tmp/a", "//tmp/b"], "//tmp/all").to_yson());
@@ -1732,18 +1773,18 @@ mod tests {
         let out = render(&spec.to_yson());
 
         assert!(out.contains("mode=sorted"), "{out}");
-        // Unquoted: the text writer drops the quotes around a string that
-        // looks like an identifier, and both spellings are valid YSON.
+        // Unquoted: the text writer removes the quotation marks from a string
+        // that looks like an identifier, and YSON accepts the two forms.
         assert!(out.contains("merge_by=[host;day]"), "{out}");
         assert!(out.contains("combine_chunks=%true"), "{out}");
         assert!(out.contains("job_count=4"), "{out}");
         let _ = spec;
     }
 
-    /// Measured against a cluster: this is accepted, the key is taken from the
-    /// sort columns the inputs already carry, and the output comes back sorted
-    /// by them. The spec must therefore render without `merge_by` rather than
-    /// having one invented for it.
+    /// Measured on a cluster: the cluster accepts this, and gets the key from
+    /// the sort columns that the inputs have. It returns the output sorted by
+    /// them. Thus the specification must render without `merge_by`, and the
+    /// builder must not invent one.
     #[test]
     fn a_sorted_merge_may_leave_its_key_to_the_cluster() {
         let out = render(
@@ -1759,8 +1800,8 @@ mod tests {
         );
     }
 
-    /// `with_raw` is the escape hatch for what the builder does not model, and
-    /// a key set through it must reach the cluster like any other.
+    /// `with_raw` is the method for fields that the builder does not model. A
+    /// key set through it must get to the cluster as each other key does.
     #[test]
     fn a_key_set_through_the_escape_hatch_is_rendered() {
         let out = render(
@@ -1772,8 +1813,8 @@ mod tests {
         assert!(out.contains("merge_by=[host]"), "{out}");
     }
 
-    /// Erase names one table with `table_path` — it reads and writes the same
-    /// one — and the rows to delete are a range **on the path**.
+    /// An erase names one table with `table_path`, because it reads and
+    /// writes the same table. The rows to delete are a range on the path.
     #[test]
     fn an_erase_spec_names_the_table_once() {
         let out = render(&EraseSpec::new("//tmp/log[#0:#10]").to_yson());
@@ -1837,8 +1878,8 @@ mod tests {
         assert!(copy.contains("allow_unfrozen_input_tables=%true"), "{copy}");
     }
 
-    /// The mirror of the map-reduce trap: a reduce has one job type, so its
-    /// section is the plain `job_io`.
+    /// The opposite of the MapReduce case: a reduce has one job type, and
+    /// thus its section is the plain `job_io`.
     #[test]
     fn reduce_puts_key_switch_under_job_io() {
         let out =
@@ -1870,9 +1911,10 @@ mod tests {
         assert!(out.contains("input_format=<format=binary>yson"), "{out}");
     }
 
-    /// Unlike map-reduce, `sort_by` is omitted when it was not asked for: the
-    /// cluster defaults it to `reduce_by`, and stating it turns on a
-    /// sortedness check the caller did not request.
+    /// Different from a MapReduce operation: the specification omits
+    /// `sort_by` when the caller did not set it. The default of the cluster
+    /// is `reduce_by`, and an explicit `sort_by` starts a check of the sort
+    /// order that the caller did not ask for.
     #[test]
     fn reduce_sort_by_is_only_sent_when_set() {
         let plain = render(&ReduceSpec::new("./r", ["//in"], ["//out"], ["k"]).to_yson());
@@ -1899,8 +1941,8 @@ mod tests {
         assert!(asked.contains("enable_input_table_index=%true"), "{asked}");
     }
 
-    /// Sort's output is one table and the field is singular. Spelling it like
-    /// every other operation is the obvious mistake.
+    /// The output of a sort is one table and the field is singular. The
+    /// plural name of each other operation is the easy error.
     #[test]
     fn sort_writes_one_table_through_a_singular_field() {
         let out = render(&SortSpec::new(["//a", "//b"], "//sorted", ["key", "sub"]).to_yson());
@@ -1945,7 +1987,7 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("max_failed_job_count=1"), "{out}");
-        // No input: that is what makes it vanilla.
+        // No input: that makes it a vanilla operation.
         assert!(!out.contains("input_table_paths"), "{out}");
     }
 
@@ -1962,8 +2004,9 @@ mod tests {
         assert!(out.contains("name=reduce_input"), "{out}");
         assert!(out.contains("name=reduce_output"), "{out}");
         assert!(!out.contains("format=binary"), "{out}");
-        // The control attribute is the request; the format is the delivery.
-        // Both belong in a Skiff reduce spec, as they do in the Go SDK.
+        // The control attribute is the request, and the format is the
+        // delivery. A Skiff reduce specification must have the two, as in the
+        // Go SDK.
         assert!(
             out.contains("control_attributes={enable_key_switch=%true}"),
             "{out}"
@@ -1983,16 +2026,16 @@ mod tests {
 
         assert!(out.contains("output_format=<table_skiff_schemas="), "{out}");
         assert!(out.contains("name=result"), "{out}");
-        // No input table, so the input format stays where every vanilla
-        // operation here has left it.
+        // No input table, and thus the input format stays at the value that
+        // each vanilla operation here has.
         assert!(out.contains("input_format=<format=binary>yson"), "{out}");
     }
 
     #[test]
     fn two_tasks_with_one_name_are_caught_before_the_cluster_sees_them() {
-        // Rendered, they collapse into a single `worker={…}` — four jobs
-        // instead of eight, the first command never run, and an operation that
-        // completes. `Client::start_vanilla` refuses this rather than send it.
+        // When rendered, the two become one `worker={…}`: four jobs and not
+        // eight, the first command does not run, and the operation completes.
+        // `Client::start_vanilla` refuses this and does not send it.
         let spec = VanillaSpec::new(VanillaTask::new("worker", "./j shard-a", 4))
             .with_task(VanillaTask::new("worker", "./j shard-b", 4));
 
@@ -2009,8 +2052,8 @@ mod tests {
         assert_eq!(spec.duplicate_task(), None);
     }
 
-    /// A task with no output tables still sends the field. Leaving it out is a
-    /// different statement from "there are none".
+    /// A task with no output tables also sends the field. An absent field is
+    /// a different statement from "there are none".
     #[test]
     fn a_task_without_outputs_says_so() {
         let out = render(&VanillaSpec::new(VanillaTask::new("t", "./j", 1)).to_yson());

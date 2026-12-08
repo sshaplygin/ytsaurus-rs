@@ -7,10 +7,10 @@ use ytsaurus_skiff::{Decoder, Encoder, Format, Schema, SchemaRef, Value, WireTyp
 
 mod common;
 
-/// The same one-column `string32` format the worker uses, spelled out here on
-/// purpose: see the note on the example's own copy. Two independent spellings
-/// that have to agree are worth more than one shared constant that cannot
-/// disagree.
+/// The same `string32` format with one column that the worker uses. This file
+/// declares it again by design (refer to the note on the copy in the
+/// example). Two independent declarations that must agree are worth more than
+/// one shared constant that cannot disagree.
 fn skiff_passthrough_format() -> Format {
     Format::new(vec![SchemaRef::Inline(Schema::tuple([Schema::named(
         "value",

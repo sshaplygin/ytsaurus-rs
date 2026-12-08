@@ -1,16 +1,18 @@
-//! `streaming`: a table larger than the program that moves it.
+//! `streaming`: a table that is larger than the program that moves it.
 //!
-//! `read_table` and `write_table` hold a whole table at once. This writes a
-//! table from a generator with `write_table_streaming`, reads it back as a
-//! stream and checks the rows, then reads it the buffered way, printing peak
-//! RSS after each of the three.
+//! `read_table` and `write_table` hold a full table at one time. This example
+//! does three steps, and prints the peak RSS after each step:
+//!
+//! 1. It writes a table from a generator with `write_table_streaming`.
+//! 2. It reads the table back as a stream and does a check of the rows.
+//! 3. It reads the table into a buffer.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
 //! cargo run --release -p ytsaurus-client --example streaming
 //! ```
 //!
-//! `YT_STREAM_MIB` sets how much to move; the default is 64 MiB.
+//! `YT_STREAM_MIB` sets the quantity of data to move. The default is 64 MiB.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -18,15 +20,16 @@ use std::process::ExitCode;
 use ytsaurus_client::{Client, ClientError};
 use ytsaurus_job::{Event, JobReader};
 
-/// Where the demo keeps its table.
+/// The location where the example keeps its table.
 const BASE: &str = "//tmp/ytsaurus_rs_streaming";
 
-/// How much to move, unless `YT_STREAM_MIB` says otherwise.
+/// The quantity of data to move, unless `YT_STREAM_MIB` gives a different
+/// value.
 const DEFAULT_MIB: u64 = 64;
 
-/// What the generator hands the transport at a time.
+/// The quantity of data that the generator gives the transport at one time.
 ///
-/// This, not the table, is what the writing side holds.
+/// The write side holds this quantity, not the table.
 const CHUNK: usize = 64 * 1024;
 
 fn main() -> ExitCode {
@@ -72,16 +75,17 @@ fn run() -> Result<(), ClientError> {
     ));
 
     step("Reading it back as a stream");
-    // The client hands over bytes; the job runtime's decoder, the one a job
-    // uses on a cluster node, decodes them.
+    // The client gives bytes. The decoder of the job runtime decodes them. A
+    // job on a cluster node uses the same decoder.
     let mut reader = JobReader::binary(client.read_table_streaming(&path)?);
     let mut counted = 0_u64;
     let mut total = 0_i64;
     while let Some(event) = reader.next_event().map_err(decoding)? {
         if let Event::Row(row) = event {
             counted += 1;
-            // Only the column this checks; serde skips the rest, so the
-            // payload is not copied out of the reader's buffer.
+            // Only the column that this check uses. serde does not decode
+            // the other columns. Thus the code does not copy the payload
+            // out of the buffer of the reader.
             total += row.parse::<Counted>().map_err(decoding)?.n;
         }
     }
@@ -108,8 +112,8 @@ fn run() -> Result<(), ClientError> {
         megabytes(after_buffered)
     ));
 
-    // The high-water mark is what a program is charged for. Printed, not
-    // asserted: a profiler or another allocator could move it.
+    // A program pays for the high-water mark. The code prints it and does not
+    // assert it: a profiler or a different allocator can change it.
     println!(
         "\nStreaming the {} table cost {} of peak RSS; reading it in cost {}.",
         megabytes(whole.len() as u64),
@@ -120,16 +124,16 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The one column the reading side looks at.
+/// The one column that the read side uses.
 #[derive(serde::Deserialize)]
 struct Counted {
     n: i64,
 }
 
-/// Rows encoded on demand, never all at once.
+/// Rows encoded on demand, not all at one time.
 ///
-/// A `Read`, not a `Vec`. Each fill produces whole records; a record split
-/// across fills would also be correct on the wire.
+/// A `Read`, not a `Vec`. Each fill makes full records. A record that is
+/// split between fills is also correct on the wire.
 struct Rows {
     remaining: u64,
     total: u64,
@@ -138,7 +142,7 @@ struct Rows {
 }
 
 impl Rows {
-    /// Enough rows to make a table of at least `bytes`.
+    /// Sufficient rows to make a table of a minimum of `bytes`.
     fn of_at_least(bytes: u64) -> Self {
         let per_row = encode(0).len() as u64;
         let count = bytes.div_ceil(per_row);
@@ -177,7 +181,7 @@ impl Read for Rows {
     }
 }
 
-/// One row, as the binary YSON a job would write.
+/// One row, as the binary YSON that a job writes.
 fn encode(n: u64) -> Vec<u8> {
     use serde::Serialize;
     use ytsaurus_yson::{YsonFormat, to_vec};
@@ -190,7 +194,7 @@ fn encode(n: u64) -> Vec<u8> {
 
     let row = Row {
         n: n as i64,
-        // Fixed width, so the row count follows from the size asked for.
+        // Fixed width, thus the requested size gives the row count.
         payload: "0123456789abcdef0123456789abcdef",
     };
     let mut bytes = to_vec(&row, YsonFormat::Binary).expect("encodes");
@@ -198,7 +202,7 @@ fn encode(n: u64) -> Vec<u8> {
     bytes
 }
 
-/// 0 + 1 + … + (count - 1), which is what the `n` column adds up to.
+/// 0 + 1 + … + (count - 1), which is the sum of the `n` column.
 fn expected_total(count: u64) -> i64 {
     let count = count as i64;
     count * (count - 1) / 2
@@ -212,10 +216,11 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-/// The high-water mark of this process's resident memory.
+/// The high-water mark of the resident memory of this process.
 ///
-/// `getrusage(RUSAGE_SELF).ru_maxrss` is a high-water mark, so a spike cannot
-/// hide from it between two readings. Linux reports kilobytes, macOS bytes.
+/// `getrusage(RUSAGE_SELF).ru_maxrss` is a high-water mark, thus it includes
+/// a peak that occurs between two readings. Linux reports kilobytes, and
+/// macOS reports bytes.
 #[cfg(unix)]
 fn peak_rss() -> u64 {
     #[repr(C)]
@@ -239,9 +244,10 @@ fn peak_rss() -> u64 {
     }
 
     let mut usage = Rusage::default();
-    // SAFETY: `getrusage` fills the caller-provided struct; the prefix above
-    // matches the platform layout for the one field this reads, and the tail is
-    // sized to cover the rest of it.
+    // SAFETY: `getrusage` fills the struct that the caller supplies. The
+    // prefix above agrees with the platform layout for the one field that
+    // this code reads. The size of the tail includes the remainder of the
+    // struct.
     let rc = unsafe { getrusage(0, &raw mut usage) };
     if rc != 0 {
         return 0;

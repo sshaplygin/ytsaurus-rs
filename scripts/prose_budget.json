@@ -6,7 +6,7 @@
   "crates/ytsaurus-api/CHANGELOG.md": {},
   "crates/ytsaurus-api/README.md": {},
   "crates/ytsaurus-client/CHANGELOG.md": {
-    "bold": 16
+    "bold": 4
   },
   "crates/ytsaurus-client/README.md": {
     "bold": 15

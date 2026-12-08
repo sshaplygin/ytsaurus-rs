@@ -1,23 +1,25 @@
-//! `format_compare`: YSON, Skiff and a YQL query on one task, checked for
-//! agreement and then timed.
+//! `format_compare`: YSON, Skiff and a YQL query on one task. The example
+//! makes sure that they agree, and then measures their time.
 //!
-//! Phases 1 and 2 of `docs/format-comparison.md`, which states the method in
-//! full; the results are in `docs/benchmarking.md` §5. `YT_COMPARE_TASK` picks
-//! the task:
+//! These are phases 1 and 2 of `docs/format-comparison.md`, which gives the
+//! method in full. The results are in `docs/benchmarking.md`, *5. The same
+//! map, in three formats and a query*. `YT_COMPARE_TASK` selects the task:
 //!
-//! - `project`, the task the comparison is for: eight legs over one nine-column
-//!   table. The `sessionize` map at three depths on binary YSON through a typed
-//!   serde struct, two of those depths through `YsonValue`, two on Skiff, and
-//!   the same computation as a YQL query. No shuffle and one output table, so
-//!   plan shape cannot enter the numbers.
-//! - `wordcount`, the default: the `wordcount` worker on binary YSON twice,
-//!   summing within a row (`map`) and within the job (`map-combine`), against
-//!   the query. It shuffles, so its numbers are about plan shape and job
-//!   startup; the format is the same in all three legs.
+//! - `project`, the task that the comparison is for: eight legs on one table
+//!   of nine columns. Three legs are the `sessionize` map at three depths on
+//!   binary YSON through a typed serde struct. Two legs are two of those
+//!   depths through `YsonValue`, and two legs are on Skiff. The last leg is
+//!   the same computation as a YQL query. There is no shuffle and one output
+//!   table, thus the plan shape cannot change the numbers.
+//! - `wordcount`, the default: the `wordcount` worker on binary YSON two
+//!   times, and the query. The worker adds counts in a row (`map`) and in the
+//!   job (`map-combine`). The task has a shuffle, thus its numbers are about
+//!   plan shape and job startup. The format is the same in all three legs.
 //!
-//! A difference between a worker and the query decomposes into the runtime,
-//! the plan and the format. What the `wordcount` task measured, and under what
-//! conditions, is in `docs/format-comparison.md`, *The `wordcount` task*.
+//! A difference between a worker and the query has three parts: the runtime,
+//! the plan and the format. The measurements of the `wordcount` task, and
+//! their conditions, are in `docs/format-comparison.md`,
+//! *The `wordcount` task*.
 //!
 //! ```sh
 //! tests/cluster-e2e/run_local_cluster.sh
@@ -31,37 +33,48 @@
 //!     cargo run --release -p ytsaurus-client --example format_compare
 //! ```
 //!
-//! `YT_COMPARE_MIB` sets the input size (default 16) and `YT_COMPARE_ROUNDS`
-//! the number of timed rounds (default 5), after one discarded warm-up round.
-//! The client reads the rest of its configuration through `Client::from_env`.
+//! `YT_COMPARE_MIB` sets the input size (default 16). `YT_COMPARE_ROUNDS`
+//! sets the number of timed rounds (default 5), after one warm-up round that
+//! the example discards. The client reads the other configuration through
+//! `Client::from_env`.
 //!
-//! - **Correctness before timing.** Every leg that produces rows runs once and
-//!   is diffed against the first of them; a disagreement stops the run.
-//!   `wordcount` compares the word-to-count map; `project` compares the rows as
-//!   a multiset of canonical binary-YSON encodings, so a leg may reorder rows
-//!   but cannot hide a missing, extra or duplicated one.
-//! - **Rounds are interleaved** across legs. The absolute columns report each
-//!   leg's fastest round. Ratios come from `paired_ratios`, which pairs legs
-//!   within a round and calls a pair inseparable when the sign flips between
-//!   rounds: read that block, not the `vs first` columns.
-//! - **Wall clock, not CPU.** A local cluster reports nothing under
-//!   `user_job/cpu`, so the metric is `time/exec`, which includes process start
-//!   and the pipe. CPU is asked for anyway and printed where it is reported.
-//!   Fixed costs dominate a local run (`docs/benchmarking.md` §3 and §4), so its
-//!   result is a direction, not a throughput claim.
-//! - **Fairness.** One input table; every leg reads every column. A query
-//!   without an `INSERT` (a bare `SELECT` is capped at Query Tracker's result
-//!   rows) or without the query cache disabled (a repeat spawns no operations)
-//!   is refused. Both memory limits are printed: 640 MB for the query (576 MB
-//!   fails on this cluster) against the worker's 512 MB. On `project`,
-//!   `data_weight_per_job` is pinned, so every leg runs as many jobs.
-//! - **Not enforced.** On `wordcount`: the worker takes the controller's
-//!   default job count while YQL's spec asks for 1 GiB per job (three map jobs
-//!   against one); the vocabulary stays at 3 750 words whatever the input size,
-//!   which flatters a combiner; and the query tokenises with `Re2` where this
-//!   space-separated corpus would allow the cheaper `String::SplitToList`. On
-//!   `project`: the Skiff legs are a dynamic API against a typed YSON one,
-//!   because Skiff has no typed rows, so no ratio between them is a format ratio.
+//! - Correctness before measurement: each leg that makes rows runs one
+//!   time, and the example compares it with the first of them. A disagreement
+//!   stops the run. `wordcount` compares the map of words to counts. `project`
+//!   compares the rows as a multiset of canonical binary YSON encodings. Thus
+//!   a leg can change the row sequence, but cannot hide a missing row, an
+//!   extra row or a duplicate row.
+//! - Interleaved rounds: the example interleaves the legs in each round. The
+//!   absolute columns report the fastest round of each leg. The ratios come
+//!   from `paired_ratios`, which makes pairs of legs in a round. It calls a
+//!   pair inseparable when the sign changes between rounds. Read that block,
+//!   not the `vs first` columns.
+//! - Wall time, not CPU: a local cluster reports nothing in `user_job/cpu`.
+//!   Thus the metric is `time/exec`, which includes the process start and the
+//!   pipe. The example also asks for CPU, and prints it where the cluster
+//!   reports it. Fixed costs are the largest part of a local run
+//!   (`docs/benchmarking.md`, *3. The pilot, on a cluster* and *4. The same
+//!   pilot, on a production cluster*), thus its result is a direction, not a
+//!   throughput claim.
+//! - Fairness: there is one input table, and each leg reads each column. The
+//!   example does not run a query without an `INSERT` (Query Tracker limits a
+//!   `SELECT` alone to its result rows). It also does not run a query with
+//!   the query cache on (a query sent again starts no operations). The
+//!   example prints the two memory limits: 640 MB for the query (576 MB fails
+//!   on this cluster) and 512 MB for the worker. On `project`,
+//!   `data_weight_per_job` is pinned, thus each leg runs the same number of
+//!   jobs.
+//! - Not enforced, on `wordcount`: the worker uses the default job count of
+//!   the controller agent, and the specification of YQL asks for 1 GiB for
+//!   each job (three map jobs and one). The corpus has 3 750 different words
+//!   for each input size (the 5000 values of a draw, `VOCABULARY`, give 3 750
+//!   different indexes), which helps a combiner. The query makes tokens with
+//!   `Re2`.
+//!   This corpus has spaces between words, thus `String::SplitToList` is
+//!   possible and costs less.
+//! - Not enforced, on `project`: the Skiff legs are a dynamic API and the
+//!   YSON legs are a typed API, because Skiff has no typed rows. Thus no
+//!   ratio between them is a format ratio.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -75,28 +88,30 @@ use ytsaurus_client::{
 };
 use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue, from_slice, to_vec};
 
-/// Where the comparison keeps its tables.
+/// The location where the comparison keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_compare";
 
-/// Where `scripts/build-worker.sh` leaves the workers.
+/// The location where `scripts/build-worker.sh` puts the workers.
 const WORKER_DIR: &str = "target/x86_64-unknown-linux-musl/release-worker";
 
-/// Pinned so every `project` leg runs the same number of jobs: `time/exec`
-/// sums over jobs, and a job start costs ~640 ms on a local cluster. 1 GiB is
-/// what YQL's own spec asks for, and puts a 16 MiB task in one job.
+/// Pinned, thus each `project` leg runs the same number of jobs. `time/exec`
+/// is a sum of jobs, and a job start costs ~640 ms on a local cluster. 1 GiB
+/// is the value that the specification of YQL asks for. It puts a 16 MiB task
+/// in one job.
 const DATA_WEIGHT_PER_JOB: i64 = 1024 * 1024 * 1024;
 
-/// What the worker is given, and what the query is told to match.
+/// The memory limit of each worker job. The query has a different limit, the
+/// 640M that `PRAGMAS` sets.
 const WORKER_MEMORY: i64 = 512 * 1024 * 1024;
 
-/// Both are required; `yql_smoke.rs` shows why.
+/// The two pragmas are necessary. `yql_smoke.rs` shows the cause.
 const PRAGMAS: &str = "PRAGMA yt.QueryCacheMode = \"disable\";\n\
                        PRAGMA yt.DefaultMemoryLimit = \"640M\";\n";
 
-/// States a query does not leave.
+/// The states that a query does not go out of.
 const TERMINAL: [&str; 3] = ["completed", "failed", "aborted"];
 
-/// How long to wait for one query.
+/// The maximum time to wait for one query.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(900);
 
 fn main() -> ExitCode {
@@ -135,7 +150,8 @@ fn run() -> Result<(), ClientError> {
         println!("   {:<18} {}", leg.label, measure.describe());
     }
 
-    // Only legs that compute a result are compared, against the first of them.
+    // The example compares only the legs that calculate a result, with the
+    // first of them.
     let results: Vec<&Leg> = legs.iter().filter(|leg| leg.produces_rows()).collect();
     match results.as_slice() {
         [] => println!("   no leg produces rows; nothing to compare"),
@@ -150,8 +166,8 @@ fn run() -> Result<(), ClientError> {
             println!("   {} wrote {rows} rows", only.label);
         }
         [first, rest @ ..] => {
-            // wordcount's answer is a word-to-count map; project's is the
-            // input's own rows.
+            // The answer of wordcount is a map of words to counts. The
+            // answer of project is the rows of the input.
             let rows = task == "project";
             let reference = answer(&client, &first.output, rows)?;
             for leg in rest {
@@ -178,9 +194,10 @@ fn run() -> Result<(), ClientError> {
 
     let mut lost = 0;
     for round in 0..=rounds {
-        // Interleaved, so every leg of a round meets the same cluster. A round
-        // that fails, for example when Query Tracker loses its bookkeeping, is
-        // counted as lost rather than ending the run.
+        // Interleaved, thus each leg of a round gets the same cluster
+        // conditions. A round that fails, for example when Query Tracker
+        // does not keep its records, increments `lost` and does not end the
+        // run.
         let measured = legs
             .iter()
             .map(|leg| run_leg(&client, &input, leg))
@@ -223,7 +240,8 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// Uploads a worker, refusing early if it was not built.
+/// Uploads a worker. Returns an error before the upload if the worker binary
+/// is not there.
 fn upload(client: &Client, name: &str) -> Result<(), ClientError> {
     let local = format!("{WORKER_DIR}/{name}");
     if !std::path::Path::new(&local).exists() {
@@ -234,7 +252,8 @@ fn upload(client: &Client, name: &str) -> Result<(), ClientError> {
     client.upload_worker(&local, &format!("{BASE}/{name}"))
 }
 
-/// `wordcount`: two worker mappers and the query, all summing the same words.
+/// `wordcount`: two worker mappers and the query, which all add counts for
+/// the same words.
 fn prepare_wordcount(client: &Client, mib: usize) -> Result<(String, Vec<Leg>), ClientError> {
     let input = format!("{BASE}/lines");
 
@@ -275,9 +294,10 @@ fn prepare_wordcount(client: &Client, mib: usize) -> Result<(String, Vec<Leg>), 
     ))
 }
 
-/// `project`: the pilot's map at three depths over one table. The stops differ
-/// only in how far into each row they go, so their differences are what
-/// framing, decoding and the work cost, by the subtraction `profile.rs` uses.
+/// `project`: the map of the pilot at three depths on one table. The stops
+/// are different only in the depth to which they go into each row. Thus
+/// their differences are the costs of framing, decoding and the work, by the
+/// subtraction that `profile.rs` uses.
 fn prepare_project(client: &Client, mib: usize) -> Result<(String, Vec<Leg>), ClientError> {
     let input = format!("{BASE}/events");
 
@@ -343,8 +363,9 @@ fn prepare_project(client: &Client, mib: usize) -> Result<(String, Vec<Leg>), Cl
     ))
 }
 
-/// The nine columns `sessionize`'s `RawEvent` expects. Byte columns are
-/// `String`, not `Utf8`, which the cluster enforces: user agents may not be UTF-8.
+/// The nine columns of `RawEvent` of `sessionize`. Byte columns are `String`,
+/// not `Utf8`: the cluster does a check of `Utf8` values, and a user agent is
+/// possibly not UTF-8.
 fn events_schema() -> TableSchema {
     TableSchema::new([
         Column::new("user_id", ColumnType::String).required(),
@@ -359,7 +380,8 @@ fn events_schema() -> TableSchema {
     ])
 }
 
-/// One access-log event, wide and mixed-typed on purpose.
+/// One access-log event. By design, it is wide and its columns have different
+/// types.
 #[derive(serde::Serialize)]
 struct EventRow {
     #[serde(with = "serde_bytes")]
@@ -375,10 +397,11 @@ struct EventRow {
     latency_ms: f64,
 }
 
-/// Deterministic events, the shape `profile.rs` measures the pilot on, sized at
-/// a measured ~122 bytes a row; the actual weight is read back and printed.
+/// Deterministic events, in the shape on which `profile.rs` measures the
+/// pilot. The size is a measured ~122 bytes for each row. The code reads back
+/// the actual weight and prints it.
 fn events(mib: usize) -> Vec<EventRow> {
-    /// Not valid UTF-8, as real user agents frequently are not.
+    /// Not UTF-8, as real user agents frequently are not.
     const AGENT: &[u8] = b"Mozilla/5.0 (\xff\xfe compatible) Gecko/20100101";
     const URLS: [&str; 4] = [
         "/index.html",
@@ -407,49 +430,55 @@ fn events(mib: usize) -> Vec<EventRow> {
         .collect()
 }
 
-/// What one side of one round cost.
+/// The cost of one side of one round.
 struct Measure {
-    /// Wall clock as the launcher sees it, including waiting for the scheduler.
+    /// Wall time as the launcher gets it, with the wait for the scheduler.
     wall: Duration,
-    /// The cluster's `time/exec` over every operation this side ran: per-job
-    /// wall time including startup (~640 ms a job locally), summed over jobs.
+    /// The `time/exec` of the cluster for all operations that this side ran.
+    /// It is the wall time of each job with startup (~640 ms for each job
+    /// locally), as a sum of the jobs.
     exec_ms: Option<i64>,
     /// `time/prepare`, which `time/exec` does not include.
     prepare_ms: Option<i64>,
-    /// `time/total` — the closest thing here to what a job really cost.
+    /// `time/total`: the value here that is nearest to the real cost of a
+    /// job.
     total_ms: Option<i64>,
-    /// `user_job/cpu/user`, where the cluster reports it. A local one does not.
+    /// `user_job/cpu/user`, where the cluster reports it. A local cluster
+    /// does not.
     cpu_ms: Option<i64>,
-    /// How many cluster operations this side took.
+    /// The number of cluster operations that this side used.
     operations: usize,
     input_bytes: Option<i64>,
     output_bytes: Option<i64>,
-    /// Bytes across the job's input pipes — the encoded stream itself.
+    /// Bytes through the input pipes of the job: the encoded stream itself.
     pipe_in_bytes: Option<i64>,
-    /// Bytes across the job's output pipes.
+    /// Bytes through the output pipes of the job.
     pipe_out_bytes: Option<i64>,
-    /// The same numbers split by job type, which shows which stage a total
-    /// came from, such as rows moved through a shuffle.
+    /// The same numbers for each job type. They show the stage that a total
+    /// came from, for example rows that went through a shuffle.
     stages: Vec<Stage>,
 }
 
 /// What a leg does with the input.
 enum Kind {
-    /// `wordcount` as a map-reduce, with this mapper mode.
+    /// `wordcount` as a MapReduce operation, with this mapper mode.
     WordCount(&'static str),
-    /// `sessionize` as a map, with this command — one stop of the depth series.
+    /// `sessionize` as a map, with this command: one stop of the depth
+    /// series.
     Depth(&'static str),
-    /// The same, with the operation's job I/O set to Skiff both ways.
+    /// The same, with the job I/O of the operation set to Skiff in the two
+    /// directions.
     Skiff(&'static str),
-    /// The same computation as a query, built by this function.
+    /// The same computation as a query, which this function makes.
     Query(fn(&str, &str) -> String),
 }
 
-/// One way of computing the answer, and what it cost in each round.
+/// One method to calculate the answer, and its cost in each round.
 struct Leg {
     label: &'static str,
     kind: Kind,
-    /// Where this leg writes, so the outputs can be compared where they exist.
+    /// The table that this leg writes, thus the example can compare the
+    /// outputs that are there.
     output: String,
     runs: Vec<Measure>,
 }
@@ -464,8 +493,8 @@ impl Leg {
         }
     }
 
-    /// Whether this leg's output table is a result worth diffing. The shallow
-    /// stops of the depth series write nothing.
+    /// Returns `true` if the output table of this leg is a result to compare.
+    /// The stops of the depth series with less depth write nothing.
     fn produces_rows(&self) -> bool {
         match self.kind {
             Kind::Depth(command) => command == "map-one" || command == "map-one-dynamic",
@@ -484,11 +513,12 @@ fn run_leg(client: &Client, input: &str, leg: &Leg) -> Result<Measure, ClientErr
     }
 }
 
-/// The input table's nine columns as Skiff, spelled here a second time.
+/// The nine columns of the input table as Skiff, written here a second time.
 ///
-/// `crates/ytsaurus-job/examples/sessionize.rs` declares it independently; the
-/// two spellings must agree. Positional: swapping two columns of one width
-/// makes the job read one as the other without an error.
+/// `crates/ytsaurus-job/examples/sessionize.rs` declares the format
+/// independently. The two declarations must agree. The format is positional:
+/// if two columns of one width change places, the job reads one as the other
+/// without an error.
 fn skiff_input() -> DataFormat {
     DataFormat::skiff(
         SkiffFormat::new(vec![SkiffSchemaRef::Inline(SkiffSchema::tuple([
@@ -506,7 +536,8 @@ fn skiff_input() -> DataFormat {
     )
 }
 
-/// What the mapper writes: the input's nine less `referer`, plus `is_external`.
+/// The columns that the mapper writes: the nine of the input without
+/// `referer`, and `is_external`.
 fn skiff_output() -> DataFormat {
     DataFormat::skiff(
         SkiffFormat::new(vec![SkiffSchemaRef::Inline(SkiffSchema::tuple([
@@ -524,7 +555,7 @@ fn skiff_output() -> DataFormat {
     )
 }
 
-/// One stop of the depth series: `sessionize` as a plain map, with
+/// One stop of the depth series: `sessionize` as a map operation, with
 /// `data_weight_per_job` pinned to [`DATA_WEIGHT_PER_JOB`].
 fn run_map(
     client: &Client,
@@ -553,7 +584,7 @@ fn run_map(
     Ok(measure(client, wall, &[id]))
 }
 
-/// One job type's share of one side.
+/// The part of one side that one job type has.
 struct Stage {
     job_type: String,
     jobs: i64,
@@ -578,9 +609,10 @@ impl Measure {
     }
 }
 
-/// Leg 1: the `wordcount` worker, binary YSON in and out. `mapper` is `map`
-/// (sums within a row) or `map-combine` (within the job); they differ only in
-/// how much goes through the shuffle.
+/// The two worker legs of `wordcount`: the `wordcount` worker, with binary
+/// YSON as input and output.
+/// `mapper` is `map` (adds in a row) or `map-combine` (adds in the job). They
+/// are different only in the quantity of data that goes through the shuffle.
 fn run_worker(
     client: &Client,
     input: &str,
@@ -603,14 +635,16 @@ fn run_worker(
     Ok(measure(client, wall, &[id]))
 }
 
-/// Leg 4: the same computation as a query.
+/// The `YQL` leg of `wordcount`, the last of three: the same computation as
+/// a query.
 ///
-/// The worker splits on any byte that is not an ASCII letter, digit or
-/// apostrophe; `Re2::FindAndConsume` matches the runs of that class. `COUNT(*)`
-/// is a `Uint64` and the worker's column an `int64`, hence the `CAST`.
+/// The worker splits on each byte that is not an ASCII letter, a digit or an
+/// apostrophe. `Re2::FindAndConsume` finds the runs of that class. `COUNT(*)`
+/// is a `Uint64` and the column of the worker is an `int64`, thus the `CAST`
+/// is necessary.
 ///
-/// **The capture group is required.** `FindAndConsume` returns the capture
-/// groups, so without the parentheses every row yields an empty list and the
+/// **The capture group is necessary.** `FindAndConsume` returns the capture
+/// groups. Without the parentheses, each row gives an empty list and the
 /// query writes nothing.
 fn wordcount_query(input: &str, output: &str) -> String {
     format!(
@@ -624,12 +658,13 @@ fn wordcount_query(input: &str, output: &str) -> String {
     )
 }
 
-/// Leg 4 for the depth-series task: the same map, as a query.
+/// The `YQL` leg of `project`, the last of eight: the same map, as a query.
 ///
-/// No grouping, so the query runs as one map operation like every worker leg;
-/// the wordcount query needs two, and 42 % of its time went to the second. The
-/// five rules are `sessionize`'s `validate`, and `is_external` its referer test.
-/// This input has no rejected rows.
+/// There are no groups, thus the query runs as one map operation, as each
+/// worker leg does. Two operations are necessary for the wordcount query, and
+/// 42 % of its time went to the second. The five rules are `validate` of
+/// `sessionize`, and `is_external` is its referer test. This input has no
+/// rejected rows.
 fn project_query(input: &str, output: &str) -> String {
     format!(
         "{PRAGMAS}INSERT INTO `{output}` WITH TRUNCATE\n\
@@ -644,10 +679,10 @@ fn project_query(input: &str, output: &str) -> String {
     )
 }
 
-/// Why a query did not complete, in one line: the category and the innermost
-/// cause, from `error_summary`. A code-0 error,
-/// `{code=0;message=""}`, summarises to `Some("")` and is reported as no
-/// message, as the crate's own operation code does.
+/// The cause of a query that did not complete, in one line: the category and
+/// the innermost cause, from `error_summary`. An error with code 0,
+/// `{code=0;message=""}`, gives the summary `Some("")`. The function reports
+/// it as no message, as the operation code of the crate does.
 fn query_failure(state: &str, answer: &YsonValue) -> String {
     let cause = field_ref(answer, "error")
         .filter(|error| field_ref(error, "code").and_then(YsonValue::as_i64) != Some(0))
@@ -701,18 +736,20 @@ fn run_query(client: &Client, query: &str) -> Result<Measure, ClientError> {
             if state != "completed" {
                 return Err(ClientError::Config(query_failure(&state, &answer)));
             }
-            // YQL titles its operations `YQL operation (<query id> by <user>)`,
-            // which the cluster's filter matches. One query is several
-            // operations; their statistics are summed.
+            // YQL gives its operations the title
+            // `YQL operation (<query id> by <user>)`, which the filter of
+            // the cluster finds. One query is more than one operation. The
+            // code adds their statistics.
             let operations = client.list_operations(&OperationFilter::new().with_substring(&id))?;
             let ids: Vec<String> = operations.operations.into_iter().map(|o| o.id).collect();
             return Ok(measure(client, wall, &ids));
         }
 
         if Instant::now() >= deadline {
-            // Aborted before giving up, so a running query does not load the
-            // next round. Best effort: a failed abort is printed and does not
-            // replace the timeout error.
+            // The code aborts the query before it returns the error, thus a
+            // query that runs does not load the next round. One try: the
+            // code prints a failed abort, and the abort does not replace the
+            // timeout error.
             let params = yson_build::map([("query_id", yson_build::string(&id))]);
             if let Err(e) = client.raw_command(Method::Post, "abort_query", &params, None) {
                 println!("   could not abort the timed-out query {id}: {e}");
@@ -726,10 +763,11 @@ fn run_query(client: &Client, query: &str) -> Result<Measure, ClientError> {
     }
 }
 
-/// Everything the scheduler will say about a side's operations, summed.
+/// All the statistics that the scheduler gives for the operations of a side,
+/// as sums.
 fn measure(client: &Client, wall: Duration, ids: &[String]) -> Measure {
-    // `None` when any operation's statistics could not be read: a sum missing
-    // one operation would be a plausible-looking undercount.
+    // `None` when the statistics of one or more operations are not readable.
+    // A sum without one operation is too small and looks correct.
     let total = |path: &str| {
         let mut sum = None;
         for id in ids {
@@ -742,16 +780,17 @@ fn measure(client: &Client, wall: Duration, ids: &[String]) -> Measure {
         sum
     };
 
-    // Output volume is indexed by output table: `data/output/0/data_weight`,
-    // not `data/output/data_weight`.
+    // The output volume has an index for each output table:
+    // `data/output/0/data_weight`, not `data/output/data_weight`.
     let per_table = |path: &str, leaf: &str| {
         let mut sum = None;
         for id in ids {
             let Ok(statistics) = client.job_statistics(id) else {
                 return None;
             };
-            // Descend component by component: `field_ref` takes one key, and
-            // "data/output" would be looked up as a key containing a slash.
+            // The code goes down one component at a time: `field_ref` gets
+            // one key, and it reads "data/output" as a key that contains a
+            // slash.
             let mut subtree = &statistics;
             let mut found = true;
             for component in path.split('/') {
@@ -770,9 +809,9 @@ fn measure(client: &Client, wall: Duration, ids: &[String]) -> Measure {
                 continue;
             };
             for (name, index) in indices {
-                // `user_job/pipes/output` carries the cluster's own `total`
-                // beside its numeric descriptors; adding it too would double
-                // the answer.
+                // `user_job/pipes/output` has the `total` of the cluster
+                // adjacent to its numeric descriptors. If the code adds
+                // `total` also, the answer is two times the correct value.
                 if name.as_slice() == b"total" {
                     continue;
                 }
@@ -792,26 +831,26 @@ fn measure(client: &Client, wall: Duration, ids: &[String]) -> Measure {
     Measure {
         wall,
         exec_ms: total("time/exec"),
-        // Not in `time/exec`; 656–752 ms per job on a local cluster, the same
-        // order as a whole stage's exec time.
+        // Not in `time/exec`. 656–752 ms for each job on a local cluster,
+        // the same order as the exec time of a full stage.
         prepare_ms: total("time/prepare"),
         total_ms: total("time/total"),
         cpu_ms: total("user_job/cpu/user"),
         operations: ids.len(),
         input_bytes: total("data/input/data_weight"),
         output_bytes: per_table("data/output", "data_weight"),
-        // The encoded stream across the job's pipes: the one number here that
-        // the wire format decides.
+        // The encoded stream through the pipes of the job: the one number
+        // here that the wire format sets.
         pipe_in_bytes: total("user_job/pipes/input/bytes"),
         pipe_out_bytes: per_table("user_job/pipes/output", "bytes"),
         stages: fold_stages(&documents),
     }
 }
 
-/// A leg's operations folded into one row per job type, with no `Client`, so
-/// the tests drive it with fixtures. `jobs` is summed
-/// over operations under `time/exec` alone: each of the three statistics
-/// carries the same job count, so adding all three would treble it.
+/// The operations of a leg, as one row for each job type. The function has
+/// no `Client`, thus the tests give it fixtures. The function adds `jobs` for
+/// all operations from `time/exec` only. Each of the three statistics has the
+/// same job count, thus a sum of all three is three times the count.
 fn fold_stages(documents: &[YsonValue]) -> Vec<Stage> {
     let mut stages: BTreeMap<String, Stage> = BTreeMap::new();
 
@@ -850,11 +889,12 @@ fn fold_stages(documents: &[YsonValue]) -> Vec<Stage> {
     stages.into_values().collect()
 }
 
-/// One built-in statistic, split by job type: `(sum, job count)` apiece.
+/// One built-in statistic for each job type: `(sum, job count)` for each.
 ///
-/// `Client::job_statistic_sum` adds the job types together; this keeps them
-/// apart. The tree nests by path component and then keys the aggregate under
-/// `$$` (built-in) or `$` (custom), a state, and the job type.
+/// `Client::job_statistic_sum` adds the job types together. This function
+/// keeps them apart. The tree has one level for each path component. Below
+/// that, the keys to the aggregate are `$$` (built-in) or `$` (custom), a
+/// state, and the job type.
 fn by_job_type(statistics: &YsonValue, path: &str) -> BTreeMap<String, (i64, i64)> {
     let mut node = statistics;
     for component in path.split('/') {
@@ -866,8 +906,9 @@ fn by_job_type(statistics: &YsonValue, path: &str) -> BTreeMap<String, (i64, i64
     by_job_type_of(node, "")
 }
 
-/// As [`by_job_type`], from a subtree already in place. `leaf` is one more
-/// component to descend first, or `""`, for `data/output/<index>/data_weight`.
+/// As [`by_job_type`], from a subtree that the caller found. `leaf` is one
+/// more component to go down first, or `""`. It is for
+/// `data/output/<index>/data_weight`.
 fn by_job_type_of(node: &YsonValue, leaf: &str) -> BTreeMap<String, (i64, i64)> {
     let node = if leaf.is_empty() {
         node
@@ -968,14 +1009,14 @@ fn report(legs: &[Leg]) {
         legs.iter().map(|leg| ms(fastest(&leg.runs, total_time))),
     );
     row("time/total, vs first", ratios(legs, total_time));
-    // Not inside `time/exec`, and of the same order of magnitude as it.
+    // Not in `time/exec`, and of the same order of magnitude.
     row(
         "time/prepare, extra",
         legs.iter()
             .map(|leg| ms(fastest(&leg.runs, |m| m.prepare_ms))),
     );
 
-    // Where the time went, by job type.
+    // The time for each job type.
     for leg in legs {
         stage_table(leg.label, &leg.runs);
     }
@@ -983,15 +1024,15 @@ fn report(legs: &[Leg]) {
     paired_ratios(legs);
     subtraction(legs);
 
-    // The guard runs per metric: rounds scatter, and a difference smaller than
-    // the scatter is not a difference.
+    // The guard runs for each metric: the rounds have scatter, and a
+    // difference smaller than the scatter is not a difference.
     guard(legs, "wall", wall);
     guard(legs, "time/exec", exec);
 }
 
-/// What each layer of the depth series cost, by subtraction paired by round,
-/// as in `profile.rs`. A round whose stops are out of order is dropped; with
-/// none left, no share is reported.
+/// The cost of each layer of the depth series, by subtraction in pairs for
+/// each round, as in `profile.rs`. The function drops a round with stops that
+/// are not in sequence. If no round stays, the function reports no share.
 fn subtraction(legs: &[Leg]) {
     let [frames, parse, full, ..] = legs else {
         return;
@@ -1074,10 +1115,10 @@ fn subtraction(legs: &[Leg]) {
     );
 }
 
-/// Every pair of legs, as the ratio each round gave rather than the ratio of
-/// the minima: two legs of one round met the same cluster, so their ratio is
-/// stable when the absolute numbers scatter. A pair whose sign flips is not
-/// separable.
+/// Each pair of legs, as the ratio that each round gave and not the ratio of
+/// the minimums. Two legs of one round got the same cluster conditions, thus
+/// their ratio is stable when the absolute numbers have scatter. A pair with
+/// a sign that changes is not separable.
 fn paired_ratios(legs: &[Leg]) {
     println!("\n   Paired by round, on time/exec — the ratio each round gave:");
 
@@ -1104,8 +1145,9 @@ fn paired_ratios(legs: &[Leg]) {
                 continue;
             }
 
-            // Reported as "how much slower": the ratios are right over left,
-            // so when the right leg is quicker every ratio is inverted.
+            // The report is "how much slower": the ratios are right divided
+            // by left. Thus when the right leg is faster, the code inverts
+            // each ratio.
             let mut sorted = ratios.clone();
             sorted.sort_by(|a, b| a.partial_cmp(b).expect("no NaN ratios"));
             if faster_right {
@@ -1140,11 +1182,11 @@ fn row(label: &str, cells: impl IntoIterator<Item = String>) {
     println!("{line}");
 }
 
-/// Each leg against the first, off the minima.
+/// Each leg compared with the first, from the minimums.
 ///
-/// On `project` the first leg is `typed: frames`, a stop that writes nothing,
-/// so the column is normalised against the framing floor. To compare two legs,
-/// read `paired_ratios` instead.
+/// On `project` the first leg is `typed: frames`, a stop that writes nothing.
+/// Thus the column is relative to the framing floor. For a comparison of
+/// two legs, `paired_ratios` is the source.
 fn ratios(legs: &[Leg], of: impl Fn(&Measure) -> Option<i64> + Copy) -> Vec<String> {
     let base = fastest(&legs[0].runs, of);
     legs.iter()
@@ -1157,8 +1199,8 @@ fn ratios(legs: &[Leg], of: impl Fn(&Measure) -> Option<i64> + Copy) -> Vec<Stri
         .collect()
 }
 
-/// Says so when a gap between any two legs is smaller than the noise it was
-/// measured against.
+/// Prints a message when a difference between two legs is smaller than the
+/// noise of its measurement.
 fn guard(legs: &[Leg], metric: &str, of: impl Fn(&Measure) -> Option<i64> + Copy) {
     let noise = legs
         .iter()
@@ -1184,8 +1226,9 @@ fn guard(legs: &[Leg], metric: &str, of: impl Fn(&Measure) -> Option<i64> + Copy
         return;
     }
 
-    // When a metric separates no pair, say so once rather than per pair. The
-    // wall clock does this here: the launcher's poll loop quantises it.
+    // When a metric separates no pair, the function says so one time and not
+    // for each pair. The wall time does this here: the poll loop of the
+    // launcher quantizes it.
     if muddy.len() == pairs {
         println!(
             "\n   {metric}: no pair of legs differs by more than the scatter within one leg\n   \
@@ -1206,8 +1249,8 @@ fn fastest(runs: &[Measure], of: impl Fn(&Measure) -> Option<i64>) -> Option<i64
     runs.iter().filter_map(of).min()
 }
 
-/// Where one leg's time and rows went, from its fastest round. A stage reading
-/// far more rows than the input holds is reading a shuffle.
+/// The time and the rows of one leg for each stage, from its fastest round. A
+/// stage that reads many more rows than the input has reads a shuffle.
 fn stage_table(label: &str, runs: &[Measure]) {
     let Some(best) = runs
         .iter()
@@ -1271,8 +1314,9 @@ struct Total {
     count: i64,
 }
 
-/// Deterministic ASCII text, skewed so the word counts are not uniform. ASCII,
-/// so the worker's and the query's tokenisers cannot diverge on encoding.
+/// Deterministic ASCII text, with a skew, thus the word counts are not
+/// uniform. The text is ASCII, thus the encoding cannot cause a difference
+/// between the tokenizers of the worker and of the query.
 fn corpus(mib: usize) -> Vec<Line> {
     const VOCABULARY: usize = 5000;
     let target = mib * 1024 * 1024;
@@ -1292,7 +1336,8 @@ fn corpus(mib: usize) -> Vec<Line> {
             if word > 0 {
                 text.push(' ');
             }
-            // Squaring the draw skews it: a few words are common, most rare.
+            // The square of the draw gives the skew: a small number of words
+            // are common, and most are rare.
             let draw = next() % VOCABULARY;
             let index = (draw * draw) / VOCABULARY;
             text.push('w');
@@ -1314,12 +1359,13 @@ fn distinct_words(lines: &[Line]) -> usize {
     seen.len()
 }
 
-/// What a leg computed, in whichever shape the task's answer has.
+/// The result that a leg calculated, in the shape of the answer of the task.
 enum Answer {
-    /// wordcount: a word-to-count map, where row order carries nothing.
+    /// wordcount: a map of words to counts, where the row sequence has no
+    /// meaning.
     Counts(BTreeMap<String, i64>),
-    /// The depth series: canonical row encodings, sorted so table order carries
-    /// nothing while duplicate rows still count.
+    /// The depth series: canonical row encodings. They are sorted, thus the
+    /// table sequence has no meaning, and duplicate rows continue to count.
     Rows(Vec<Vec<u8>>),
 }
 
@@ -1331,7 +1377,8 @@ impl Answer {
         }
     }
 
-    /// The first way two answers differ, or `None` if they do not.
+    /// The first difference between two answers, or `None` if there is no
+    /// difference.
     fn disagreement(&self, other: &Self) -> Option<String> {
         match (self, other) {
             (Self::Counts(left), Self::Counts(right)) => disagreement(left, right),
@@ -1359,9 +1406,10 @@ fn answer(client: &Client, path: &str, rows: bool) -> Result<Answer, ClientError
     }
 }
 
-/// Turns rows into a comparison key independent of table order: `YsonValue`
-/// keeps map keys in a `BTreeMap`, so binary YSON gives every row a canonical
-/// encoding, and sorted they compare the outputs as multisets.
+/// Changes rows into a comparison key that does not change with the table
+/// sequence. `YsonValue` keeps map keys in a `BTreeMap`, thus binary YSON
+/// gives each row a canonical encoding. After a sort, the encodings compare
+/// the outputs as multisets.
 fn canonical_rows(rows: Vec<YsonValue>) -> Result<Vec<Vec<u8>>, ClientError> {
     let mut canonical = rows
         .into_iter()
@@ -1386,7 +1434,8 @@ fn counts(client: &Client, path: &str) -> Result<BTreeMap<String, i64>, ClientEr
         .collect())
 }
 
-/// The first way the two tables differ, or `None` if they do not.
+/// The first difference between the two tables, or `None` if there is no
+/// difference.
 fn disagreement(left: &BTreeMap<String, i64>, right: &BTreeMap<String, i64>) -> Option<String> {
     if left.len() != right.len() {
         return Some(format!(
@@ -1455,9 +1504,9 @@ mod tests {
         from_slice(text.as_bytes(), YsonFormat::Text).expect("the fixture parses")
     }
 
-    /// One operation's statistics, in the shape the scheduler answers with: the
-    /// path nests, then `$$` for a built-in, then the job state, then the job
-    /// type, then the aggregate.
+    /// The statistics of one operation, in the shape of the scheduler answer.
+    /// The levels are: the path, then `$$` for a built-in, then the job
+    /// state, then the job type, then the aggregate.
     fn statistics(job_type: &str, jobs: i64, exec_ms: i64, rows: i64, bytes: i64) -> YsonValue {
         let leaf = |sum: i64| {
             format!("{{\"$$\"={{completed={{{job_type}={{sum={sum};count={jobs}}}}}}}}}")
@@ -1470,9 +1519,10 @@ mod tests {
         ))
     }
 
-    /// A leg's job count is every operation's, not the last one's. The counts
-    /// differ so that assignment cannot pass by coincidence; with one
-    /// operation, as on `project`, assignment and summing agree.
+    /// The job count of a leg is the sum for all operations, not the count of
+    /// the last one. The counts are different, thus an assignment cannot pass
+    /// accidentally. With one operation, as on `project`, an assignment and a
+    /// sum agree.
     #[test]
     fn a_legs_job_count_is_every_operations() {
         let stages = fold_stages(&[
@@ -1489,15 +1539,15 @@ mod tests {
         );
     }
 
-    /// `jobs` is added under one statistic, not all three: each carries the
-    /// same count for one operation.
+    /// `jobs` comes from one statistic, not from all three: each has the same
+    /// count for one operation.
     #[test]
     fn one_operations_three_statistics_vote_once_between_them() {
         let stages = fold_stages(&[statistics("map", 3, 900, 300_000, 30_000_000)]);
         assert_eq!(stages[0].jobs, 3, "one operation of three jobs is 3, not 9");
     }
 
-    /// Operations with different job types stay different rows.
+    /// Operations with different job types stay in different rows.
     #[test]
     fn distinct_job_types_are_not_merged() {
         let stages = fold_stages(&[
@@ -1510,8 +1560,8 @@ mod tests {
         assert_eq!((stages[0].jobs, stages[1].jobs), (1, 2));
     }
 
-    /// A failed query is reported with its category as well as its cause, not
-    /// just the innermost `Memory limit exceeded`.
+    /// The report of a failed query has its category and its cause, not only
+    /// the innermost `Memory limit exceeded`.
     #[test]
     fn a_failed_query_is_reported_with_its_category_and_its_cause() {
         let answer = parse(
@@ -1527,8 +1577,9 @@ mod tests {
         );
     }
 
-    /// A success document is not a message. `{code=0;message=""}` summarises to
-    /// `Some("")`, which without the guard reads `the query aborted: `.
+    /// A document for a completed query is not a message.
+    /// `{code=0;message=""}` gives the summary `Some("")`, which without the
+    /// guard reads `the query aborted: `.
     #[test]
     fn a_zero_code_error_document_is_not_reported_as_a_cause() {
         let answer = parse(r#"{state="aborted";error={code=0;message="";attributes={}}}"#);

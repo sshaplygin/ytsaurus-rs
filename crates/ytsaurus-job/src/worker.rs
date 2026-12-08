@@ -1,10 +1,11 @@
-//! One worker API selected by [`ytsaurus_format::DataFormat`].
+//! One worker API, which [`ytsaurus_format::DataFormat`] selects.
 //!
-//! [`WorkerReader`] and [`WorkerWriter`] choose YSON or Skiff at the process
-//! boundary. They intentionally preserve each format's row representation:
-//! a YSON row is byte-exact and can be forwarded without decoding, while a
-//! Skiff row is a validated dynamic [`ytsaurus_skiff::Value`]. Treating those
-//! as one invented row type would discard the most useful property of both.
+//! [`WorkerReader`] and [`WorkerWriter`] select YSON or Skiff at the process
+//! boundary. They keep the row representation of each format, and this is by
+//! design. A YSON row has the same bytes as the input, and a job can send it
+//! to the output and not decode it. A Skiff row is a validated dynamic
+//! [`ytsaurus_skiff::Value`]. One row type for the two formats removes the
+//! primary advantage of each format.
 
 use std::io::{Read, Write};
 
@@ -16,42 +17,44 @@ use crate::{
     TableId,
 };
 
-/// A reader selected by the operation's input [`DataFormat`].
+/// A reader that the input [`DataFormat`] of the operation selects.
 ///
-/// A `match` on it needs a `_` arm: each new [`DataFormat`] adds a variant.
+/// A `match` on it must have a `_` arm, because each new [`DataFormat`] adds a
+/// variant.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum WorkerReader<R> {
     /// A YSON job stream.
     Yson(JobReader<R>),
-    /// A schema-described Skiff job stream.
+    /// A Skiff job stream with a schema.
     Skiff(SkiffJobReader<R>),
 }
 
-/// An input event returned by [`WorkerReader::next_event`].
+/// An input event that [`WorkerReader::next_event`] returns.
 ///
-/// A `match` on it needs a `_` arm: each new [`DataFormat`] adds a variant.
+/// A `match` on it must have a `_` arm, because each new [`DataFormat`] adds a
+/// variant.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum WorkerEvent<'input> {
     /// A YSON data row or control event.
     Yson(Event<'input>),
-    /// A Skiff data row, including its current control values.
+    /// A Skiff data row, with its current control values.
     Skiff(SkiffRow),
 }
 
 impl WorkerReader<std::io::BufReader<std::io::Stdin>> {
-    /// Reads stdin using the operation's selected input format.
+    /// Reads stdin with the input format that the operation selected.
     ///
-    /// Buffered, because this constructor may end up on the Skiff side, which
-    /// reads field by field — see `skiff::STDIN_BUFFER_BYTES`. The YSON side
-    /// asks for a whole buffer at a time and is handed the descriptor's bytes
-    /// without a second copy.
+    /// The input is buffered, because this constructor can select Skiff, which
+    /// reads one field at a time (refer to `skiff::STDIN_BUFFER_BYTES`). The
+    /// YSON reader asks for a full buffer at a time and gets the bytes of the
+    /// descriptor without a second copy.
     ///
     /// # Errors
     ///
-    /// Returns an error if the format is unknown to this runtime or a Skiff
-    /// schema is not suitable for job input.
+    /// Returns an error if this runtime does not know the format or a Skiff
+    /// schema is not correct for job input.
     pub fn from_stdin(format: DataFormat) -> Result<Self> {
         Self::new(
             std::io::BufReader::with_capacity(crate::skiff::STDIN_BUFFER_BYTES, std::io::stdin()),
@@ -61,12 +64,12 @@ impl WorkerReader<std::io::BufReader<std::io::Stdin>> {
 }
 
 impl<R: Read> WorkerReader<R> {
-    /// Creates a worker input reader selected by `format`.
+    /// Makes the worker input reader that `format` selects.
     ///
     /// # Errors
     ///
-    /// Returns an error if the format is unknown to this runtime or a Skiff
-    /// schema is not suitable for job input.
+    /// Returns an error if this runtime does not know the format or a Skiff
+    /// schema is not correct for job input.
     pub fn new(input: R, format: DataFormat) -> Result<Self> {
         match format {
             DataFormat::Yson(format) => Ok(Self::Yson(JobReader::with_format(input, format))),
@@ -75,10 +78,11 @@ impl<R: Read> WorkerReader<R> {
         }
     }
 
-    /// Returns the next row or control event, or `None` at clean end of input.
+    /// Returns the next row or control event, or `None` at a clean end of the
+    /// input.
     ///
-    /// A returned YSON event borrows the reader's buffer; process it before
-    /// calling this method again. Skiff rows are owned.
+    /// A returned YSON event borrows the buffer of the reader. The caller must
+    /// process it before the next call of this method. Skiff rows are owned.
     pub fn next_event(&mut self) -> Result<Option<WorkerEvent<'_>>> {
         match self {
             Self::Yson(reader) => reader
@@ -89,29 +93,31 @@ impl<R: Read> WorkerReader<R> {
     }
 }
 
-/// A row accepted by [`WorkerWriter::write`].
+/// A row that [`WorkerWriter::write`] accepts.
 ///
-/// A `match` on it needs a `_` arm: each new [`DataFormat`] adds a variant.
+/// A `match` on it must have a `_` arm, because each new [`DataFormat`] adds a
+/// variant.
 #[non_exhaustive]
 pub enum WorkerRow<'row> {
-    /// One complete, already-encoded YSON value. The writer adds its `;`
-    /// record separator, just as [`JobWriter::write_raw`] does.
+    /// One complete, encoded YSON value. The writer adds its `;` record
+    /// separator, as [`JobWriter::write_raw`] does.
     YsonRaw(&'row [u8]),
-    /// One value matching the selected Skiff table schema.
+    /// One value that agrees with the selected Skiff table schema.
     Skiff(&'row Value),
 }
 
-/// A writer selected by the operation's output [`DataFormat`].
+/// A writer that the output [`DataFormat`] of the operation selects.
 ///
-/// Existing [`JobWriter`] and [`SkiffJobWriter`] APIs remain available for
-/// callers that want serde-based YSON output or direct format-specific access.
+/// The [`JobWriter`] and [`SkiffJobWriter`] APIs stay available for callers
+/// that want YSON output through serde or direct access to one format.
 ///
-/// A `match` on it needs a `_` arm: each new [`DataFormat`] adds a variant.
+/// A `match` on it must have a `_` arm, because each new [`DataFormat`] adds a
+/// variant.
 #[non_exhaustive]
 pub enum WorkerWriter {
     /// A YSON output stream.
     Yson(JobWriter),
-    /// Schema-described Skiff output streams.
+    /// Skiff output streams with a schema.
     Skiff(SkiffJobWriter),
 }
 
@@ -133,13 +139,15 @@ impl std::fmt::Debug for WorkerWriter {
 impl WorkerWriter {
     /// Opens YTsaurus output descriptors for `format`.
     ///
-    /// For Skiff, `table_count` must equal the number of table schemas in the
-    /// format. One physical descriptor is opened per output table.
+    /// For Skiff, `table_count` must be equal to the number of table schemas
+    /// in the format. The method opens one physical descriptor for each output
+    /// table.
     ///
     /// # Errors
     ///
-    /// Returns an error if the format is unknown, its Skiff schemas are not
-    /// valid job-output schemas, or its schema count differs from `table_count`.
+    /// Returns an error if the format is unknown or if its Skiff schemas are
+    /// not correct schemas for job output. Also returns an error if its number
+    /// of schemas is different from `table_count`.
     #[cfg(unix)]
     pub fn descriptors(format: DataFormat, table_count: usize) -> Result<Self> {
         match format {
@@ -160,15 +168,17 @@ impl WorkerWriter {
         }
     }
 
-    /// Builds a writer over arbitrary sinks, primarily for offline tests.
+    /// Makes a writer on sinks that the caller gives, primarily for offline
+    /// tests.
     ///
-    /// For Skiff, the number of supplied sinks must equal the format's table
-    /// schemas. For YSON it determines the number of output tables.
+    /// For Skiff, the number of supplied sinks must be equal to the number of
+    /// table schemas in the format. For YSON, the number of sinks sets the
+    /// number of output tables.
     ///
     /// # Errors
     ///
     /// Returns an error if the format is unknown or its Skiff output schemas
-    /// are unsuitable.
+    /// are not correct for job output.
     pub fn from_writers(tables: Vec<Box<dyn Write>>, format: DataFormat) -> Result<Self> {
         match format {
             DataFormat::Yson(format) => Ok(Self::Yson(JobWriter::from_writers(tables, format))),
@@ -179,7 +189,7 @@ impl WorkerWriter {
         }
     }
 
-    /// Number of output tables this writer can address.
+    /// The number of output tables that this writer can write to.
     #[must_use]
     pub fn table_count(&self) -> usize {
         match self {
@@ -190,13 +200,13 @@ impl WorkerWriter {
 
     /// Writes one row to an output table.
     ///
-    /// `WorkerRow` must use the representation selected by this writer's
-    /// [`DataFormat`].
+    /// `WorkerRow` must use the representation that the [`DataFormat`] of this
+    /// writer selects.
     ///
     /// # Errors
     ///
-    /// Returns an error for a format mismatch, invalid row, unknown table, or
-    /// failed output write.
+    /// Returns an error for a format mismatch, an incorrect row, an unknown
+    /// table or a failed output write.
     pub fn write(&mut self, table: impl Into<TableId>, row: WorkerRow<'_>) -> Result<()> {
         match (self, row) {
             (Self::Yson(writer), WorkerRow::YsonRaw(row)) => writer.write_raw(table, row),
@@ -212,7 +222,7 @@ impl WorkerWriter {
         }
     }
 
-    /// Flushes every output table.
+    /// Flushes each output table.
     pub fn flush(&mut self) -> Result<()> {
         match self {
             Self::Yson(writer) => writer.flush(),
@@ -220,7 +230,7 @@ impl WorkerWriter {
         }
     }
 
-    /// Flushes every output table and marks the writer complete.
+    /// Flushes each output table and marks the writer as complete.
     pub fn finish(&mut self) -> Result<()> {
         match self {
             Self::Yson(writer) => writer.finish(),

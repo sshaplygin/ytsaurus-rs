@@ -1,22 +1,27 @@
 # ytsaurus-skiff
 
-The in-progress YTsaurus [Skiff](https://ytsaurus.tech/docs/en/user-guide/storage/skiff)
-implementation for this workspace.
+The YTsaurus [Skiff](https://ytsaurus.tech/docs/en/user-guide/storage/skiff)
+implementation for this workspace. The implementation is not complete.
 
-The implemented slice is a validated schema/format model, a bounded dynamic
-wire codec, dynamic job I/O and raw client table I/O. Typed rows and schema
-inference remain deliberately unimplemented until they have Go SDK v0.0.33 and
-real-cluster compatibility tests. See the workspace [compatibility
-contract](../../docs/skiff-compatibility.md).
+The implemented part has a validated model of the schema and the format, and
+a bounded dynamic wire codec. It also has dynamic job I/O and raw client table
+I/O.
 
-This crate is published to crates.io from 0.2.5, and is **pre-release** all the
-same: the ship gates in the [compatibility
+Typed rows and schema inference are not implemented, and this is a decision.
+They stay in that condition until they have compatibility tests with Go SDK
+v0.0.33 and with an actual cluster. The contract is the [compatibility
+contract](../../docs/skiff-compatibility.md) of the workspace.
+
+This crate is on crates.io from 0.2.5, but it is **pre-release**. Not all ship
+gates in the [compatibility
 contract](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/skiff-compatibility.md)
-are not all green and the API may change in a patch release. It is on the registry because `ytsaurus-job` and `ytsaurus-client`
-depend on it and could not be published otherwise.
+are green, and the API can change in a patch release. The crate is in the
+registry because `ytsaurus-job` and `ytsaurus-client` have it as a dependency.
+Without this crate in the registry, it is not possible to publish them.
 
 ## Acknowledgement
 
-The initial job-level framing reference was shared by
-[@AzazKamaz](https://gist.github.com/AzazKamaz/711234fde6c17cfe04c83702bced19d9).
-It informs test vectors; the YTsaurus protocol and Go SDK define compatibility.
+[@AzazKamaz](https://gist.github.com/AzazKamaz/711234fde6c17cfe04c83702bced19d9)
+gave the initial reference for the framing at the job level. The test vectors
+use that reference. The YTsaurus protocol and the Go SDK are the authority for
+compatibility.

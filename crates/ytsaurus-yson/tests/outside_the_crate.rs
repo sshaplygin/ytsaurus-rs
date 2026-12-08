@@ -1,19 +1,21 @@
-//! The interface as another crate sees it.
+//! The interface as a different crate uses it.
 //!
-//! `#[non_exhaustive]` only bites outside the defining crate, so these are an
-//! integration test. The `match` names every variant, so without the attribute
-//! its `_` arm is unreachable, which `deny(unreachable_patterns)` makes a
-//! compile error; the struct patterns need `..`, which
-//! `clippy::rest_pat_in_fully_bound_structs` rejects on a struct without it.
-//! That lint does not look at enum variants, so the struct variants are checked
-//! by the `compile_fail` doctests in `src/non_exhaustive_variants.rs`.
+//! `#[non_exhaustive]` has an effect only in a crate other than the crate of
+//! the type, so these tests are an integration test. The `match` names each
+//! variant, so without the attribute its `_` arm is unreachable, and
+//! `deny(unreachable_patterns)` makes that a compile error. The struct
+//! patterns must have `..`, and `clippy::rest_pat_in_fully_bound_structs`
+//! rejects `..` on a struct without the attribute. That lint does not examine
+//! enum variants, so the `compile_fail` doctests in
+//! `src/non_exhaustive_variants.rs` are the test of the struct variants.
 
 #![deny(unreachable_patterns)]
 #![deny(clippy::rest_pat_in_fully_bound_structs)]
 
 use ytsaurus_yson::{ParsedValue, RepeatedKey, YsonError, YsonFormat, YsonNode, parse_value};
 
-/// A `match` on `YsonError` here needs the `_` arm: variants may be added.
+/// A `match` on `YsonError` here must have the `_` arm, because a subsequent
+/// version can add variants.
 #[test]
 fn a_match_on_a_yson_error_needs_a_wildcard_arm() {
     fn kind(error: &YsonError) -> &'static str {
@@ -32,8 +34,8 @@ fn a_match_on_a_yson_error_needs_a_wildcard_arm() {
     assert_eq!(kind(&error), "known");
 }
 
-/// A `match` on `YsonFormat` here needs the `_` arm: YTsaurus's `EYsonFormat`
-/// also has `Pretty`.
+/// A `match` on `YsonFormat` here must have the `_` arm, because
+/// `EYsonFormat` of YTsaurus also has `Pretty`.
 #[test]
 fn a_match_on_a_yson_format_needs_a_wildcard_arm() {
     fn binary(format: YsonFormat) -> Option<bool> {
@@ -49,8 +51,8 @@ fn a_match_on_a_yson_format_needs_a_wildcard_arm() {
     );
 }
 
-/// `ParsedValue` and `RepeatedKey` can report more of what the input said, so
-/// a pattern on them needs `..` even when it names every field.
+/// `ParsedValue` and `RepeatedKey` can report more facts from the input. Thus
+/// a pattern on them must have `..`, also when it names each field.
 #[test]
 fn a_pattern_on_a_parsed_value_needs_a_rest() {
     let ParsedValue {

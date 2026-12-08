@@ -1,7 +1,8 @@
 //! `selfrun` — one Rust source, two roles.
 //!
-//! The cluster starts a job by exec'ing an uploaded binary with `YT_JOB_ID` in
-//! its environment. So a program can ask which role it is playing, and be both:
+//! To start a job, the cluster runs an uploaded binary with `YT_JOB_ID` in its
+//! environment. Thus a program can find which role it has, and have the two
+//! roles:
 //!
 //! ```text
 //! your machine                          a cluster node
@@ -13,10 +14,11 @@
 //!   waits, reads the result back
 //! ```
 //!
-//! A static Linux x86-64 build can be both the launcher and the job. When
-//! `cargo run` is the launcher, it instead builds a host executable (normally a
-//! dynamically linked debug binary). Build the static worker separately and
-//! tell the launcher to upload it; both artifacts still come from this source.
+//! A static Linux x86-64 build can be the launcher and also the job. When
+//! `cargo run` is the launcher, it builds a host executable as an alternative
+//! (usually a dynamically linked debug binary). Build the static worker in a
+//! different step. Then tell the launcher to upload it. The two artifacts
+//! come from this one source.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -25,26 +27,28 @@
 //!     cargo run -p ytsaurus-job --example selfrun
 //! ```
 //!
-//! ## Running the static build directly
+//! ## Direct run of the static build
 //!
-//! `upload_current_exe` also works when the launcher is itself the Linux x86-64
-//! static binary produced by `scripts/build-worker.sh`. That is an option on a
-//! Linux x86-64 host; macOS cannot run the Linux binary, and a normal Linux
-//! `cargo run` build is dynamically linked. In either case the client checks
-//! the ELF header before uploading instead of letting the job fail later.
+//! `upload_current_exe` also operates when the launcher is itself the static
+//! Linux x86-64 binary that `scripts/build-worker.sh` makes. That is possible
+//! on a Linux x86-64 host. macOS cannot run the Linux binary, and a usual
+//! Linux `cargo run` build is dynamically linked. In each of the two cases,
+//! the client examines the ELF header before the upload. Thus the job does not
+//! fail at a subsequent time.
 //!
-//! The mapper counts hosts: `{url, size}` in, `{host, size}` out.
+//! The mapper counts hosts: `{url, size}` is the input and `{host, size}` is
+//! the output.
 
 use serde::{Deserialize, Serialize};
 use ytsaurus_client::{Client, ClientError, MapSpec, yson_build};
 use ytsaurus_job::{Event, JobReader, JobWriter};
 use ytsaurus_yson::{YsonFormat, to_vec};
 
-/// Where the demo keeps its tables, and the worker.
+/// The location of the tables and of the worker of the example.
 const BASE: &str = "//tmp/ytsaurus_rs_selfrun";
 
-/// Points at the static worker built from this source when the running launcher
-/// is not itself a Linux x86-64 static binary.
+/// Gives the static worker built from this source, when the launcher is not
+/// itself a static Linux x86-64 binary.
 const WORKER_OVERRIDE: &str = "YT_WORKER_BINARY";
 
 #[derive(Deserialize)]
@@ -61,8 +65,9 @@ struct Output<'a> {
 }
 
 fn main() -> std::process::ExitCode {
-    // Inside a job this never returns: it runs the mapper and exits with the
-    // status YTsaurus reads. On your machine it falls through.
+    // In a job this call does not return: it runs the mapper and exits with
+    // the status that YTsaurus reads. On your machine, the call returns and
+    // `main` continues.
     ytsaurus_job::run_if_inside_job(mapper);
 
     match launch() {
@@ -74,7 +79,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-/// The job. Runs on a node, once per chunk of input.
+/// The job. It runs on a node, one time for each chunk of input.
 fn mapper() -> ytsaurus_job::Result<()> {
     let mut reader = JobReader::from_stdin();
     let mut writer = JobWriter::descriptors(1)?;
@@ -96,7 +101,7 @@ fn mapper() -> ytsaurus_job::Result<()> {
     writer.finish()
 }
 
-/// The launcher. Runs on your machine.
+/// The launcher. It runs on your machine.
 fn launch() -> Result<(), ClientError> {
     let client = Client::from_env()?;
 
@@ -114,8 +119,8 @@ fn launch() -> Result<(), ClientError> {
     step("Uploading the worker");
     let remote = format!("{BASE}/selfrun");
     match std::env::var(WORKER_OVERRIDE) {
-        // A static build of this same source, for a launcher a cluster node
-        // cannot run (including a normal `cargo run` build on Linux).
+        // A static build of this same source, for a launcher that a cluster
+        // node cannot run (a usual `cargo run` build on Linux is one of them).
         Ok(path) if !path.trim().is_empty() => {
             client.upload_worker(&path, &remote)?;
             done(&format!("{path} -> {remote}"));
@@ -166,7 +171,7 @@ fn exe_name() -> String {
         .unwrap_or_else(|_| "this binary".to_owned())
 }
 
-/// Input rows, built with the codec rather than by hand.
+/// Input rows that the codec makes. They are not hand-written.
 fn sample_rows() -> Vec<u8> {
     #[derive(Serialize)]
     struct Row<'a> {

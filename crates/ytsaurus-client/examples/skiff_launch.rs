@@ -1,9 +1,10 @@
-//! `skiff_launch`: a map whose job I/O is dynamic Skiff, launched entirely
+//! `skiff_launch`: a map with dynamic Skiff as its job I/O, started fully
 //! through `ytsaurus-client`.
 //!
 //! Writes two rows, one of them not UTF-8, as a Skiff stream with
-//! `write_table_with_format`, runs the `skiff_cat` worker with Skiff in and
-//! out, and checks that the output decodes to the same rows and nothing more.
+//! `write_table_with_format`. Runs the `skiff_cat` worker with Skiff as input
+//! and output. Makes sure that the output decodes to the same rows and to no
+//! other rows.
 //!
 //! ```sh
 //! ./scripts/build-worker.sh skiff_cat
@@ -28,8 +29,8 @@ fn main() -> Result<(), ytsaurus_client::ClientError> {
     ];
     let stream = encode_rows(&format, &rows);
 
-    // `remove_tree` is forced and recursive, so the first run and a rerun both
-    // start clean.
+    // `remove_tree` is forced and recursive, thus the first run and each
+    // subsequent run start with no tree.
     client.remove_tree(BASE)?;
     client.create("map_node", BASE)?;
     client.create("table", &format!("{BASE}/input"))?;

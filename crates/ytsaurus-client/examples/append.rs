@@ -1,20 +1,28 @@
-//! `append`: adding rows to a table instead of replacing it.
+//! `append`: how to add rows to a table and not replace the table.
 //!
 //! `TablePath::append` sets `<append=%true>`, an attribute on the path. This
-//! checks appends to plain and sorted tables, the refusals for a sort-order
-//! violation, a missing table and a file node, an empty append against an
-//! empty replace, all three writers, appends in a transaction, concurrent
-//! appends against concurrent replaces, and what a reader sees before the
-//! commit. The last section compares writing in pieces by append with
-//! rewriting everything written so far for each piece, which is quadratic.
+//! example does a check of these items:
+//!
+//! - Appends to tables that are sorted and to tables that are not sorted.
+//! - The errors for an incorrect sort order, for a table that is not there
+//!   and for a file node.
+//! - An append of no rows, compared with a replacement by no rows.
+//! - All three writers.
+//! - Appends in a transaction.
+//! - Concurrent appends, compared with concurrent replacements.
+//! - What a reader gets before the commit.
+//!
+//! The last section compares two methods to write a table in pieces. The
+//! first method appends each piece. The second method writes all the rows up
+//! to that piece again for each piece, which is quadratic.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
 //! cargo run --release -p ytsaurus-client --example append
 //! ```
 //!
-//! `YT_APPEND_ROWS` and `YT_APPEND_CHUNKS` set the size of that measurement;
-//! the defaults are 60 000 rows in 12 pieces.
+//! `YT_APPEND_ROWS` and `YT_APPEND_CHUNKS` set the size of that measurement.
+//! The defaults are 60 000 rows in 12 pieces.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -23,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use ytsaurus_client::{Client, ClientError, Column, ColumnType, TablePath, TableSchema};
 use ytsaurus_yson::YsonFormat;
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_append";
 
 fn main() -> ExitCode {
@@ -65,8 +73,9 @@ fn run() -> Result<(), ClientError> {
         client.row_count(&log)? == 6,
     )?;
 
-    // An append that rewrote the table would pass a row count and fail this.
-    // Indexed only after the length is checked, so a short table cannot panic.
+    // An append that writes the table again passes a check of the row count
+    // but not this check. The code uses an index only after the check of the
+    // length, thus a short table cannot cause a panic.
     let kept: Vec<Entry> = client.read_table_rows(&log)?;
     let survived = kept.len() == 6 && kept[0].n == 3 && kept[1].n == 4 && kept[5].n == 8;
     check(
@@ -75,8 +84,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Appending to a table that is sorted");
-    // A sorted table stays sorted through an append: the cluster checks the
-    // new keys against the ones already there.
+    // A sorted table stays sorted after an append: the cluster compares the
+    // new keys with the keys that are in the table.
     let sorted = format!("{BASE}/sorted");
     let schema = TableSchema::new([
         Column::new("n", ColumnType::Int64).required().key(),
@@ -107,7 +116,8 @@ fn run() -> Result<(), ClientError> {
     }
 
     step("Appending to a table that does not exist");
-    // Not created for you, and the cluster's error does not say so plainly.
+    // The cluster does not make the table, and the error of the cluster does
+    // not say that clearly.
     match client.write_table_rows(
         TablePath::new(format!("{BASE}/missing")).append(),
         entries(0..1),
@@ -118,7 +128,8 @@ fn run() -> Result<(), ClientError> {
             ));
         }
         Err(e) => {
-            // Checked, so a transport or path error does not pass as this one.
+            // The check of the text prevents a pass on a transport error or
+            // a path error.
             check(
                 "refused: the table has to exist first",
                 e.to_string()
@@ -129,8 +140,8 @@ fn run() -> Result<(), ClientError> {
     }
 
     step("Appending to something that is not a table");
-    // The path is resolved before the rows are read, and the cluster says what
-    // it found instead of what it wanted.
+    // The cluster resolves the path before it reads the rows. The error gives
+    // the node type that the cluster expected and the type that it found.
     let file = format!("{BASE}/afile");
     client.create("file", &file)?;
     client.write_file(&file, b"not a table")?;
@@ -150,7 +161,8 @@ fn run() -> Result<(), ClientError> {
     }
 
     step("Zero rows");
-    // An empty append changes nothing; an empty replace truncates the table.
+    // An append of no rows changes nothing. A replacement by no rows
+    // truncates the table.
     let empty = format!("{BASE}/empty");
     client.create("table", &empty)?;
     client.write_table_rows(&empty, entries(0..4))?;
@@ -166,8 +178,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("The other two writers");
-    // The sections above use `write_table_rows`; the attribute must survive
-    // the other two routes into the same command.
+    // The sections above use `write_table_rows`. The attribute must also stay
+    // on the other two paths into the same command.
     let others = format!("{BASE}/others");
     client.create("table", &others)?;
     client.write_table_streaming(&others, std::io::Cursor::new(encoded(entries(0..2))))?;
@@ -186,8 +198,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Appending inside a transaction");
-    // An append belongs to its transaction: invisible until the commit, gone
-    // on abort.
+    // An append is a part of its transaction: a reader does not get the rows
+    // before the commit, and an abort removes them.
     let staged = format!("{BASE}/staged");
     client.create("table", &staged)?;
     client.write_table_rows(&staged, entries(0..3))?;
@@ -221,8 +233,9 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Four writers at once");
-    // A replacing write takes an exclusive lock and the losers fail; appends
-    // take a shared lock and all of them land.
+    // A write that replaces gets an exclusive lock, and the writers that do
+    // not get the lock return an error. Appends get a shared lock, and the
+    // table gets the rows of all of them.
     let shared = format!("{BASE}/shared");
     client.create("table", &shared)?;
     check(
@@ -237,15 +250,16 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("What a reader sees before an append commits");
-    // Nothing: the rows arrive with the upload transaction's commit, all at
-    // once, so a reader may poll `@row_count` without a lock.
+    // The reader gets nothing. All the rows come at the same time, with the
+    // commit of the upload transaction. Thus a reader can poll `@row_count`
+    // without a lock.
     let inflight = format!("{BASE}/inflight");
     client.create("table", &inflight)?;
     client.write_table_rows(&inflight, entries(0..10))?;
     let body = encoded(entries(10..40));
-    // The outer transaction keeps the rows invisible until `commit` below, so
-    // `is_finished` only decides when to stop sampling and the last sample
-    // cannot race the commit.
+    // Because of the outer transaction, a reader does not get the rows until
+    // `commit` below. Thus `is_finished` only decides when the samples stop,
+    // and there is no race between the last sample and the commit.
     let tx = client.start_transaction()?;
     let (path, writing) = (inflight.clone(), tx.client().clone());
     let upload = std::thread::spawn(move || {
@@ -271,15 +285,16 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// What the pipeline shape costs when the table has to be rewritten each time.
+/// The cost of the pipeline shape when each piece writes the table again.
 ///
-/// Both halves write the same rows in the same number of pieces and end with
-/// the same table. An append sends each row once; a rewrite sends everything
-/// written so far, every time.
+/// The two parts write the same rows in the same number of pieces and give
+/// the same table. An append sends each row one time. A write of the full
+/// table sends all the rows up to that piece, each time.
 fn benchmark(client: &Client) -> Result<(), ClientError> {
     let rows = number("YT_APPEND_ROWS", 60_000);
     let chunks = number("YT_APPEND_CHUNKS", 12).max(1);
-    // At least one row per piece, or both loops write nothing.
+    // A minimum of one row for each piece. If not, the two loops write
+    // nothing.
     let per_chunk = (rows / chunks).max(1);
 
     step(&format!(
@@ -298,15 +313,15 @@ fn benchmark(client: &Client) -> Result<(), ClientError> {
         }
         Ok(())
     })?;
-    // What the loops actually write, which is not `rows` unless it divides:
-    // `per_chunk` truncates.
+    // The number of rows that the loops write. It is not `rows` unless
+    // `chunks` divides `rows`: `per_chunk` truncates.
     let sent_appending = per_chunk * chunks;
 
     let rewritten = format!("{BASE}/bench_rewrite");
     client.create("table", &rewritten)?;
     let by_rewrite = time(|| {
         for chunk in 0..chunks {
-            // Everything from the beginning, every time.
+            // All the rows from the start, each time.
             client.write_table_rows(&rewritten, entries(0..(chunk + 1) * per_chunk))?;
         }
         Ok(())
@@ -330,10 +345,10 @@ fn benchmark(client: &Client) -> Result<(), ClientError> {
         sent_rewriting as f64 / sent_appending as f64
     );
 
-    // The data ratio is arithmetic, (k+1)/2 times the rows for k pieces, so it
-    // is asserted. The clock is printed, not checked: at small sizes
-    // per-request overhead dominates, and three runs disagreed on which was
-    // quicker.
+    // The data ratio is arithmetic: (k+1)/2 times the rows for k pieces. Thus
+    // the code asserts it. The code prints the time and does not do a check
+    // of it. At small sizes the overhead of each request is the largest
+    // part, and three runs did not agree on the faster method.
     check(
         &format!("appending sent {sent_appending} rows against {sent_rewriting}"),
         sent_appending < sent_rewriting,
@@ -349,7 +364,7 @@ struct Entry {
     payload: String,
 }
 
-/// Rows `range`, in order.
+/// The rows of `range`, in sequence.
 fn entries(range: std::ops::Range<u64>) -> impl Iterator<Item = Entry> {
     range.map(|n| Entry {
         n: n as i64,
@@ -357,7 +372,7 @@ fn entries(range: std::ops::Range<u64>) -> impl Iterator<Item = Entry> {
     })
 }
 
-/// Rows as the wire wants them: binary YSON values, one after another.
+/// The rows in the wire format: binary YSON values, one after the other.
 fn encoded(rows: impl Iterator<Item = Entry>) -> Vec<u8> {
     let mut out = Vec::new();
     for row in rows {
@@ -367,7 +382,8 @@ fn encoded(rows: impl Iterator<Item = Entry>) -> Vec<u8> {
     out
 }
 
-/// Four threads writing 100 rows each to one table, and what is left afterwards.
+/// Four threads write 100 rows each to one table. Returns the number of rows
+/// that the table has after that.
 fn raced(client: &Client, path: &str, appending: bool) -> Result<i64, ClientError> {
     let mut writers = Vec::new();
     for worker in 0..4_u64 {
@@ -392,8 +408,8 @@ fn raced(client: &Client, path: &str, appending: bool) -> Result<i64, ClientErro
     client.row_count(path)
 }
 
-/// A reader that hands over its bytes slowly, so a write stays in flight long
-/// enough to watch.
+/// A reader that gives its bytes slowly. Thus a write stays in progress for
+/// sufficient time for a reader to get samples.
 struct Trickle {
     data: Vec<u8>,
     at: usize,
@@ -418,7 +434,7 @@ impl std::io::Read for Trickle {
     }
 }
 
-/// Whether the cluster still calls the table sorted.
+/// Returns `true` if the cluster continues to report the table as sorted.
 fn is_sorted(client: &Client, path: &str) -> Result<bool, ClientError> {
     client.get_as::<bool>(&format!("{path}/@sorted"))
 }
@@ -440,7 +456,8 @@ fn first_line(message: &str) -> &str {
     message.lines().next().unwrap_or(message)
 }
 
-/// What the in-flight check actually observed, including the values on failure.
+/// The values that the check of the write in progress got. The text also has
+/// the values when the check fails.
 fn readings_report(readings: &[i64]) -> String {
     format!("readings before the transaction commits: {readings:?}")
 }

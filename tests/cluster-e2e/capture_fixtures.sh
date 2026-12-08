@@ -38,7 +38,7 @@ say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()  { printf '   \033[32mok\033[0m %s\n' "$*"; }
 die() { printf '   \033[31mFAIL\033[0m %s\n' "$*" >&2; exit 1; }
 
-command -v yt >/dev/null || die "the 'yt' CLI is not installed (pip install ytsaurus-client ytsaurus-yson)"
+command -v yt >/dev/null || die "the 'yt' CLI is not installed (uv pip install --system ytsaurus-client ytsaurus-yson)"
 yt list / >/dev/null 2>&1 || die "cannot reach the cluster at $PROXY"
 
 say "Regenerating table payloads"

@@ -1,12 +1,13 @@
-//! `profile`: what a job spends on decoding, measured by the cluster.
+//! `profile`: the cost of decoding in a job, as the cluster measures it.
 //!
-//! Whether YSON decoding is a large enough share of job cost to be worth a
-//! second wire format, asked of the pilot on a cluster rather than of a job
-//! that does nothing else (`cargo bench -p ytsaurus-job`). It reports the
-//! decoding share against the 30 % threshold in `docs/benchmarking.md`.
+//! The question is if YSON decoding is a sufficiently large part of the job
+//! cost for a second wire format. The example asks it of the pilot on a
+//! cluster, not of a job that does nothing else
+//! (`cargo bench -p ytsaurus-job`). It compares the decoding share with the
+//! 30 % threshold in `docs/benchmarking.md`.
 //!
-//! The method is subtraction. The same mapper runs three times over one table,
-//! stopped at three depths:
+//! The method is subtraction. The same mapper runs three times on one table,
+//! and stops at three depths:
 //!
 //! | mode | does |
 //! | --- | --- |
@@ -14,8 +15,8 @@
 //! | `map-parse` | decodes each row into the mapper's own struct |
 //! | `map` | the pilot: validates, routes, writes two tables |
 //!
-//! The scheduler's own `time/exec` for each is what they cost, and the
-//! differences are what each phase costs.
+//! The `time/exec` of the scheduler for each mode is the cost of the mode.
+//! The differences are the cost of each phase.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -23,25 +24,26 @@
 //! cargo run --release -p ytsaurus-client --example profile
 //! ```
 //!
-//! `YT_PROFILE_MIB` sets the table size (default 48) and `YT_PROFILE_ROUNDS`
-//! how many times to run each mode (default 5); the fastest round counts, since
-//! a slow round is interference and a fast one cannot be. If the modes come out
-//! in the wrong order, the run says it cannot separate the phases and draws no
-//! conclusion. On a busy cluster, raise the rounds: three were not enough on a
-//! shared production cluster.
+//! `YT_PROFILE_MIB` sets the table size (default 48). `YT_PROFILE_ROUNDS`
+//! sets the number of runs of each mode (default 5). The fastest round
+//! counts, because interference can make a round slow but not fast. If the
+//! modes are not in the expected sequence, the run says that it cannot
+//! divide the time into phases, and gives no conclusion. On a busy cluster,
+//! increase the rounds: three were not sufficient on a shared production
+//! cluster.
 
 use std::io::Read;
 use std::process::ExitCode;
 
 use ytsaurus_client::{Client, ClientError, MapSpec, yson_build};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_profile";
 
-/// The worker, as produced by `scripts/build-worker.sh sessionize`.
+/// The worker, as `scripts/build-worker.sh sessionize` makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/sessionize";
 
-/// The three depths, in the order they are reported.
+/// The three depths, in the sequence of the report.
 const MODES: [(&str, &str); 3] = [
     ("frames", "map-frames"),
     ("parse", "map-parse"),
@@ -105,7 +107,8 @@ fn run() -> Result<(), ClientError> {
             )
             .with_local_file_named(&worker.path, &worker.name)
             .with_memory_limit(2 * 1024 * 1024 * 1024)
-            // One job, so `time/exec` is about one process, not a sum over jobs.
+            // One job, thus `time/exec` is for one process and not a sum of
+            // jobs.
             .with_raw("job_count", yson_build::int(1))
             .with_raw("max_failed_job_count", yson_build::int(1));
 
@@ -142,9 +145,10 @@ fn run() -> Result<(), ClientError> {
         return Ok(());
     }
 
-    // Noise can make a shallower mode measure slower than a deeper one. A
-    // negative difference means the modes were not separable on this run; it
-    // is clamped to 0 for the table and flagged in the conclusion.
+    // Noise can make the time of a mode with less depth larger than the time
+    // of a mode with more depth. A negative difference means that this run
+    // cannot divide the time into phases. The code sets the difference to 0
+    // for the table, and the conclusion reports it.
     let separable = frames <= parse && parse <= full;
     let decoding = (parse - frames).max(0);
     let writing = (full - parse).max(0);
@@ -165,7 +169,7 @@ fn run() -> Result<(), ClientError> {
     println!("   ————————————————————————————————————————");
     println!("   the pilot's map            {full:>6} ms   100.0%");
 
-    // The threshold docs/benchmarking.md sets for taking Skiff seriously.
+    // The threshold that docs/benchmarking.md sets for the Skiff decision.
     let decoding_share = share(decoding);
     println!();
     if !separable {
@@ -190,15 +194,17 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The sentence under the table, built out of the run that produced it.
+/// The sentence below the table, made from the run that gave the table.
 ///
-/// Names the cluster from `//sys/@cluster_name`; a missing name or a failed
-/// read leaves it out rather than failing a finished measurement.
+/// It names the cluster from `//sys/@cluster_name`. If there is no name or
+/// the read gives an error, the sentence has no name, and the completed
+/// measurement does not fail.
 ///
-/// The per-mode best times are quoted. They are the modes, not the phases in
-/// the table: `parse` is everything up to and including decoding, and the table's
-/// `decoding them` is `parse` minus `frames`. `separable` picks the last
-/// sentence, so a run that could not separate the phases offers no verdict.
+/// The sentence quotes the best time of each mode. These are the modes, not
+/// the phases in the table. `parse` is all the work up to the end of
+/// decoding. In the table, `decoding them` is `parse` minus `frames`.
+/// `separable` selects the last sentence, thus a run that cannot divide the
+/// time into phases gives no verdict.
 fn caption(
     client: &Client,
     rounds: u64,
@@ -238,8 +244,9 @@ fn number(name: &str, default: u64) -> u64 {
 
 /// Access-log events, encoded on demand.
 ///
-/// The shape the pilot's `RawEvent` expects, including byte columns that are
-/// not text, so decoding is measured on rows like the job's real ones.
+/// They have the shape of `RawEvent` of the pilot, with byte columns that are
+/// not text. Thus the measurement of decoding uses rows that are almost the
+/// same as the real rows of the job.
 struct Events {
     remaining: u64,
     total: u64,
@@ -306,7 +313,8 @@ fn encode(n: u64) -> Vec<u8> {
         latency_ms: f64,
     }
 
-    // A user agent that is not valid UTF-8, as real ones frequently are not.
+    // A user agent that is not UTF-8, as real user agents frequently are
+    // not.
     const AGENT: &[u8] = b"Mozilla/5.0 (\xff\xfe compatible) Gecko/20100101";
     const URLS: [&str; 4] = [
         "/index.html",

@@ -8,7 +8,8 @@
 # identical to the input, then repeats with two input and two output tables to
 # exercise table switching. Finishes with a wordcount map-reduce.
 #
-# Requires: the `yt` CLI (`pip install ytsaurus-client`) and a reachable cluster.
+# Requires: the `yt` CLI (`uv pip install --system ytsaurus-client ytsaurus-yson`)
+# and a reachable cluster.
 set -euo pipefail
 
 PROXY="${YT_PROXY:-localhost:8000}"
@@ -28,7 +29,7 @@ die() { printf '   \033[31mFAIL\033[0m %s\n' "$*" >&2; exit 1; }
 
 # ----------------------------------------------------------------- preflight
 
-command -v yt >/dev/null || die "the 'yt' CLI is not installed (pip install ytsaurus-client)"
+command -v yt >/dev/null || die "the 'yt' CLI is not installed (uv pip install --system ytsaurus-client ytsaurus-yson)"
 yt --version >/dev/null 2>&1 || die "cannot reach the cluster at $PROXY"
 
 say "Building worker binaries"

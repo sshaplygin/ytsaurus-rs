@@ -1,9 +1,10 @@
-//! Reading one YSON value as a [`YsonValue`] straight from the tokens.
+//! Reads one YSON value as a [`YsonValue`] directly from the tokens.
 //!
-//! Attributes are read only from `<...>`, so every map key stays a map key,
-//! `@x` and `$value` included. [`parse_value`] reads a whole document this
-//! way; this crate's serde `Deserializer` reads a `YsonValue` with the same
-//! parser unless serde buffers the value first (see [`YsonValue`]).
+//! The parser reads attributes only from `<...>`, so each map key stays a map
+//! key, and that includes `@x` and `$value`. [`parse_value`] reads a full
+//! document with these rules. The serde `Deserializer` of this crate reads a
+//! `YsonValue` with the same parser, unless serde first keeps the value in a
+//! buffer (refer to [`YsonValue`]).
 
 use std::collections::BTreeMap;
 
@@ -12,45 +13,50 @@ use crate::{
     ser::YsonFormat,
 };
 
-/// One YSON value read by [`parse_value`], and what the input said beyond it.
+/// One YSON value that [`parse_value`] read, and the other facts that the
+/// input gave.
 ///
-/// Only [`parse_value`] builds it. Read its fields; a pattern on it needs `..`.
+/// Only [`parse_value`] makes it. A caller reads its fields, and a pattern on
+/// it must have `..`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ParsedValue {
-    /// The value. A repeated key keeps its last value; an empty attribute
+    /// The value. A repeated key keeps its last value. An empty attribute
     /// block (`<>`) is `attributes: None`.
     pub value: YsonValue,
-    /// Whether the top-level value has an attribute block, `<>` included.
+    /// `true` if the top-level value has an attribute block. `<>` is also an
+    /// attribute block.
     pub top_level_attributes: bool,
     /// The first key, in input order, that one map or one attribute map
-    /// repeats, at any depth.
+    /// repeats, at all depths.
     pub repeated_key: Option<RepeatedKey>,
 }
 
 /// A key that one map or one attribute map repeats.
 ///
-/// Only [`parse_value`] builds it, in [`ParsedValue::repeated_key`]. Read its
-/// fields; a pattern on it needs `..`.
+/// Only [`parse_value`] makes it, in [`ParsedValue::repeated_key`]. A caller
+/// reads its fields, and a pattern on it must have `..`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RepeatedKey {
     /// The key, as bytes.
     pub key: Vec<u8>,
-    /// Whether the key is an attribute name rather than a map key.
+    /// `true` if the key is an attribute name, `false` if it is a map key.
     pub in_attributes: bool,
 }
 
-/// Reads exactly one YSON value, with its attributes apart from its map keys.
+/// Reads one YSON value, and only one, with its attributes apart from its
+/// map keys.
 ///
 /// Only `<...>` holds attributes: `{"@x"=1;"$value"=2}` is a map with two
-/// keys. Whitespace may surround the value, and comments too in text format.
-/// Nesting is limited as upstream limits it: 256 nodes, the innermost counted.
+/// keys. Whitespace can be around the value, and in text format comments
+/// also. The nesting limit is the limit of upstream: 256 nodes, with the
+/// innermost node in the count.
 ///
 /// # Errors
 ///
-/// Returns [`YsonError`] if `input` is not exactly one value in `format`,
-/// or nests deeper than 256 nodes.
+/// Returns [`YsonError`] if `input` is not one value, and only one, in
+/// `format`, or has more than 256 levels of nodes.
 ///
 /// ```
 /// use ytsaurus_yson::{YsonFormat, YsonNode, parse_value};
@@ -72,33 +78,33 @@ pub fn parse_value(input: &[u8], format: YsonFormat) -> Result<ParsedValue, Yson
     })
 }
 
-/// One YSON value read by [`parse_entries`].
+/// One YSON value that [`parse_entries`] read.
 ///
-/// A `match` on it needs a `_` arm, and a pattern on `Map` needs `..`:
-/// variants and fields may be added.
+/// A subsequent version can add variants and fields. Thus a `match` on this
+/// type must have a `_` arm, and a pattern on `Map` must have `..`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Entries {
-    /// The value is a map: its entries in input order. A repeated key is kept
-    /// once, where it first appears, with its last value. Maps inside the
-    /// values are [`YsonNode::Map`], sorted.
+    /// The value is a map. The variant has its entries in input order. A
+    /// repeated key occurs one time, at its first position, with its last
+    /// value. Maps in the values are [`YsonNode::Map`], sorted.
     #[non_exhaustive]
     Map {
-        /// The map's own attributes; an empty block (`<>`) is `None`.
+        /// The attributes of the map. An empty block (`<>`) is `None`.
         attributes: Option<BTreeMap<Vec<u8>, YsonValue>>,
         /// The entries, in input order.
         entries: Vec<(Vec<u8>, YsonValue)>,
     },
-    /// The value is not a map, read as [`parse_value`] reads it.
+    /// The value is not a map. It is the value as [`parse_value`] reads it.
     Other(YsonValue),
 }
 
-/// Reads exactly one YSON value as [`parse_value`] does, except that a map
-/// at the top level keeps its entries in input order.
+/// Reads one YSON value, and only one, as [`parse_value`] does, but a map at
+/// the top level keeps its entries in input order.
 ///
 /// # Errors
 ///
-/// As [`parse_value`].
+/// The errors are those of [`parse_value`].
 ///
 /// ```
 /// use ytsaurus_yson::{Entries, YsonFormat, parse_entries};
@@ -124,8 +130,8 @@ pub fn parse_entries(input: &[u8], format: YsonFormat) -> Result<Entries, YsonEr
     })
 }
 
-/// Reads one value and checks nothing follows it; `ordered` reads a top-level
-/// map as [`Read::Entries`].
+/// Reads one value and makes sure that nothing comes after it. With
+/// `ordered`, it reads a top-level map as [`Read::Entries`].
 fn parse(
     input: &[u8],
     format: YsonFormat,
@@ -154,8 +160,9 @@ fn parse(
     Ok((top_level_attributes, read, repeated_key))
 }
 
-/// Reads the value at the lexer's position, which `max_depth` nodes may
-/// enclose, the value itself counted. A repeated key keeps its last value.
+/// Reads the value at the position of the lexer. A maximum of `max_depth`
+/// nodes can be around the value, with the value in the count. A repeated
+/// key keeps its last value.
 pub(crate) fn read_value(
     lexer: &mut YsonIterator<'_>,
     max_depth: usize,
@@ -170,9 +177,9 @@ pub(crate) fn read_value(
     Ok(parser.value()?.1.into_value())
 }
 
-/// Reads the attribute block at the lexer's position as a map, and leaves the
-/// value it belongs to unread. No block is an empty map. `max_depth` counts
-/// as [`read_value`]'s does, the block standing for the node.
+/// Reads the attribute block at the position of the lexer as a map, and does
+/// not read the value of the block. No block gives an empty map. `max_depth`
+/// counts as it does in [`read_value`], and the block counts as the node.
 pub(crate) fn read_attributes(
     lexer: &mut YsonIterator<'_>,
     max_depth: usize,
@@ -195,10 +202,10 @@ pub(crate) fn read_attributes(
 
 type Map = BTreeMap<Vec<u8>, YsonValue>;
 
-/// What [`Parser::value`] read.
+/// The result of [`Parser::value`].
 enum Read {
     Value(YsonValue),
-    /// A top-level map read in order.
+    /// A top-level map that the parser read in order.
     Entries {
         attributes: Option<Map>,
         entries: Vec<(Vec<u8>, YsonValue)>,
@@ -220,8 +227,9 @@ impl Read {
     }
 }
 
-/// Keeps each repeated key once, at its first position, with its last value.
-/// The keys are compared once, sorted, so a wide map costs `n log n`.
+/// Keeps each repeated key one time, at its first position, with its last
+/// value. The function compares the keys one time, sorted, so a wide map
+/// costs `n log n`.
 fn merge_repeated_keys(entries: &mut Vec<(Vec<u8>, YsonValue)>) {
     let mut order: Vec<usize> = (0..entries.len()).collect();
     order.sort_unstable_by(|&a, &b| entries[a].0.cmp(&entries[b].0).then(a.cmp(&b)));
@@ -249,23 +257,26 @@ fn merge_repeated_keys(entries: &mut Vec<(Vec<u8>, YsonValue)>) {
     entries.retain(|_| keep.next().unwrap_or(true));
 }
 
-/// A list, a map or an attribute block whose closing bracket is still ahead.
+/// A list, a map or an attribute block before the parser reads the bracket
+/// that ends it.
 struct Frame {
-    /// The attributes of the node this list or map is the body of.
+    /// The attributes of the node that has this list or map as its body.
     attributes: Option<Map>,
     kind: Kind,
 }
 
 enum Kind {
     List(Vec<YsonValue>),
-    /// A map, or an attribute block; `key` is the key whose value is read next.
+    /// A map, or an attribute block. `key` is the key of the value that the
+    /// parser reads next.
     Map {
         map: Map,
         key: Vec<u8>,
         in_attributes: bool,
     },
-    /// A top-level map read in order; the last entry's value is read next.
-    /// A repeated key is merged when the map closes.
+    /// A top-level map that the parser reads in order. The parser reads the
+    /// value of the last entry next. The parser merges a repeated key when
+    /// the map closes.
     Entries(Vec<(Vec<u8>, YsonValue)>),
 }
 
@@ -282,38 +293,40 @@ impl Kind {
     }
 }
 
-/// What the parser reads next.
+/// The item that the parser reads next.
 enum Step {
-    /// A node, or the body of a node whose attributes have been read.
+    /// A node, or the body of a node after the parser read its attributes.
     Node,
     /// A key and its `=`, in the innermost frame.
     Key,
-    /// The closing bracket of the innermost frame has been read.
+    /// The parser read the bracket that ends the innermost frame.
     Close,
-    /// A value is complete; it goes into the innermost frame, if there is one.
+    /// A value is complete. It goes into the innermost frame, if there is one.
     Done(YsonValue),
 }
 
 struct Parser<'l, 'a> {
     lexer: &'l mut YsonIterator<'a>,
     repeated_key: Option<RepeatedKey>,
-    /// Whether a top-level map is read as [`Kind::Entries`].
+    /// `true` if the parser reads a top-level map as [`Kind::Entries`].
     ordered: bool,
-    /// How many nodes deep the value may nest, itself counted.
+    /// The maximum number of node levels in the value, with the value in the
+    /// count.
     max_depth: usize,
-    /// Whether the value is an attribute block alone, read as a map.
+    /// `true` if the value is only an attribute block, which the parser reads
+    /// as a map.
     attributes_only: bool,
 }
 
 impl Parser<'_, '_> {
-    /// Reads one value and whether it has top-level attributes. Open
-    /// containers are kept in `stack`, not in recursion, so no input can
-    /// overflow the call stack; `stack.len()` is the depth of the node read
-    /// next, less one.
+    /// Reads one value and returns `true` with it if it has top-level
+    /// attributes. The parser keeps open containers in `stack`, not in
+    /// recursion, so no input can overflow the call stack. `stack.len()` is
+    /// the depth of the node that the parser reads next, minus one.
     fn value(&mut self) -> Result<(bool, Read), YsonError> {
         let mut stack: Vec<Frame> = Vec::new();
         let mut top_level_attributes = false;
-        // The attributes of the node whose body is read next.
+        // The attributes of the node for which the parser reads the body next.
         let mut attributes: Option<Map> = None;
         let mut step = Step::Node;
         loop {
@@ -432,8 +445,8 @@ impl Parser<'_, '_> {
                             attributes: non_empty(frame.attributes),
                             node: YsonNode::List(items),
                         }),
-                        // Only ever the outermost frame, so nothing is left
-                        // to read into.
+                        // This is always the outermost frame, so there is no
+                        // frame to put the value into.
                         Kind::Entries(mut entries) => {
                             merge_repeated_keys(&mut entries);
                             return Ok((
@@ -486,7 +499,7 @@ impl Parser<'_, '_> {
         }
     }
 
-    /// After the opening bracket of a map or an attribute block.
+    /// After the bracket that starts a map or an attribute block.
     fn after_open(&mut self, end: u8) -> Result<Step, YsonError> {
         if self.lexer.peek_byte()? == end {
             self.lexer.next_token()?;
@@ -517,7 +530,7 @@ impl Parser<'_, '_> {
     }
 }
 
-/// An empty attribute block is no attributes.
+/// An empty attribute block is the same as no attributes.
 fn non_empty(attributes: Option<Map>) -> Option<Map> {
     attributes.filter(|map| !map.is_empty())
 }
@@ -706,7 +719,7 @@ mod tests {
             [Some(5), Some(6), Some(4)]
         );
 
-        // Wide enough that a quadratic search would show.
+        // The map is sufficiently wide to show a quadratic search.
         let mut wide = b"{".to_vec();
         for n in (0..100).rev() {
             wide.extend_from_slice(format!("k{n}={n};").as_bytes());

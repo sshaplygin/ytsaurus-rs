@@ -1,15 +1,19 @@
-//! What the client actually puts on the wire, and what it does with the reply.
+//! The bytes that the client puts on the wire, and what the client does with
+//! the reply.
 //!
-//! The request builders are unit-tested in `client.rs`, but everything between
-//! a builder and the socket was not: which attachment is sent, whether the
-//! token reaches the header, what happens to the rows that come back. Mutation
-//! testing put a number on it — twelve of thirteen deliberate defects in that
-//! layer survived the whole suite — so these drive a real [`Client`] against a
-//! stub proxy and read the bytes it receives.
+//! `client.rs` has unit tests of the request builders. Those tests do not
+//! examine the code between a builder and the socket:
+//! - Which attachment the client sends.
+//! - If the token gets to the header.
+//! - What the client does with the rows of the reply.
 //!
-//! A stub rather than a cluster because these assert on the *request*, and a
-//! real proxy answers without telling you what it saw. The live end-to-end
-//! example covers the other direction.
+//! Mutation testing gave a number: twelve of thirteen deliberate defects in
+//! that layer passed the full suite. Thus these tests use a real [`Client`]
+//! with a stub proxy and read the bytes that the proxy gets.
+//!
+//! The tests use a stub and not a cluster because they assert on the
+//! *request*. An actual proxy answers and does not tell what it got. The
+//! live end-to-end example examines the other direction.
 
 use std::sync::{Arc, Mutex};
 
@@ -24,20 +28,20 @@ use ytsaurus_rpc::guid::Guid;
 use ytsaurus_rpc::proto;
 use ytsaurus_rpc::wire::{self, MaybeRow, UnversionedValue, Value};
 
-/// One request as the stub saw it.
+/// One request as the stub got it.
 #[derive(Clone)]
 struct SeenRequest {
     header: proto::rpc::TRequestHeader,
-    /// The header part exactly as it arrived. Decoding into `TRequestHeader`
-    /// drops the extension fields `prost` does not generate, and the
-    /// credentials are one of those, so the raw bytes are the only place a
-    /// token can be looked for.
+    /// The header part, with the same bytes as on the wire. A decode into
+    /// `TRequestHeader` drops the extension fields for which `prost` makes
+    /// no field. The credentials are one of those fields. Thus the raw bytes
+    /// are the only place to find a token.
     raw_header: Bytes,
     body: Bytes,
     attachments: Vec<Bytes>,
 }
 
-/// A proxy that records every request and answers with a canned reply.
+/// A proxy that records each request and answers with a fixed reply.
 struct StubProxy {
     address: String,
     seen: Arc<Mutex<Vec<SeenRequest>>>,
@@ -183,7 +187,7 @@ async fn stub_proxy_answering(
     }
 }
 
-/// The rowset a lookup reply carries, and the descriptor naming its columns.
+/// The rowset in a lookup reply, and the descriptor that names its columns.
 fn lookup_reply(rows: &[MaybeRow]) -> (Vec<u8>, Vec<Bytes>) {
     let response = proto::api::TRspLookupRows {
         rowset_descriptor: proto::api::TRowsetDescriptor {
@@ -234,10 +238,11 @@ async fn a_lookup_sends_its_keys_as_a_rowset_and_reads_the_answer_back() {
         .await
         .unwrap();
 
-    // The reply's rows reached the caller.
+    // The caller got the rows of the reply.
     assert_eq!(rows, found);
 
-    // The keys went out as a wire rowset in an attachment, not in the body.
+    // The client sent the keys as a wire rowset in an attachment, not in the
+    // body.
     let request = stub.method("LookupRows");
     assert_eq!(request.attachments.len(), 1, "one attachment, the keys");
     assert_eq!(
@@ -246,7 +251,7 @@ async fn a_lookup_sends_its_keys_as_a_rowset_and_reads_the_answer_back() {
         "the attachment is the keys asked for"
     );
 
-    // And the body named the table and asked for missing keys to be reported.
+    // The body named the table and asked the proxy to report missing keys.
     let body = proto::api::TReqLookupRows::decode(request.body.clone()).unwrap();
     assert_eq!(body.path, b"//tmp/t".to_vec());
     assert_eq!(body.keep_missing_rows, Some(true));
@@ -255,8 +260,8 @@ async fn a_lookup_sends_its_keys_as_a_rowset_and_reads_the_answer_back() {
 
 #[tokio::test]
 async fn a_missing_key_comes_back_as_a_null_row_in_place() {
-    // Second key absent: the proxy answers with a null row, and the caller must
-    // see `None` at that position rather than a shorter list.
+    // The second key is absent. The proxy answers with a null row, and the
+    // caller must get `None` at that position, not a shorter list.
     let answer = vec![
         Some(vec![UnversionedValue::new(0, Value::Int64(1))]),
         None,
@@ -393,9 +398,9 @@ async fn a_read_inside_a_transaction_uses_its_start_timestamp() {
         .await
         .unwrap();
 
-    // Neither message has a transaction_id field: the transaction is expressed
-    // purely as the timestamp, so getting this wrong reads the wrong data
-    // rather than failing.
+    // The two messages have no transaction_id field. Only the timestamp
+    // identifies the transaction. Thus an error here reads incorrect data and
+    // gives no error to the caller.
     let lookup =
         proto::api::TReqLookupRows::decode(stub.method("LookupRows").body.clone()).unwrap();
     assert_eq!(lookup.timestamp, Some(1234));
@@ -408,8 +413,8 @@ async fn a_read_inside_a_transaction_uses_its_start_timestamp() {
 
 #[tokio::test]
 async fn a_select_outside_a_transaction_omits_the_timestamp() {
-    // Omitted means the proto default, which is the latest committed data.
-    // Sending 0 would be NullTimestamp and read something else entirely.
+    // An omitted timestamp means the proto default, which is the latest
+    // committed data. A value of 0 is NullTimestamp and reads different data.
     let stub = stub_proxy(|_| {
         (
             proto::api::TRspSelectRows {
@@ -490,10 +495,10 @@ async fn the_token_reaches_the_request_header() {
         .await
         .unwrap();
 
-    // The credentials ride in a proto2 extension `prost` does not generate, so
-    // this searches the header bytes for field 110 and decodes it. A token that
-    // never left would be rejected by every authenticated cluster with no local
-    // symptom at all.
+    // The credentials are in a proto2 extension for which `prost` makes no
+    // field. Thus this test finds field 110 in the header bytes and decodes
+    // it. If the client does not send the token, each cluster with
+    // authentication rejects the request, and there is no local symptom.
     let request = stub.method("LookupRows");
     let mut expected_key = Vec::new();
     prost::encoding::encode_key(
@@ -562,8 +567,9 @@ async fn a_server_error_keeps_its_tree_and_its_fields_can_be_read() {
         .await
         .unwrap_err();
 
-    // `YtError` is `#[non_exhaustive]`: its fields are read, never matched
-    // exhaustively or built, outside the crate.
+    // `YtError` is `#[non_exhaustive]`. Code that is not in the crate reads
+    // its fields. That code does not make a `YtError` and does not use an
+    // exhaustive pattern on it.
     let ytsaurus_rpc::Error::Response { error, .. } = error else {
         panic!("{error:?}");
     };
@@ -579,9 +585,9 @@ async fn a_server_error_keeps_its_tree_and_its_fields_can_be_read() {
     assert_eq!(error.codes(), [1, 500]);
 }
 
-// The blocking facade, through `ytsaurus_api::TableClient`. It owns a runtime
-// and cannot be called from inside one, so these are plain tests and the stub
-// runs on a runtime of its own.
+// The blocking facade, through `ytsaurus_api::TableClient`. The facade owns a
+// runtime, and a call from a runtime is not possible. Thus these are plain
+// tests, and the stub runs on a different runtime.
 
 mod through_the_interface {
     use super::*;
@@ -591,7 +597,8 @@ mod through_the_interface {
     };
     use ytsaurus_rpc::blocking;
 
-    /// A stub on its own runtime, answering a transaction and empty writes.
+    /// A stub on its own runtime, which answers a transaction and empty
+    /// writes.
     fn writable_stub() -> (tokio::runtime::Runtime, StubProxy) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -605,8 +612,8 @@ mod through_the_interface {
         (runtime, stub)
     }
 
-    /// A stub answering a transaction, empty writes, and each lookup with
-    /// the keys it was asked for.
+    /// A stub that answers a transaction and empty writes, and answers each
+    /// lookup with the keys of the request.
     async fn stub_proxy_echoing_lookups() -> StubProxy {
         stub_proxy_answering(|request| {
             Ok(match request.header.method.as_str() {
@@ -620,7 +627,7 @@ mod through_the_interface {
         .await
     }
 
-    /// The id every stub hands out for a started transaction.
+    /// The ID that each stub gives for a started transaction.
     fn started_id() -> Guid {
         Guid::from_parts([7, 0, 0, 0])
     }
@@ -664,7 +671,8 @@ mod through_the_interface {
         );
         assert!(methods(&stub).is_empty(), "{:?}", methods(&stub));
 
-        // Keeping the stored value is what RPC does anyway: the rows go as given.
+        // RPC keeps the stored value without the option: the rows go as they
+        // are.
         client
             .insert_rows(
                 "//tmp/t",
@@ -779,7 +787,7 @@ mod through_the_interface {
             "no ModifyRows was sent"
         );
 
-        // Without atomicity the same write goes out.
+        // Without atomicity, the client sends the same write.
         transaction
             .insert_rows("//tmp/t", &[row()], &InsertOptions::default())
             .unwrap();
@@ -790,7 +798,8 @@ mod through_the_interface {
         );
     }
 
-    /// A `Value::Any` that repeats a map key: refused before sending.
+    /// A `Value::Any` that has the same map key two times. The client gives
+    /// an error before it sends the row.
     fn unsendable_row() -> Row {
         Row::new()
             .with("key", 1i64)
@@ -927,7 +936,8 @@ mod through_the_interface {
                 attributes: None,
                 inner_errors: vec![],
             }),
-            // The abort fails too: the caller must still get the write's error.
+            // The abort also returns an error. The caller must get the error
+            // of the write.
             "AbortTransaction" => Err(proto::misc::TError {
                 code: 11000,
                 message: Some("No such transaction".to_owned()),
@@ -990,8 +1000,9 @@ mod through_the_interface {
         const ROUNDS: i64 = 100;
         const WRITE_EVERY: i64 = 10;
 
-        // The stub answers a lookup with the key it was asked for, so an
-        // answer delivered to the wrong caller is a wrong row, not a pass.
+        // The stub answers a lookup with the key of the request. Thus an
+        // answer that goes to the incorrect caller is an incorrect row, and
+        // the test fails.
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -1035,7 +1046,8 @@ mod through_the_interface {
             thread.join().unwrap();
         }
 
-        // Every request arrived exactly once: nothing was dropped or resent.
+        // Each request arrived one time only. The client dropped no request
+        // and sent no request again.
         let count = |method: &str| {
             stub.requests()
                 .iter()

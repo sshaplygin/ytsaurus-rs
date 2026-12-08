@@ -1,6 +1,7 @@
-//! Layer 2: the RPC envelope that rides inside a bus message.
+//! Layer 2: the RPC envelope that is in a bus message.
 //!
-//! A bus message is a list of parts, and the RPC layer gives them meaning:
+//! A bus message is a list of parts, and the RPC layer gives the parts their
+//! meaning. A request has these parts:
 //!
 //! ```text
 //!   part 0   u32 message type, then the serialized TRequestHeader
@@ -8,14 +9,14 @@
 //!   part 2+  attachments
 //! ```
 //!
-//! and symmetrically for a response, whose part 0 carries a `TResponseHeader`.
-//! The 4-byte type word is `TFixedMessageHeader` in
-//! `yt/yt/core/rpc/message.cpp`, declared under `#pragma pack(push, 1)` around
-//! a single `ui32`, so it is exactly four little-endian bytes with nothing
-//! after it but the protobuf.
+//! A response has the same structure, and its part 0 contains a
+//! `TResponseHeader`. The 4-byte type word is `TFixedMessageHeader` in
+//! `yt/yt/core/rpc/message.cpp`. Its declaration is in
+//! `#pragma pack(push, 1)` and has one `ui32`. Thus the word is four
+//! little-endian bytes, and only the protobuf comes after it.
 //!
-//! Sans-io, like [`crate::bus::packet`]: these are functions from parts to
-//! parts, and the connection actor is the only thing that touches a socket.
+//! This module is sans-io, as [`crate::bus::packet`] is. Its functions change
+//! parts into parts, and only the connection actor uses a socket.
 
 use bytes::Bytes;
 use prost::Message;
@@ -24,28 +25,28 @@ use crate::error::{Error, Result, YtError};
 use crate::guid::Guid;
 use crate::proto;
 
-/// The RPC service this crate speaks to — `api_service_proxy.h`.
+/// The RPC service that this crate calls (`api_service_proxy.h`).
 pub const API_SERVICE: &str = "ApiService";
 
-/// The discovery service, which runs alongside the API service on a proxy.
+/// The discovery service, which a proxy runs together with the API service.
 pub const DISCOVERY_SERVICE: &str = "DiscoveryService";
 
-/// `ProtocolVersionMajor` for `ApiService` —
-/// `yt/go/yt/internal/rpcclient/rpc_proxy.go`.
+/// `ProtocolVersionMajor` for `ApiService`
+/// (`yt/go/yt/internal/rpcclient/rpc_proxy.go`).
 pub const PROTOCOL_VERSION_MAJOR: i32 = 1;
 
-/// The major protocol version of every other service on the proxy.
+/// The major protocol version of each other service on the proxy.
 ///
-/// The version is **per service**, not per connection: the C++ takes it from
-/// the service descriptor (`client.cpp` sets `protocol_version_major` from
-/// `serviceDescriptor.ProtocolVersion.Major`), and `ApiService` is the only one
-/// that declares a major version of 1. `DiscoveryService` is still at 0, and
-/// announcing 1 to it earns a flat refusal from a real proxy — "Server major
-/// protocol version differs from client major protocol version" — which is how
-/// it was found here.
+/// Each service has its version. A connection does not. The C++ gets the
+/// version from the service descriptor: `client.cpp` sets
+/// `protocol_version_major` from `serviceDescriptor.ProtocolVersion.Major`.
+/// Only `ApiService` declares a major version of 1. `DiscoveryService` is at
+/// 0. When a client sends 1 to `DiscoveryService`, a real proxy refuses the
+/// call with "Server major protocol version differs from client major
+/// protocol version".
 pub const DEFAULT_PROTOCOL_VERSION_MAJOR: i32 = 0;
 
-/// The major protocol version to announce when calling `service`.
+/// The major protocol version that a call to `service` sends.
 pub fn protocol_version_major(service: &str) -> i32 {
     match service {
         API_SERVICE => PROTOCOL_VERSION_MAJOR,
@@ -53,19 +54,19 @@ pub fn protocol_version_major(service: &str) -> i32 {
     }
 }
 
-/// `ECodec::None` — `yt/yt/core/compression/public.h`.
+/// `ECodec::None` (`yt/yt/core/compression/public.h`).
 ///
-/// The header must say which codec the body and attachments use. This crate
-/// only implements the identity codec, so it always says `None`; the field is
-/// still set explicitly, because leaving it out puts the request into the
-/// legacy-codec path (`EnableLegacyRpcCodecs`) where the body would need a
-/// serialization envelope instead.
+/// The header must give the codec of the body and of the attachments. This
+/// crate implements only the identity codec, so the header always has `None`.
+/// The crate sets the field explicitly. Without the field, the request goes
+/// into the legacy-codec path (`EnableLegacyRpcCodecs`), where the body must
+/// have a serialization envelope.
 pub const CODEC_NONE: i32 = 0;
 
-/// `EMessageType` — `yt/yt/core/rpc/message.h`. The values spell "rpci",
-/// "rpcc" and "rpco" when written little-endian.
+/// `EMessageType` (`yt/yt/core/rpc/message.h`). In little-endian bytes, the
+/// values are the text "rpci", "rpcc" and "rpco".
 ///
-/// A `match` on it needs a `_` arm: upstream also has `Unknown`,
+/// A `match` on it must have a `_` arm: upstream also has `Unknown`,
 /// `StreamingPayload` and `StreamingFeedback`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -88,17 +89,18 @@ impl MessageType {
 }
 
 /// The protobuf field number of the `TCredentialsExt` extension of
-/// `TRequestHeader` — `yt/yt_proto/yt/core/rpc/proto/rpc.proto`.
+/// `TRequestHeader` (`yt/yt_proto/yt/core/rpc/proto/rpc.proto`).
 ///
-/// `prost` does not generate proto2 extensions, so the field is appended by
-/// hand. That is wire-identical: an extension is an ordinary field with a
-/// reserved number, and protobuf does not care in what order fields appear.
+/// `prost` does not make code for proto2 extensions, so this crate appends
+/// the field itself. The bytes on the wire are the same. An extension is an
+/// ordinary field with a reserved number, and the sequence of fields has no
+/// effect in protobuf.
 const CREDENTIALS_EXT_FIELD: u32 = 110;
 
-/// Builds the `TRequestHeader` for one call.
+/// Makes the `TRequestHeader` for one call.
 ///
-/// Outside this crate, build it with [`RequestHeaderBuilder::new`]; the fields
-/// stay public to read and set.
+/// Code in a different crate makes it with [`RequestHeaderBuilder::new`]. The
+/// fields stay public, and that code can read and set them.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RequestHeaderBuilder {
@@ -126,17 +128,17 @@ impl RequestHeaderBuilder {
         }
     }
 
-    /// The protobuf header, without the credentials extension — that is added
-    /// by [`encode_request`], which is the only place that can append it after
-    /// serialization.
+    /// The protobuf header, without the credentials extension.
+    /// [`encode_request`] adds the extension, because only that function can
+    /// append it after serialization.
     pub fn build(&self) -> proto::rpc::TRequestHeader {
         proto::rpc::TRequestHeader {
             request_id: Some(self.request_id.to_proto()),
             service: self.service.clone(),
             method: self.method.clone(),
             protocol_version_major: Some(protocol_version_major(&self.service)),
-            // Microseconds: `TRequestHeader.timeout` is a TDuration, and
-            // YTsaurus durations are microsecond counts.
+            // Microseconds: `TRequestHeader.timeout` is a TDuration, and a
+            // TDuration of YTsaurus is a count of microseconds.
             timeout: self.timeout.map(|timeout| timeout.as_micros() as i64),
             mutation_id: self.mutation_id.map(Guid::to_proto),
             retry: Some(self.retry),
@@ -150,7 +152,7 @@ impl RequestHeaderBuilder {
 
 /// Appends a length-delimited protobuf field by number.
 ///
-/// Used for the extension fields `prost` will not generate.
+/// For the extension fields that `prost` does not make code for.
 fn append_length_delimited_field(buffer: &mut Vec<u8>, field_number: u32, payload: &[u8]) {
     prost::encoding::encode_key(
         field_number,
@@ -188,11 +190,11 @@ fn encode_header_part(
     Bytes::from(buffer)
 }
 
-/// Builds the bus parts for one request.
+/// Makes the bus parts for one request.
 ///
-/// The body and the attachments are written as they are: with the codec set to
-/// `None`, "compressing" is the identity, which is what
-/// `yt/go/bus/client.go` does through `compression.NewCodec(CodecIDNone)`.
+/// The function writes the body and the attachments with no change. With the
+/// codec `None`, compression is the identity. `yt/go/bus/client.go` does the
+/// same through `compression.NewCodec(CodecIDNone)`.
 pub fn encode_request(
     header: &proto::rpc::TRequestHeader,
     token: Option<&str>,
@@ -210,11 +212,12 @@ pub fn encode_request(
     parts
 }
 
-/// Builds the bus parts for a cancellation.
+/// Makes the bus parts for a cancellation.
 ///
-/// One part, as `CreateRequestCancelationMessage` in
-/// `yt/yt/core/rpc/message.cpp` builds it. Dropping a future has to send this
-/// or the proxy keeps working on a result nobody will read.
+/// The message has one part, as `CreateRequestCancelationMessage` in
+/// `yt/yt/core/rpc/message.cpp` makes it. When the caller drops a future, the
+/// client must send this message. If not, the proxy continues to calculate a
+/// result that no one reads.
 pub fn encode_cancelation(request_id: Guid, service: &str, method: &str) -> Vec<Option<Bytes>> {
     let header = proto::rpc::TRequestCancelationHeader {
         request_id: request_id.to_proto(),
@@ -229,7 +232,7 @@ pub fn encode_cancelation(request_id: Guid, service: &str, method: &str) -> Vec<
     ))]
 }
 
-/// A response, taken apart.
+/// A response, divided into its parts.
 #[derive(Debug, Clone)]
 pub struct ResponseMessage {
     pub header: proto::rpc::TResponseHeader,
@@ -238,17 +241,18 @@ pub struct ResponseMessage {
 }
 
 impl ResponseMessage {
-    /// The request this response answers.
+    /// The request that this response is for.
     pub fn request_id(&self) -> Option<Guid> {
         self.header.request_id.as_ref().map(Guid::from_proto)
     }
 
-    /// The server-reported failure, if there is one.
+    /// The error that the server reported, if there is one.
     ///
-    /// `TResponseHeader.error` is optional and "if omitted then OK is assumed"
-    /// — and an error with code 0 is also success, which is why this checks the
-    /// code rather than the presence of the field. `NewErrorFromProto` in
-    /// `yt/go/proto/core/misc/convert.go` makes the same test.
+    /// `TResponseHeader.error` is optional, and "if omitted then OK is
+    /// assumed". An error with code 0 is also a success. Thus this function
+    /// examines the code and not the presence of the field.
+    /// `NewErrorFromProto` in `yt/go/proto/core/misc/convert.go` does the same
+    /// check.
     pub fn error(&self) -> Option<YtError> {
         let error = self.header.error.as_ref()?;
         let converted = YtError::from_proto(error);
@@ -267,11 +271,12 @@ impl ResponseMessage {
     }
 }
 
-/// Takes apart the parts of a received message.
+/// Divides a received message into its parts.
 ///
-/// Rejects anything that is not a response, which is what the Go client does —
-/// it warns and ignores. Here it is an error, because the connection actor
-/// routes by request id and has nowhere to put a message it cannot classify.
+/// The function does not accept a message that is not a response. The Go
+/// client writes a warning and ignores that message. Here it is an error:
+/// the connection actor routes by request ID, and it has no place for a
+/// message that it cannot classify.
 pub fn decode_response(parts: Vec<Option<Bytes>>) -> Result<ResponseMessage> {
     let mut parts = parts.into_iter();
     let header_part = parts
@@ -306,8 +311,8 @@ pub fn decode_response(parts: Vec<Option<Bytes>>) -> Result<ResponseMessage> {
             source,
         })?;
 
-    // An error response carries no body, so a missing part 1 is not itself a
-    // fault; `decode_body` complains only when a body is actually wanted.
+    // An error response has no body, so the absence of part 1 is not an
+    // error. `decode_body` gives an error only when the caller asks for a body.
     let body = parts.next().flatten();
     let attachments = parts.flatten().collect();
 
@@ -322,10 +327,10 @@ pub fn decode_response(parts: Vec<Option<Bytes>>) -> Result<ResponseMessage> {
 mod tests {
     use super::*;
 
-    /// The proxy refuses a call that announces the wrong major version, and the
-    /// right version depends on which service is being called — not on the
-    /// connection. Getting this wrong fails every call to that service.
-    /// Numbers the server matches on, written out.
+    /// The proxy refuses a call that sends the incorrect major version. The
+    /// correct version changes with the service that the call is for, not
+    /// with the connection. An incorrect version fails each call to that
+    /// service. This test gives the literal numbers that the server compares.
     #[test]
     fn the_wire_constants_are_the_documented_ones() {
         assert_eq!(
@@ -352,8 +357,9 @@ mod tests {
 
     #[test]
     fn message_type_words_spell_rpci_rpcc_and_rpco() {
-        // The C++ comments name the spelling; this asserts the byte order that
-        // makes it true, which is the part an implementation gets wrong.
+        // The C++ comments give the text. This test asserts the byte order
+        // that makes the text correct. An implementation can easily get that
+        // byte order incorrect.
         assert_eq!(&(MessageType::Request as u32).to_le_bytes(), b"rpci");
         assert_eq!(
             &(MessageType::RequestCancelation as u32).to_le_bytes(),
@@ -409,10 +415,10 @@ mod tests {
         );
     }
 
-    /// The credentials extension is appended by hand because `prost` does not
-    /// generate proto2 extensions. This checks the bytes really are field 110,
-    /// length-delimited, holding a `TCredentialsExt` — the only way to know the
-    /// hand-rolled encoding is right without a server.
+    /// The crate appends the credentials extension itself, because `prost`
+    /// does not make code for proto2 extensions. This test makes sure that
+    /// the bytes are field 110, length-delimited, with a `TCredentialsExt`.
+    /// Without a server, no other method shows that the encoding is correct.
     #[test]
     fn the_token_is_appended_as_extension_field_110() {
         let header = RequestHeaderBuilder::new(API_SERVICE, "LookupRows").build();
@@ -525,9 +531,9 @@ mod tests {
         );
     }
 
-    /// "If omitted then OK is assumed" — and a present error with code 0 is
-    /// also success. Treating any present `error` field as a failure would turn
-    /// good responses into errors.
+    /// "If omitted then OK is assumed", and an error that is present with
+    /// code 0 is also a success. Code that makes an error from each `error`
+    /// field that is present changes correct responses into errors.
     #[test]
     fn an_error_with_code_zero_is_success() {
         let parts = response_parts(
