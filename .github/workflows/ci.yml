@@ -61,6 +61,12 @@ jobs:
           python3 scripts/check_readme_example.py --self-test
           python3 scripts/check_readme_example.py
 
+      # crates.io and GitHub show a crate README as Markdown, not as rustdoc.
+      - name: Crate READMEs
+        run: |
+          python3 scripts/check_crate_readmes.py --self-test
+          python3 scripts/check_crate_readmes.py
+
   go-skiff-reference:
     name: pinned Go Skiff reference
     runs-on: ubuntu-latest

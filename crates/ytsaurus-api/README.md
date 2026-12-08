@@ -29,18 +29,19 @@ This crate is the Rust equivalent of what those return, with the C++ layering:
 The constructors live in `ytsaurus-client`, which depends on both, so choosing
 a transport is one line:
 
-```rust,no_run
-use ytsaurus_api::{LookupOptions, Row, TableClient};
+```rust
+use ytsaurus_api::{LookupOptions, Row};
 
-# fn main() -> Result<(), ytsaurus_api::Error> {
-let client = ytsaurus_client::create_client("http://localhost:8000")?;   // HTTP
-// or, with the `rpc` feature:
-// let client = ytsaurus_client::create_rpc_client("localhost:8011")?;   // RPC
+fn main() -> Result<(), ytsaurus_api::Error> {
+    let client = ytsaurus_client::create_client("http://localhost:8000")?;   // HTTP
+    // or, with the `rpc` feature:
+    // let client = ytsaurus_client::create_rpc_client("localhost:8011")?;   // RPC
 
-let key = Row::new().with("key", 1i64);
-let rows = client.lookup_rows("//tmp/table", &[key], &LookupOptions::default())?;
-# Ok(())
-# }
+    let key = Row::new().with("key", 1i64);
+    let rows = client.lookup_rows("//tmp/table", &[key], &LookupOptions::default())?;
+    println!("{rows:?}");
+    Ok(())
+}
 ```
 
 ## The interface is synchronous

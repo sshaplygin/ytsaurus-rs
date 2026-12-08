@@ -152,6 +152,8 @@ python3 scripts/check_prose.py              # the Writing rules' countable part;
                                             # --tighten after a cleanup
 python3 scripts/check_readme_example.py     # README.md's quick start matches
                                             # crates/ytsaurus-client/examples/quickstart.rs
+python3 scripts/check_crate_readmes.py      # crate READMEs have no rustdoc-only
+                                            # syntax in their Rust code blocks
 
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
