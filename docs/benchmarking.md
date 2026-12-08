@@ -9,9 +9,14 @@ The go/no-go is a human decision.
 
 ## The verdict
 
-Undecided. For the pilot job, decoding is 10.6 % of the job's `time/exec` on
-the local Docker cluster (§3) and 36.2 % on a production cluster (§4), against
-the ~30 % threshold. Both readings scatter by about 2× across rounds, and
+Binary YSON stays the default job format, by human decision. Skiff stays
+pre-release, and a job uses it only when `DataFormat` selects it. This decision
+changes only if new production measurements meet the
+[decision criteria](#decision-criteria).
+
+The readings do not decide the question. For the pilot job, decoding is
+10.6 % of the job's `time/exec` on the local Docker cluster (§3) and 36.2 %
+on a production cluster (§4), against the ~30 % threshold. Both readings scatter by about 2× across rounds, and
 neither has been repeated enough to record a spread rather than a number. A
 spread from repeated production runs is still needed. Do not quote the
 10 % alone.

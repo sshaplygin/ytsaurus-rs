@@ -5,8 +5,10 @@
 [![CI](https://github.com/sshaplygin/ytsaurus-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/sshaplygin/ytsaurus-rs/actions/workflows/ci.yml)
 [![licence](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](LICENSE)
 
-A thin [YTsaurus](https://ytsaurus.tech) HTTP API v4 client: enough to run a Rust
-worker without a Python installation.
+A [YTsaurus](https://ytsaurus.tech) HTTP API v4 client. It reads and writes
+static tables and gives dynamic tables through `ytsaurus-api`'s `TableClient`.
+It also operates on Cypress, transactions, files and batched commands. It
+starts operations without Python.
 
 ```toml
 [dependencies]

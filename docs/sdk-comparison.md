@@ -139,8 +139,9 @@ official clients log request bodies, proxy choices and connection lifecycles.
 | Retries inside a table write | yes, resumable upload | yes, own transaction and 512 MB batches | no: one attempt |
 | Table created from the first row | `InferSchema` option | the default | no: `create_table` first |
 
-Whether Skiff becomes the default format is undecided; see
-[`benchmarking.md`](benchmarking.md). Protobuf rows are not implemented.
+Binary YSON stays the default format (refer to
+[`benchmarking.md`](benchmarking.md#the-verdict)). Protobuf rows are not
+implemented.
 
 An entity with attributes, `<a=1>#`, read into an `Option<T>` is `None` for
 every `T`, as C++ reads it into `std::optional<T>`
@@ -246,7 +247,7 @@ Dynamic-table rows are narrow and pre-release
 | Queues and consumers | native | yes | non-goal |
 | Query Tracker | native | yes | non-goal; reachable through `raw_command`, see below |
 | `WhoAmI`, `CheckPermission` | yes | yes | no |
-| Maintenance, users, tokens | native | yes | no; outside the client's charter, no decision recorded |
+| Maintenance, users, tokens | native | yes | non-goal |
 | Test fixture | `TTestFixture` | `yttest`, dockertest | a shell script and self-checking examples |
 | Code generation | protobuf row classes | `yt-gen-client` emits ~8 000 lines | `#[derive(TableRow)]` |
 

@@ -12,6 +12,8 @@ the RPC proxy through one interface, `ytsaurus-api`'s `TableClient`.
 `ytsaurus-job`, a runtime for MapReduce workers in Rust, is secondary; see
 [Writing workers](#writing-workers).
 
+This is a community project. The YTsaurus team does not maintain it.
+
 All nine crates are on crates.io, released together under the workspace
 version shown on the badges. Four of them, `ytsaurus-skiff`, `ytsaurus-format`,
 `ytsaurus-api` and `ytsaurus-rpc`, are pre-release: the version is 0.x, their
@@ -268,8 +270,8 @@ counterpart that runs on a cluster, six are a recorded decision not to.
 Skiff support is pre-release, built against a pinned Go SDK baseline;
 [the compatibility contract](docs/skiff-compatibility.md) lists the supported
 surface and open gates. `DataFormat` selects binary or text YSON or dynamic
-Skiff. Whether Skiff becomes the default is undecided:
-[docs/benchmarking.md](docs/benchmarking.md).
+Skiff. Binary YSON stays the default (refer to
+[docs/benchmarking.md](docs/benchmarking.md#the-verdict)).
 
 Open work is in the
 [issue tracker](https://github.com/sshaplygin/ytsaurus-rs/issues); what needs
