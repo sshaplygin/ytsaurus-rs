@@ -41,9 +41,9 @@ MapReduce workers in Rust, is secondary to the clients.
 | --- | --- |
 | Repository name | ytsaurus-rs |
 | Crate names | `ytsaurus-*` prefix: `ytsaurus-yson`, `ytsaurus-job`; later `ytsaurus-skiff`, `ytsaurus-client` if needed |
-| YSON foundation | fork of ss123she/yson-rs pinned to `ba2044c711cefa65259e25122fea21c36f451093` (2026-04-01, v0.1.3) |
+| YSON foundation | fork of ss123she/yson-rs pinned to `ba2044c711cefa65259e25122fea21c36f451093` (2026-04-01, v0.1.3), developed independently: this project does not merge changes from upstream |
 | Licence | Apache-2.0 for this project. Upstream yson-rs is MIT OR Apache-2.0; we elect Apache-2.0 and keep upstream's licence files and notices. |
-| Job data format | Binary YSON (`<format=binary>yson`) is the default everywhere. Skiff is implemented, selectable through `DataFormat`, and pre-release; making it the default is the open question under Status, not something this decision allows. |
+| Job data format | Binary YSON (`<format=binary>yson`) is the default everywhere. Skiff is implemented, selectable through `DataFormat`, and pre-release. It becomes the default only if new production measurements meet the criteria in [docs/benchmarking.md](docs/benchmarking.md#the-verdict). |
 | Worker builds | `x86_64-unknown-linux-musl`, fully static; `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`, the last only for worker binaries, never for library crates |
 | Operation launch | `ytsaurus-client` (this repo), or the `yt` CLI. |
 | Repo layout | single Cargo workspace |
@@ -152,6 +152,8 @@ python3 scripts/check_prose.py              # the Writing rules' countable part;
                                             # --tighten after a cleanup
 python3 scripts/check_readme_example.py     # README.md's quick start matches
                                             # crates/ytsaurus-client/examples/quickstart.rs
+python3 scripts/check_crate_readmes.py      # crate READMEs have no rustdoc-only
+                                            # syntax in their Rust code blocks
 
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -278,8 +280,8 @@ Also added: `Serialize` for `YsonValue`/`YsonNode`, `Copy` on `YsonFormat`,
 `Serializer::with_buffer`/`into_output`, the `scan` module, and text tokens in
 binary mode, as YTsaurus's own lexer reads them.
 
-The fork and the three defects are
-[reported upstream](https://github.com/ss123she/yson-rs/issues/1). Known
+This project [reported the three defects upstream](https://github.com/ss123she/yson-rs/issues/1),
+and upstream corrected them in its version 0.2. Known
 limitations are in [`crates/ytsaurus-yson/README.md`](crates/ytsaurus-yson/README.md);
 the two that matter most: maps round-trip as values not bytes, and decoding
 into `String` fails on non-UTF-8 columns (use `serde_bytes`).
@@ -320,23 +322,21 @@ and their APIs may change in a patch release. Release history is in each
 crate's CHANGELOG; measurements are in [docs/benchmarking.md](docs/benchmarking.md)
 and [`crates/ytsaurus-yson/BENCHMARKS.md`](crates/ytsaurus-yson/BENCHMARKS.md).
 
-Whether Skiff becomes the default job format is undecided; the readings, the
-threshold and what is still owed are in
+Binary YSON stays the default job format. The readings, the threshold and the
+condition for a change are in
 [docs/benchmarking.md](docs/benchmarking.md#the-verdict). A local Docker cluster
 is enough for everything else.
 
 Open work is in the [issue tracker](https://github.com/sshaplygin/ytsaurus-rs/issues).
-Three things need a human decision. **Do not start them without one.** They
-are: upstreaming to [ytsaurus-rust-sdk](https://github.com/ytsaurus/ytsaurus-rust-sdk),
-whose maintainers have
-[said PRs are welcome](https://github.com/ytsaurus/ytsaurus/issues/6);
-convergence with the yson-rs author (co-ownership, publishing, the patches);
-and a public write-up of 0.3.
+A public write-up about the project waits for a human decision. It comes after
+the RPC client has a connection pool and proxy discovery. **Do not start it
+without a decision.**
 
 ## Non-goals
 
 Non-Linux targets. Streaming table I/O over RPC, the gRPC proxy,
-chaos/replication, queues and Query Tracker. Hard rule 1 governs every release.
+chaos/replication, queues and Query Tracker. Cluster administration:
+maintenance, users and tokens. Hard rule 1 governs each release.
 
 ## Reference
 

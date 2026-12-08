@@ -37,11 +37,13 @@ struct Row {
     count: u64,
 }
 
-let row = Row { key: "hello".into(), count: 42 };
-let bytes = to_vec(&row, YsonFormat::Binary)?;
-let decoded: Row = from_slice(&bytes, YsonFormat::Binary)?;
-assert_eq!(row, decoded);
-# Ok::<(), ytsaurus_yson::YsonError>(())
+fn main() -> Result<(), ytsaurus_yson::YsonError> {
+    let row = Row { key: "hello".into(), count: 42 };
+    let bytes = to_vec(&row, YsonFormat::Binary)?;
+    let decoded: Row = from_slice(&bytes, YsonFormat::Binary)?;
+    assert_eq!(row, decoded);
+    Ok(())
+}
 ```
 
 Attributes map to `@`-prefixed fields, and `$value` holds the body of an

@@ -25,17 +25,17 @@ Start with the guide: [docs/writing-a-job.md](../../docs/writing-a-job.md).
 ```rust
 use ytsaurus_job::{Event, JobReader, JobWriter};
 
-# fn demo() -> Result<(), ytsaurus_job::JobError> {
-let mut reader = JobReader::from_stdin();
-let mut writer = JobWriter::descriptors(1)?;
+fn main() -> Result<(), ytsaurus_job::JobError> {
+    let mut reader = JobReader::from_stdin();
+    let mut writer = JobWriter::descriptors(1)?;
 
-while let Some(event) = reader.next_event()? {
-    let Event::Row(row) = event else { continue };
-    writer.write_raw(0, row.raw())?;
+    while let Some(event) = reader.next_event()? {
+        let Event::Row(row) = event else { continue };
+        writer.write_raw(0, row.raw())?;
+    }
+
+    writer.finish()
 }
-
-writer.finish()
-# }
 ```
 
 ## What it handles

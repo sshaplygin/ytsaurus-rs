@@ -50,32 +50,32 @@ in-flight requests are the reason to speak this protocol.
 
 ## Use
 
-```rust,no_run
+```rust
 use ytsaurus_rpc::client::{Client, LookupOptions, StartTransactionOptions, TransactionType};
 use ytsaurus_rpc::wire::{UnversionedValue, Value};
 
-# async fn example() -> ytsaurus_rpc::error::Result<()> {
-let client = Client::connect("localhost:8011").await?;
+async fn example() -> ytsaurus_rpc::error::Result<()> {
+    let client = Client::connect("localhost:8011").await?;
 
-let transaction = client
-    .start_transaction(TransactionType::Tablet, StartTransactionOptions::default())
-    .await?;
-transaction
-    .insert_rows("//tmp/table", &["key", "value"], &[vec![
-        UnversionedValue::new(0, Value::Int64(1)),
-        UnversionedValue::new(1, Value::String("hello".into())),
-    ]])
-    .await?;
-transaction.commit().await?;
+    let transaction = client
+        .start_transaction(TransactionType::Tablet, StartTransactionOptions::default())
+        .await?;
+    transaction
+        .insert_rows("//tmp/table", &["key", "value"], &[vec![
+            UnversionedValue::new(0, Value::Int64(1)),
+            UnversionedValue::new(1, Value::String("hello".into())),
+        ]])
+        .await?;
+    transaction.commit().await?;
 
-let key = vec![UnversionedValue::new(0, Value::Int64(1))];
-let rows = client
-    .lookup_rows("//tmp/table", &["key"], &[key], LookupOptions::default())
-    .await?;
-// One answer per key asked for, in order; `None` where the key had no row.
-assert!(rows[0].is_some());
-# Ok(())
-# }
+    let key = vec![UnversionedValue::new(0, Value::Int64(1))];
+    let rows = client
+        .lookup_rows("//tmp/table", &["key"], &[key], LookupOptions::default())
+        .await?;
+    // One answer per key asked for, in order; `None` where the key had no row.
+    assert!(rows[0].is_some());
+    Ok(())
+}
 ```
 
 A method this crate does not wrap is still reachable:

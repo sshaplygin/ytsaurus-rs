@@ -5,8 +5,10 @@
 [![CI](https://github.com/sshaplygin/ytsaurus-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/sshaplygin/ytsaurus-rs/actions/workflows/ci.yml)
 [![licence](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](LICENSE)
 
-A thin [YTsaurus](https://ytsaurus.tech) HTTP API v4 client: enough to run a Rust
-worker without a Python installation.
+A [YTsaurus](https://ytsaurus.tech) HTTP API v4 client. It reads and writes
+static tables and gives dynamic tables through `ytsaurus-api`'s `TableClient`.
+It also operates on Cypress, transactions, files and batched commands. It
+starts operations without Python.
 
 ```toml
 [dependencies]
@@ -16,19 +18,19 @@ ytsaurus-client = "0.4"
 ```rust
 use ytsaurus_client::{Client, MapSpec};
 
-# fn demo() -> Result<(), ytsaurus_client::ClientError> {
-let client = Client::from_env()?;                  // YT_PROXY, and the CLI's token
+fn main() -> Result<(), ytsaurus_client::ClientError> {
+    let client = Client::from_env()?;                  // YT_PROXY, and the CLI's token
 
-client.upload_worker("target/…/my_job", "//tmp/my_job")?;
+    client.upload_worker("target/…/my_job", "//tmp/my_job")?;
 
-let spec = MapSpec::new("./my_job", ["//tmp/in"], ["//tmp/out"])
-    .with_local_file("//tmp/my_job")
-    .with_memory_limit(512 * 1024 * 1024);
+    let spec = MapSpec::new("./my_job", ["//tmp/in"], ["//tmp/out"])
+        .with_local_file("//tmp/my_job")
+        .with_memory_limit(512 * 1024 * 1024);
 
-let id = client.start_map(&spec)?;
-client.wait_for_operation(&id)?;
-# Ok(())
-# }
+    let id = client.start_map(&spec)?;
+    client.wait_for_operation(&id)?;
+    Ok(())
+}
 ```
 
 A runnable version is [`examples/launch.rs`](examples/launch.rs), which creates

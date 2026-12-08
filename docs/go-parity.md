@@ -113,11 +113,8 @@ the bytes off a socket and pins the header, including on the `/hosts` lookup,
 which builds its own request. The exporter for this process's spans is the
 user's choice.
 
-Cluster maintenance (`admin`). Not listed in the non-goals, so this is an open
-decision. It is outside the client's stated charter ("It does what launching a
-job needs … and nothing else"), and it is the only surface in the set where a
-mistake on a shared cluster is destructive. It would be two commands and two
-enums if the charter widens.
+Cluster maintenance (`admin`). A non-goal, as AGENTS.md lists it. It is the
+only part of the set where an error on a shared cluster can cause damage.
 
 Query Tracker (`query-tracker`). A non-goal, as AGENTS.md lists it. The Go
 example's data path is a dynamic table; the Query Tracker itself is plain HTTP
