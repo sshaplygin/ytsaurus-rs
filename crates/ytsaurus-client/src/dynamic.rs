@@ -350,7 +350,6 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
     // `ClientError`s starts with `command: `. Thus each arm that keeps the
     // `ClientError` as its source removes that prefix from the message, and
     // the operation shows one time.
-    let message = without_operation(operation, &error);
     match &error {
         // Callers of the interface match YTsaurus codes whatever the transport;
         // HTTP's i64 narrows to RPC's int32, which holds the same codes.
@@ -363,9 +362,11 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
                 (Some(outer), Some(first)) if outer == *first => codes,
                 _ => outer.into_iter().collect(),
             };
+            let message = without_operation(operation, &error);
             ytsaurus_api::Error::cluster(operation, message, codes).with_source(error)
         }
         ClientError::Http { .. } if !retriable => {
+            let message = without_operation(operation, &error);
             ytsaurus_api::Error::cluster(operation, message, None).with_source(error)
         }
         ClientError::BoundTransaction { .. } => ytsaurus_api::Error::unsupported(
@@ -383,13 +384,23 @@ fn map_error(operation: &str, error: ClientError) -> ytsaurus_api::Error {
         ClientError::Transport { source, .. } if matches!(**source, ureq::Error::Timeout(_)) => {
             ytsaurus_api::Error::timeout(operation)
         }
-        _ if retriable => ytsaurus_api::Error::transport(operation, message).with_source(error),
-        _ => ytsaurus_api::Error::local(operation, message).with_source(error),
+        _ if retriable => {
+            let message = without_operation(operation, &error);
+            ytsaurus_api::Error::transport(operation, message).with_source(error)
+        }
+        _ => {
+            let message = without_operation(operation, &error);
+            ytsaurus_api::Error::local(operation, message).with_source(error)
+        }
     }
 }
 
 /// The `Display` text of `error`. If the text starts with `{operation}: `,
 /// this function removes that prefix.
+///
+/// This function does not read the command in `error`. It is correct only
+/// when the command and `operation` have the same name. Each `TableClient`
+/// method in this file sends the command that has the name of its operation.
 fn without_operation(operation: &str, error: &ClientError) -> String {
     let text = error.to_string();
     match text

@@ -241,9 +241,8 @@ impl Error {
     /// Use this method when the text of `source` starts with the name of the
     /// operation. Make the error with a constructor that gets a message, for
     /// example [`Error::transport`]. Then the `Display` text shows the
-    /// operation one time.
-    /// A constructor that ends in `_from` sets the message to the text of
-    /// `source`.
+    /// operation one time. A constructor that ends in `_from` sets the
+    /// message to the text of `source`.
     ///
     /// [`Error::Timeout`] and [`Error::Unsupported`] have no source. This
     /// method does not change them.
