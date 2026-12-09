@@ -719,8 +719,8 @@ This crate had no changes of its own.
   HTTP 429/500/502/503/504. It also tries again after the YTsaurus codes 3, 100,
   105, 108, 904 and 2100 at each level of the error document. The outer error is
   frequently a `Request retries failed` wrapper.
-- The client does not try again after the codes 500 (resolve) and 501 (already
-  exists).
+- The client does not try again after the codes 500 (resolve) and 501
+  (`already exists`).
 - `MutationId` and `Client::start_operation_with` are new. Each mutating command
   has a `mutation_id`, and `MutationId::as_retry()` marks a command that you
   send again with a saved ID.

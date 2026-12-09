@@ -55,6 +55,12 @@ jobs:
           python3 scripts/check_prose.py --self-test
           python3 scripts/check_prose.py
 
+      # The part of ASD-STE100 that a script can check (Writing rule 9 in AGENTS.md).
+      - name: STE check
+        run: |
+          python3 scripts/check_ste.py --self-test
+          python3 scripts/check_ste.py
+
       # README.md's quick start is a copy of a compiled example; this keeps it one.
       - name: README quick start
         run: |

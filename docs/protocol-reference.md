@@ -237,7 +237,7 @@ Observed:
   | `"<columns=["n"]>//tmp/t"` | column `n` |
   | `<ranges=[…0:2]>"<columns=["n"]>//tmp/t"` | rows 0–1, only `n` |
 
-  No combination in the YSON shape gets a 400. The client refuses a selection type that occurs two times, and it sends a pair of different types. It also refuses a string that starts with `<…>`, because it cannot parse the attribute of that string. Flat text with two `<…>` blocks gets 400, *does not start with a valid root-designator*.
+  No combination in the YSON shape gets a 400. The client refuses a selection type that occurs two times, and it sends a pair of different types. It also refuses a string that starts with `<…>`, because it cannot parse the attribute of that string. Flat text with two `<…>` blocks gets 400, `does not start with a valid root-designator`.
 - A `uint64` key column accepts `{exact={key=[42]}}` and `{exact={key=[42u]}}` with the same result. For ranges, the largest value of `Key::from(i64)` is `i64::MAX`: the row with the key `18446744073709551615u` came back only through `yson_build::uint`.
 - `key` compares the full key of the row, one component at a time. When all compared components are equal, the shorter tuple is the smaller. `key_bound` truncates the key of the row to the length of the bound, and thus each row with that prefix compares as equal. On a table with the key `(host, path)` and the rows `(a,/x) (a,/y) (b,/x) (b,/y) (c,/x)`:
 

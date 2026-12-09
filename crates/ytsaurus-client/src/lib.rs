@@ -3969,7 +3969,7 @@ mod tests {
 
     #[test]
     fn a_complete_fragment_is_accepted() {
-        // {a=1};{a=1}
+        // `{a=1};{a=1}`
         let one = b"{\x01\x02a=\x02\x02}";
         let mut two = one.to_vec();
         two.push(b';');
