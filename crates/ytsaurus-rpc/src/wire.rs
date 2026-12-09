@@ -31,6 +31,8 @@
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
+use crate::le;
+
 /// `SerializationAlignment` (`yt/yt/client/table_client/wire_protocol.h`).
 pub const ALIGNMENT: usize = 8;
 
@@ -60,13 +62,22 @@ pub const MAX_ROWSET_SIZE: usize = crate::bus::packet::MAX_PART_SIZE as usize;
 #[repr(u8)]
 #[non_exhaustive]
 pub enum ValueType {
+    /// A null value. It has no payload.
     Null = 0x02,
+    /// A signed 64-bit integer in one 8-byte word.
     Int64 = 0x03,
+    /// An unsigned 64-bit integer in one 8-byte word.
     Uint64 = 0x04,
+    /// A 64-bit float. Its bits are in one 8-byte word.
     Double = 0x05,
+    /// A boolean in one 8-byte word. The encoder writes 1 or 0, and the
+    /// decoder reads each non-zero word as true.
     Boolean = 0x06,
+    /// A byte string with a length prefix.
     String = 0x10,
+    /// A YSON-encoded value of an arbitrary structure, with a length prefix.
     Any = 0x11,
+    /// A YSON-encoded value of a composite column type, with a length prefix.
     Composite = 0x12,
 }
 
@@ -105,11 +116,17 @@ impl ValueType {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
+    /// A null value.
     Null,
+    /// A signed 64-bit integer.
     Int64(i64),
+    /// An unsigned 64-bit integer.
     Uint64(u64),
+    /// A 64-bit float.
     Double(f64),
+    /// A boolean.
     Boolean(bool),
+    /// A byte string. The decoder does no check that the bytes are UTF-8.
     String(Bytes),
     /// A YSON-encoded value of an arbitrary structure.
     Any(Bytes),
@@ -118,6 +135,7 @@ pub enum Value {
 }
 
 impl Value {
+    /// The [`ValueType`] that the encoder writes in the header of this value.
     pub fn value_type(&self) -> ValueType {
         match self {
             Self::Null => ValueType::Null,
@@ -175,10 +193,12 @@ pub struct UnversionedValue {
     pub id: u16,
     /// Set on values of aggregate columns. A plain write keeps it false.
     pub aggregate: bool,
+    /// The type and the payload of the value.
     pub value: Value,
 }
 
 impl UnversionedValue {
+    /// A value for the column `id`, with `aggregate` false.
     pub fn new(id: u16, value: Value) -> Self {
         Self {
             id,
@@ -187,6 +207,7 @@ impl UnversionedValue {
         }
     }
 
+    /// The [`Value::wire_size`] of the value.
     pub fn wire_size(&self) -> usize {
         self.value.wire_size()
     }
@@ -207,26 +228,61 @@ pub type MaybeRow = Option<Row>;
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WireError {
+    /// The input ends before the end of a word or of a payload.
     #[error("rowset is truncated: need {needed} more bytes at offset {offset}")]
     #[non_exhaustive]
-    Truncated { offset: usize, needed: usize },
+    Truncated {
+        /// The offset in the input, in bytes, where the read started.
+        offset: usize,
+        /// The number of bytes of the read that the input does not have.
+        needed: usize,
+    },
+    /// The rowset has more rows than [`MAX_ROWS_PER_ROWSET`].
     #[error("rowset declares {count} rows, more than the {MAX_ROWS_PER_ROWSET} allowed")]
     #[non_exhaustive]
-    TooManyRows { count: u64 },
+    TooManyRows {
+        /// The number of rows of the rowset.
+        count: u64,
+    },
+    /// A row has more values than [`MAX_VALUES_PER_ROW`].
     #[error("row {row} declares {count} values, more than the {MAX_VALUES_PER_ROW} allowed")]
     #[non_exhaustive]
-    TooManyValues { row: usize, count: u64 },
+    TooManyValues {
+        /// The index of the row in the rowset. The first row has index 0.
+        row: usize,
+        /// The number of values of that row.
+        count: u64,
+    },
+    /// A string-like value is longer than [`MAX_VALUE_LENGTH`].
     #[error("value is {length} bytes, more than the {MAX_VALUE_LENGTH} allowed")]
     #[non_exhaustive]
-    ValueTooLong { length: u32 },
+    ValueTooLong {
+        /// The length of the value, in bytes. The encoder clamps it to
+        /// `u32::MAX`.
+        length: u32,
+    },
+    /// The encoded rowset is larger than [`MAX_ROWSET_SIZE`]. Only the encoder
+    /// gives this error.
     #[error("rowset is {size} bytes, more than the {MAX_ROWSET_SIZE}-byte RPC attachment limit")]
     #[non_exhaustive]
-    RowsetTooLarge { size: usize },
+    RowsetTooLarge {
+        /// The size in bytes at which the encoder stopped its count. It is
+        /// `usize::MAX` when the count overflows.
+        size: usize,
+    },
+    /// [`encode_rowset`] could not reserve the memory for its output.
     #[error("could not reserve {size} bytes for a rowset")]
     #[non_exhaustive]
-    AllocationFailed { size: usize },
+    AllocationFailed {
+        /// The number of bytes that the encoder tried to reserve.
+        size: usize,
+    },
+    /// The type byte of a value header is not a value of [`ValueType`]. The
+    /// value is the type byte.
     #[error("unknown value type {0:#04x}")]
     UnknownValueType(u8),
+    /// The input has bytes after the last row. The value is the number of
+    /// those bytes.
     #[error("{0} bytes are left over after the last row")]
     TrailingBytes(usize),
 }
@@ -256,6 +312,19 @@ pub fn encoded_size(rows: &[MaybeRow]) -> usize {
 /// rowset uses much more memory. The Go writer validates the same three
 /// limits for each row before it writes a byte. The attachment limit is an
 /// added limit of this client.
+///
+/// # Errors
+///
+/// - [`WireError::TooManyRows`]: `rows` has more than
+///   [`MAX_ROWS_PER_ROWSET`] entries.
+/// - [`WireError::TooManyValues`]: a row has more than [`MAX_VALUES_PER_ROW`]
+///   values.
+/// - [`WireError::ValueTooLong`]: a string-like value is longer than
+///   [`MAX_VALUE_LENGTH`].
+/// - [`WireError::RowsetTooLarge`]: the encoded rowset is larger than
+///   [`MAX_ROWSET_SIZE`].
+/// - [`WireError::AllocationFailed`]: the memory for the output is not
+///   available.
 pub fn encode_rowset(rows: &[MaybeRow]) -> Result<Bytes, WireError> {
     let size = validate_and_measure(rows)?;
     // `BytesMut::with_capacity` aborts when an allocation fails. `Vec`
@@ -275,6 +344,11 @@ pub fn encode_rowset(rows: &[MaybeRow]) -> Result<Bytes, WireError> {
 /// Encodes a rowset and appends it to an existing buffer.
 ///
 /// Does not change `out` when validation fails.
+///
+/// # Errors
+///
+/// Returns the errors of [`encode_rowset`], but not
+/// [`WireError::AllocationFailed`].
 pub fn encode_rowset_into(rows: &[MaybeRow], out: &mut BytesMut) -> Result<(), WireError> {
     validate_and_measure(rows)?;
 
@@ -376,6 +450,18 @@ fn encode_value_unchecked(value: &UnversionedValue, out: &mut BytesMut) {
 /// Decodes a rowset from the wire format.
 ///
 /// The returned values borrow `input` and do not copy it.
+///
+/// # Errors
+///
+/// - [`WireError::Truncated`]: the input ends before the end of the rowset.
+/// - [`WireError::TooManyRows`]: the row count is more than
+///   [`MAX_ROWS_PER_ROWSET`].
+/// - [`WireError::TooManyValues`]: the value count of a row is more than
+///   [`MAX_VALUES_PER_ROW`].
+/// - [`WireError::UnknownValueType`]: a type byte is not a [`ValueType`].
+/// - [`WireError::ValueTooLong`]: the length of a string-like value is more
+///   than [`MAX_VALUE_LENGTH`].
+/// - [`WireError::TrailingBytes`]: the input has bytes after the last row.
 pub fn decode_rowset(input: &Bytes) -> Result<Vec<MaybeRow>, WireError> {
     let mut reader = Reader { input, offset: 0 };
 
@@ -440,10 +526,10 @@ impl Reader<'_> {
     fn read_value(&mut self) -> Result<UnversionedValue, WireError> {
         self.need(8)?;
         let header = &self.input[self.offset..self.offset + 8];
-        let id = u16::from_le_bytes(header[0..2].try_into().unwrap());
+        let id = le::u16_at(header, 0);
         let raw_type = header[2];
         let aggregate = header[3] != 0;
-        let length = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let length = le::u32_at(header, 4);
         self.offset += 8;
 
         let value_type =

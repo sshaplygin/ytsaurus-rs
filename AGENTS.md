@@ -93,6 +93,22 @@ MapReduce workers in Rust, and it is secondary to the clients.
    `ytsaurus-rpc` implements those. HTTP also gives access to dynamic tables.
    The protobuf row format is not implemented.
 
+## Code style
+
+New Rust code and changed Rust code obey these guides. The first guide in the
+list has the highest priority:
+
+1. The decisions and the rules in this file.
+2. The [Google Rust style guide](https://google.github.io/styleguide/rustguide.html).
+   Its rules with the label `[chrome]` or `[Fuchsia]` do not apply.
+3. The [Rust style guide](https://doc.rust-lang.org/nightly/style-guide/) and
+   the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/). The
+   Google guide names these two guides as its base.
+
+If two guides disagree, obey the guide with the higher priority. Builder
+methods keep the `with_` prefix, because a different name changes the public
+API. Code that does not obey these guides stays as it is until you change it.
+
 ## Writing
 
 These rules are for all text that you commit or publish: documentation,

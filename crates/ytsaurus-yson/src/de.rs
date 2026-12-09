@@ -91,6 +91,15 @@ impl AttributeLog for Vec<ScannedBlock> {
     }
 }
 
+/// Shows the name of the type only.
+impl std::fmt::Debug for Deserializer<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Deserializer")
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'de> Deserializer<'de> {
     /// Makes a YSON deserializer from the byte slice.
     ///
@@ -108,9 +117,10 @@ impl<'de> Deserializer<'de> {
     ///
     /// let input = b"42";
     /// let mut de = Deserializer::from_bytes(input, false);
-    /// let value = i64::deserialize(&mut de).unwrap();
+    /// let value = i64::deserialize(&mut de)?;
     ///
     /// assert_eq!(value, 42);
+    /// # Ok::<(), ytsaurus_yson::YsonError>(())
     /// ```
     #[must_use]
     pub fn from_bytes(input: &'de [u8], is_binary: bool) -> Self {
@@ -539,15 +549,25 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
 /// let input = b"1; 2; 3";
 /// let mut stream = StreamDeserializer::<i32>::new(input, false);
 ///
-/// assert_eq!(stream.next_item().unwrap(), Some(1));
-/// assert_eq!(stream.next_item().unwrap(), Some(2));
-/// assert_eq!(stream.next_item().unwrap(), Some(3));
-/// assert_eq!(stream.next_item().unwrap(), None); // End of stream
+/// assert_eq!(stream.next_item()?, Some(1));
+/// assert_eq!(stream.next_item()?, Some(2));
+/// assert_eq!(stream.next_item()?, Some(3));
+/// assert_eq!(stream.next_item()?, None); // End of stream
+/// # Ok::<(), ytsaurus_yson::YsonError>(())
 /// ```
 pub struct StreamDeserializer<'de, T> {
     de: Deserializer<'de>,
     first: bool,
     _marker: std::marker::PhantomData<T>,
+}
+
+/// Shows the name of the type only.
+impl<T> std::fmt::Debug for StreamDeserializer<'_, T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StreamDeserializer")
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'de, T> StreamDeserializer<'de, T>

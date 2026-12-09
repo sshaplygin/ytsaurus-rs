@@ -27,7 +27,10 @@ pub const DEFAULT_TRANSACTION_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum TransactionType {
+    /// A master transaction.
     Master = 0,
+    /// A tablet transaction. [`Client::start_transaction`] sets `sticky` to
+    /// true in the request only for this type.
     Tablet = 1,
 }
 
@@ -43,7 +46,11 @@ pub use ytsaurus_api::Atomicity;
 #[repr(i32)]
 #[non_exhaustive]
 pub enum RowModificationType {
+    /// Writes the row. The wire name is `RMT_WRITE`, and
+    /// [`Transaction::insert_rows`] uses it.
     Write = 0,
+    /// Deletes the row that has the given key. The wire name is `RMT_DELETE`,
+    /// and [`Transaction::delete_rows`] uses it.
     Delete = 1,
     /// "Write and lock". The wire name is `RMT_MODIFY`.
     WriteAndLock = 3,
@@ -81,6 +88,10 @@ impl Client {
     ///
     /// The address is the one that `discover_proxies` returns, not the address
     /// of the HTTP proxy.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`ClientBuilder::connect`].
     pub async fn connect(address: &str) -> Result<Self> {
         Self::builder(address).connect().await
     }
@@ -107,6 +118,10 @@ impl Client {
 
     /// The addresses of the RPC proxies of the cluster, which this proxy
     /// gives.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`crate::connection::discover_proxies`].
     pub async fn discover_proxies(&self, role: Option<&str>) -> Result<Vec<String>> {
         crate::connection::discover_proxies(self.connection(), role, self.timeout()).await
     }
@@ -117,6 +132,10 @@ impl Client {
     /// that made it, and each subsequent call in it must go to that proxy.
     /// The returned [`Transaction`] owns a clone of this client, so its calls
     /// use this connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Connection::invoke`].
     pub async fn start_transaction(
         &self,
         transaction_type: TransactionType,
@@ -150,6 +169,13 @@ impl Client {
     /// has one entry for each key, in the sequence of the keys. A key with no
     /// row gives `None`. For this cause the rows are `Option`s and the list
     /// is not shorter.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Wire`]: [`wire::encode_rowset`] refuses `keys`, or the rows of
+    ///   the reply do not decode.
+    /// - [`Error::Protocol`]: the wire format version of the reply is not 1.
+    /// - All other errors are those of [`Connection::invoke`].
     pub async fn lookup_rows(
         &self,
         path: &str,
@@ -179,6 +205,10 @@ impl Client {
     /// A value has a numeric ID, not a name, and the descriptor of the reply
     /// resolves the IDs. Callers that put rows into named columns use the
     /// two: the blocking facade, and code that makes a `serde` row.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`lookup_rows`](Self::lookup_rows).
     pub async fn lookup_rows_with_columns(
         &self,
         path: &str,
@@ -212,11 +242,22 @@ impl Client {
     /// does not return the names.
     /// [`select_rows_with_columns`](Self::select_rows_with_columns) returns
     /// the rows and the names when the caller must have the names.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of
+    /// [`select_rows_with_columns`](Self::select_rows_with_columns).
     pub async fn select_rows(&self, query: &str, options: SelectOptions) -> Result<Vec<MaybeRow>> {
         Ok(self.select_rows_with_columns(query, options).await?.0)
     }
 
     /// Runs a query, and returns its rows and the names of their columns.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Wire`]: the rows of the reply do not decode.
+    /// - [`Error::Protocol`]: the wire format version of the reply is not 1.
+    /// - All other errors are those of [`Connection::invoke`].
     pub async fn select_rows_with_columns(
         &self,
         query: &str,
@@ -242,11 +283,23 @@ impl Client {
 }
 
 /// Configuration for [`Client::connect`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientBuilder {
     address: String,
     token: Option<String>,
     timeout: Duration,
+}
+
+/// Shows if a token is set. It does not show the token.
+impl std::fmt::Debug for ClientBuilder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClientBuilder")
+            .field("address", &self.address)
+            .field("has_token", &self.token.is_some())
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl ClientBuilder {
@@ -254,6 +307,7 @@ impl ClientBuilder {
     /// request.
     ///
     /// A local cluster with authentication disabled uses no token.
+    #[must_use]
     pub fn token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
@@ -261,11 +315,16 @@ impl ClientBuilder {
 
     /// The deadline for each request. The client sends it to the server and
     /// also applies it locally.
+    #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
+    /// Connects to the RPC proxy with this configuration.
+    /// # Errors
+    ///
+    /// Returns the errors of [`Connection::connect`].
     pub async fn connect(self) -> Result<Client> {
         let connection = Connection::connect(&self.address, self.token).await?;
         Ok(Client {
@@ -437,6 +496,7 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    /// The ID of the transaction, from the `StartTransaction` response.
     pub fn id(&self) -> Guid {
         self.id
     }
@@ -453,6 +513,10 @@ impl Transaction {
     ///
     /// The caller must call it at intervals shorter than the timeout of the
     /// transaction. If not, the server aborts the transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Connection::invoke`].
     pub async fn ping(&self) -> Result<()> {
         let request = proto::api::TReqPingTransaction {
             transaction_id: self.id.to_proto(),
@@ -472,6 +536,10 @@ impl Transaction {
     }
 
     /// Commits the transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Connection::invoke`].
     pub async fn commit(mut self) -> Result<()> {
         let request = proto::api::TReqCommitTransaction {
             transaction_id: self.id.to_proto(),
@@ -492,6 +560,10 @@ impl Transaction {
     }
 
     /// Aborts the transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Connection::invoke`].
     pub async fn abort(mut self) -> Result<()> {
         let request = proto::api::TReqAbortTransaction {
             transaction_id: self.id.to_proto(),
@@ -517,6 +589,10 @@ impl Transaction {
     }
 
     /// Does a lookup of rows at the start timestamp of this transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::lookup_rows`].
     pub async fn lookup_rows(
         &self,
         path: &str,
@@ -532,6 +608,10 @@ impl Transaction {
 
     /// Does a lookup of rows in this transaction, with the column names of
     /// the reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::lookup_rows`].
     pub async fn lookup_rows_with_columns(
         &self,
         path: &str,
@@ -546,6 +626,10 @@ impl Transaction {
     }
 
     /// Runs a query in this transaction, with the column names of the reply.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::select_rows_with_columns`].
     pub async fn select_rows_with_columns(
         &self,
         query: &str,
@@ -556,6 +640,10 @@ impl Transaction {
     }
 
     /// Runs a query at the start timestamp of this transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Client::select_rows_with_columns`].
     pub async fn select_rows(
         &self,
         query: &str,
@@ -566,12 +654,20 @@ impl Transaction {
     }
 
     /// Writes rows.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`modify_rows`](Self::modify_rows).
     pub async fn insert_rows(&self, path: &str, columns: &[&str], rows: &[Row]) -> Result<()> {
         self.modify_rows(path, columns, rows, RowModificationType::Write)
             .await
     }
 
     /// Deletes rows by key. Each row has only the key columns.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`modify_rows`](Self::modify_rows).
     pub async fn delete_rows(&self, path: &str, key_columns: &[&str], keys: &[Row]) -> Result<()> {
         self.modify_rows(path, key_columns, keys, RowModificationType::Delete)
             .await
@@ -582,6 +678,11 @@ impl Transaction {
     /// `row_modification_types` is an array parallel to the rows in the
     /// attachment: entry *i* is the type of row *i*. The server uses the two
     /// as lists of the same length.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Wire`] if [`wire::encode_rowset`] refuses `rows`. All
+    /// other errors are those of [`Connection::invoke`].
     pub async fn modify_rows(
         &self,
         path: &str,
@@ -1036,6 +1137,14 @@ mod tests {
             transaction.abort().await?;
             Ok(rows)
         })
+    }
+
+    #[test]
+    fn the_debug_text_of_a_builder_does_not_show_the_token() {
+        let builder = Client::builder("localhost:9013").token("secret-token");
+        let text = format!("{builder:?}");
+        assert!(!text.contains("secret-token"), "{text}");
+        assert!(text.contains("has_token: true"), "{text}");
     }
 
     #[test]

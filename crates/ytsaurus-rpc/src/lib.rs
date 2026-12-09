@@ -62,6 +62,8 @@
 //!
 //! [compat]: https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/rpc-compatibility.md
 
+#![warn(missing_docs)]
+
 pub mod blocking;
 pub mod bus;
 pub mod client;
@@ -69,6 +71,7 @@ pub mod connection;
 pub mod crc64;
 pub mod error;
 pub mod guid;
+mod le;
 #[cfg(doctest)]
 mod non_exhaustive_variants;
 pub mod proto;

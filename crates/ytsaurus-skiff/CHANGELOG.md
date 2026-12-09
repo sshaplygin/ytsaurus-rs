@@ -13,6 +13,12 @@ This crate is **pre-release**. It is on crates.io because it is a dependency of
 [docs/skiff-compatibility.md](../../docs/skiff-compatibility.md) are green, and
 the API can change in a patch release.
 
+## Unreleased
+
+### Other changes
+
+- Each public function that returns `Result` has an `# Errors` section.
+
 ## 0.4.0 - 2026-12-07
 
 ### Breaking changes

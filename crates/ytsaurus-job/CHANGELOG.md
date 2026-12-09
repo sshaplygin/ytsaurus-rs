@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Other changes
+
+- `WorkerRow` implements `Debug`.
+- Each public function of the Skiff reader, the Skiff writer, `WorkerReader`
+  and `WorkerWriter` that returns `Result` has an `# Errors` section.
+
 ## 0.4.0 - 2026-12-07
 
 ### Breaking changes

@@ -98,7 +98,6 @@ enum Outgoing {
 /// gone. But without an abort, the reader stays in `receive()` with the read
 /// half until the peer closes. If the peer does not close, the task and its
 /// file descriptor stay for the life of the process.
-#[derive(Debug)]
 pub struct Connection {
     outbound: mpsc::Sender<Packet>,
     cancels: mpsc::Sender<Cancellation>,
@@ -108,6 +107,18 @@ pub struct Connection {
     token: Option<String>,
     closed: Arc<AtomicBool>,
     reader_task: tokio::task::JoinHandle<()>,
+}
+
+/// Shows if a token is set. It does not show the token.
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Connection")
+            .field("address", &self.address)
+            .field("has_token", &self.token.is_some())
+            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drop for Connection {
@@ -127,6 +138,10 @@ impl Drop for Connection {
 
 impl Connection {
     /// Connects to a proxy and starts the reader task and the writer task.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Bus::connect`].
     pub async fn connect(address: &str, token: Option<String>) -> Result<Self> {
         let bus = Bus::connect(address).await?;
         Ok(Self::from_bus(bus, address.to_owned(), token))
@@ -183,6 +198,11 @@ impl Connection {
     /// also applies it locally, so that the two agree. With only a local
     /// timeout, the proxy continues to do the work. With only a server
     /// timeout, the caller continues to wait if the connection stops.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`invoke_raw`](Self::invoke_raw), and the errors of
+    /// [`ResponseMessage::decode_body`] for the body of the response.
     pub async fn invoke<Response: Message + Default>(
         &self,
         method: &str,
@@ -199,6 +219,15 @@ impl Connection {
     }
 
     /// Calls one method and returns the full response message.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Timeout`]: `timeout` is set, and the call is not complete
+    ///   before it. The time in the queues of the connection is in the deadline.
+    /// - [`Error::ConnectionClosed`]: the connection is closed, or it closes
+    ///   before the response arrives.
+    /// - [`Error::Response`]: the response has an error with a code that is not
+    ///   [`codes::OK`](crate::error::codes::OK).
     pub async fn invoke_raw(
         &self,
         service: &str,
@@ -502,6 +531,11 @@ async fn read_loop(
 /// `discover_proxies`. It uses a proxy that is connected. Thus it does a
 /// refresh of a proxy list and does not make the first list
 /// (`docs/rpc-compatibility.md`).
+///
+/// # Errors
+///
+/// Returns the errors of [`Connection::invoke_raw`], and the errors of
+/// [`ResponseMessage::decode_body`] for the body of the response.
 pub async fn discover_proxies(
     connection: &Connection,
     role: Option<&str>,
@@ -561,6 +595,17 @@ mod tests {
         fn drop(&mut self) {
             self.task.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn the_debug_text_of_a_connection_does_not_show_the_token() {
+        let stub = stub_proxy(|_| None).await;
+        let connection = Connection::connect(&stub.address, Some("secret-token".to_owned()))
+            .await
+            .unwrap();
+        let text = format!("{connection:?}");
+        assert!(!text.contains("secret-token"), "{text}");
+        assert!(text.contains("has_token: true"), "{text}");
     }
 
     async fn stub_proxy(

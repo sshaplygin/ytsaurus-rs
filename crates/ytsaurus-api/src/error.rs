@@ -27,13 +27,18 @@ pub enum Error {
     #[error("{operation} failed: {message}")]
     #[non_exhaustive]
     Cluster {
+        /// The operation that the cluster did not accept, for example
+        /// `lookup_rows`. The `Display` text starts with it.
         operation: String,
+        /// The text of the error. The `Display` text shows it after the
+        /// operation.
         message: String,
         /// The code at the top level. This crate makes it equal to
         /// `codes.first()`.
         code: Option<i32>,
         /// Each code in the nested error, depth first from the top level.
         codes: Vec<i32>,
+        /// The error of the transport, if the error keeps one.
         #[source]
         source: Option<BoxError>,
     },
@@ -43,8 +48,12 @@ pub enum Error {
     #[error("{operation}: {message}")]
     #[non_exhaustive]
     Transport {
+        /// The operation that had the connection error.
         operation: String,
+        /// The text of the error. The `Display` text shows it after the
+        /// operation.
         message: String,
+        /// The error of the transport, if the error keeps one.
         #[source]
         source: Option<BoxError>,
     },
@@ -52,15 +61,22 @@ pub enum Error {
     /// The request was not complete at its deadline.
     #[error("{operation} timed out")]
     #[non_exhaustive]
-    Timeout { operation: String },
+    Timeout {
+        /// The operation that was not complete at its deadline.
+        operation: String,
+    },
 
     /// A value or a row did not convert between the model of this interface
     /// and the model of the transport.
     #[error("{operation}: {message}")]
     #[non_exhaustive]
     Conversion {
+        /// The operation that had the value or the row.
         operation: String,
+        /// The text of the error. The `Display` text shows it after the
+        /// operation.
         message: String,
+        /// The initial error, if the error keeps one.
         #[source]
         source: Option<BoxError>,
     },
@@ -70,7 +86,10 @@ pub enum Error {
     #[error("{transport} does not support {what}")]
     #[non_exhaustive]
     Unsupported {
+        /// The transport that gave the error.
         transport: crate::Transport,
+        /// The function that the transport does not implement, as text. The
+        /// `Display` text ends with it.
         what: &'static str,
     },
 
@@ -81,8 +100,12 @@ pub enum Error {
     #[error("{operation}: {message}")]
     #[non_exhaustive]
     Local {
+        /// The operation that this process did not accept.
         operation: String,
+        /// The text of the error. The `Display` text shows it after the
+        /// operation.
         message: String,
+        /// The error of the transport, if the error keeps one.
         #[source]
         source: Option<BoxError>,
     },
@@ -288,11 +311,23 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// The values are those of YTsaurus, from the table that the C++ and Go
 /// clients use. They are the same for each transport.
 pub mod codes {
+    /// No error.
     pub const OK: i32 = 0;
+    /// An error without a code of its own. The cluster gives it for many
+    /// causes, and [`Error::has_code`](crate::Error::has_code) finds a
+    /// nested code that tells the cause.
     pub const GENERIC: i32 = 1;
+    /// A timeout that the cluster reports, in an
+    /// [`Error::Cluster`](crate::Error::Cluster).
+    /// [`Error::Timeout`](crate::Error::Timeout) is for the deadline of the
+    /// client and has no code.
     pub const TIMEOUT: i32 = 3;
+    /// A path did not resolve. For a missing table, this code is nested in
+    /// an error with code 1.
     pub const RESOLVE_ERROR: i32 = 500;
+    /// An authentication error.
     pub const AUTHENTICATION_ERROR: i32 = 900;
+    /// The cluster did not find the transaction of the request.
     pub const NO_SUCH_TRANSACTION: i32 = 11000;
     /// The table is not mounted. This is the first item to examine when a
     /// dynamic-table call gives an error on a new cluster.

@@ -69,6 +69,10 @@ pub(crate) const STDIN_BUFFER_BYTES: usize = 1024 * 1024;
 impl SkiffJobReader<std::io::BufReader<std::io::Stdin>> {
     /// Reads Skiff input from file descriptor 0 with the input format of the
     /// operation.
+    ///
+    /// # Errors
+    ///
+    /// The errors are those of [`SkiffJobReader::new`].
     pub fn from_stdin(format: Format) -> Result<Self> {
         Self::new(
             std::io::BufReader::with_capacity(STDIN_BUFFER_BYTES, std::io::stdin()),
@@ -82,6 +86,11 @@ impl<R: Read> SkiffJobReader<R> {
     ///
     /// The format must have one tuple schema with named fields for each input
     /// table. Job system fields are permitted only as a contiguous prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JobError::BadSkiffSchema`] if a job system field does not have
+    /// its specified wire type, comes after a data field, or occurs two times.
     pub fn new(input: R, format: Format) -> Result<Self> {
         let mut layouts = Vec::with_capacity(format.table_schemas().len());
         for index in 0..format.table_schemas().len() {
@@ -119,6 +128,11 @@ impl<R: Read> SkiffJobReader<R> {
     }
 
     /// Returns the next input row, or `None` at a clean end of the stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JobError::Skiff`] with the error of
+    /// [`Decoder::next_row`](ytsaurus_skiff::Decoder::next_row).
     pub fn next_row(&mut self) -> Result<Option<SkiffRow>> {
         let Some((table_index, row)) = self.decoder.next_row().map_err(JobError::Skiff)? else {
             return Ok(None);

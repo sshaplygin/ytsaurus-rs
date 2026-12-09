@@ -63,13 +63,14 @@ impl<'a> std::ops::Index<&'a str> for YsonValue {
     /// use ytsaurus_yson::{YsonValue, from_slice, YsonFormat};
     ///
     /// let input = b"<status=\"ok\">{id=1u}";
-    /// let value: YsonValue = from_slice(input, YsonFormat::Text).unwrap();
+    /// let value: YsonValue = from_slice(input, YsonFormat::Text)?;
     ///
     /// // Access an attribute with '@' prefix
     /// assert_eq!(value["@status"].as_str(), Some("ok"));
     ///
     /// // Access a map field directly
     /// // Note: value["id"] would work if it were a map
+    /// # Ok::<(), ytsaurus_yson::YsonError>(())
     /// ```
     fn index(&self, key: &'a str) -> &Self::Output {
         if let Some(attr_name) = key.strip_prefix('@') {

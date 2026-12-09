@@ -7,6 +7,8 @@
 
 use std::fmt;
 
+use crate::le;
+
 /// A YTsaurus GUID.
 ///
 /// The value is the 16 wire bytes. Thus a conversion to and from the protobuf
@@ -37,8 +39,7 @@ impl Guid {
     pub fn parts(&self) -> [u32; 4] {
         let mut parts = [0u32; 4];
         for (index, part) in parts.iter_mut().enumerate() {
-            let start = index * 4;
-            *part = u32::from_le_bytes(self.0[start..start + 4].try_into().unwrap());
+            *part = le::u32_at(&self.0, index * 4);
         }
         parts
     }
@@ -57,10 +58,7 @@ impl Guid {
     /// The two little-endian 64-bit halves. `TGuid` contains a GUID in this
     /// form in protobuf (`first` = bytes 0..8, `second` = bytes 8..16).
     pub fn halves(&self) -> (u64, u64) {
-        (
-            u64::from_le_bytes(self.0[0..8].try_into().unwrap()),
-            u64::from_le_bytes(self.0[8..16].try_into().unwrap()),
-        )
+        (le::u64_at(&self.0, 0), le::u64_at(&self.0, 8))
     }
 
     /// Makes a GUID from the two `TGuid` halves.

@@ -53,6 +53,8 @@
 //! design. An interface with half of its methods not available on one
 //! transport is worse than two APIs that show what they implement.
 
+#![warn(missing_docs)]
+
 pub mod error;
 pub mod value;
 
@@ -298,6 +300,18 @@ pub trait TableClient: Send + Sync {
     /// of the schema without it. The bytes of a `struct` column are different
     /// for each transport. The cause is in the
     /// [divergences](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/rpc-compatibility.md#deliberate-divergences).
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Conversion`] if a key has a value that the client cannot
+    ///   send (refer to [`Value::to_yson_value`]). The client then sends no
+    ///   request. Also if the answer does not decode.
+    /// - [`Error::Cluster`] if the cluster does not accept the request.
+    /// - [`Error::Timeout`] if the request is not complete at its deadline.
+    /// - [`Error::Transport`] if the connection gives an error.
+    /// - [`Error::Local`] for a cause in this process, for example an answer
+    ///   that the client does not accept.
+    /// - [`Error::Unsupported`] if the transport does not implement the call.
     fn lookup_rows(
         &self,
         path: &str,
@@ -310,6 +324,13 @@ pub trait TableClient: Send + Sync {
     /// The columns are in the sequence of the select list, or of the schema
     /// for `*`, on the two transports. The bytes of a `struct` column are
     /// different for each transport, as for [`lookup_rows`](Self::lookup_rows).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lookup_rows`](Self::lookup_rows). The method sends no
+    /// rows, thus [`Error::Conversion`] is only for an answer that does not
+    /// decode. [`Error::Cluster`] is also for a query that the cluster cannot
+    /// parse, and for the row limits of [`SelectOptions`].
     fn select_rows(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>>;
 
     /// Writes rows in one tablet transaction, without a transaction of the
@@ -336,6 +357,12 @@ pub trait TableClient: Send + Sync {
     /// Deletes rows by key in one tablet transaction, without a transaction
     /// of the caller. The delete is atomic across tablets unless
     /// `options.atomicity` is [`Atomicity::None`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`lookup_rows`](Self::lookup_rows). The answer has no
+    /// rows, thus [`Error::Conversion`] is only for a key that the client
+    /// cannot send.
     fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> Result<()>;
 
     /// Starts a tablet transaction.
@@ -343,6 +370,13 @@ pub trait TableClient: Send + Sync {
     /// The result is in a box because each transport has a different
     /// transaction type. A caller that has a `dyn TableClient` cannot name
     /// one of these types.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if the transport has no tablet transactions. A
+    /// transport that has them gives [`Error::Cluster`], [`Error::Timeout`],
+    /// [`Error::Transport`] and [`Error::Local`], with the conditions of
+    /// [`lookup_rows`](Self::lookup_rows).
     fn start_transaction(
         &self,
         options: &StartTransactionOptions,
@@ -361,6 +395,10 @@ pub trait TableTransaction: Send {
     fn id(&self) -> String;
 
     /// Does a lookup of rows at the timestamp of this transaction.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TableClient::lookup_rows`].
     fn lookup_rows(
         &self,
         path: &str,
@@ -369,6 +407,10 @@ pub trait TableTransaction: Send {
     ) -> Result<Vec<MaybeRow>>;
 
     /// Runs a query at the timestamp of this transaction.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`TableClient::select_rows`].
     fn select_rows(&self, query: &str, options: &SelectOptions) -> Result<Vec<Row>>;
 
     /// Writes rows in this transaction.
@@ -389,13 +431,28 @@ pub trait TableTransaction: Send {
     fn delete_rows(&self, path: &str, keys: &[Row], options: &DeleteOptions) -> Result<()>;
 
     /// Tells the server to keep the transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Cluster`], [`Error::Timeout`], [`Error::Transport`] and
+    /// [`Error::Local`], with the conditions of [`TableClient::lookup_rows`].
     fn ping(&self) -> Result<()>;
 
     /// Commits the transaction. The method gets the transaction in a box
     /// because it consumes the transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Cluster`], [`Error::Timeout`], [`Error::Transport`] and
+    /// [`Error::Local`], with the conditions of [`TableClient::lookup_rows`].
     fn commit(self: Box<Self>) -> Result<()>;
 
     /// Aborts the transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Cluster`], [`Error::Timeout`], [`Error::Transport`] and
+    /// [`Error::Local`], with the conditions of [`TableClient::lookup_rows`].
     fn abort(self: Box<Self>) -> Result<()>;
 }
 

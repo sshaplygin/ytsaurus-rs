@@ -11,6 +11,12 @@ This crate is **pre-release**, and its contents are generated code. The changes
 here are which upstream `.proto` files the generator compiles, and which
 submodule commit the files come from.
 
+## Unreleased
+
+### Other changes
+
+- Each module in `src/lib.rs` has rustdoc that gives its protobuf package.
+
 ## 0.4.0 - 2026-12-07
 
 This crate has no changes of its own.

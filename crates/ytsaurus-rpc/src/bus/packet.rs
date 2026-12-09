@@ -37,6 +37,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use crate::crc64::{self, Crc64};
 use crate::guid::Guid;
+use crate::le;
 
 /// `PacketSignature` (`yt/yt/core/bus/tcp/packet.cpp`).
 pub const SIGNATURE: u32 = 0x7861_6d4f;
@@ -88,8 +89,13 @@ pub const NULL_CHECKSUM: u64 = 0;
 #[repr(u16)]
 #[non_exhaustive]
 pub enum PacketType {
+    /// A packet with the parts of one message. It always has a variable header.
     Message = 0,
+    /// An acknowledgement. This crate sends none, and its connection discards
+    /// each one that arrives.
     Ack = 1,
+    /// `SslAck` in `EPacketType`. This crate sends none, and its connection
+    /// discards each one that arrives.
     SslAck = 2,
 }
 
@@ -110,9 +116,12 @@ impl PacketType {
 pub struct PacketFlags(pub u16);
 
 impl PacketFlags {
+    /// No bit is set. Each packet that this crate sends has this value.
     pub const NONE: Self = Self(0x0000);
+    /// Bit `0x0001`. This crate does not set it and does not read it.
     pub const REQUEST_ACKNOWLEDGEMENT: Self = Self(0x0001);
 
+    /// True if each bit of `other` is set in `self`.
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
     }
@@ -126,9 +135,15 @@ impl PacketFlags {
 /// meaning of a message changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
+    /// The type word of the fixed header.
     pub packet_type: PacketType,
+    /// The flags word of the fixed header.
     pub flags: PacketFlags,
+    /// The packet ID of the fixed header. The handshake uses a fixed ID. Each
+    /// other packet that this crate sends has a random ID.
     pub id: Guid,
+    /// The parts, in the sequence of the variable header. `None` is a null
+    /// part.
     pub parts: Vec<Option<Bytes>>,
 }
 
@@ -160,38 +175,81 @@ impl Packet {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PacketError {
+    /// The first word of the packet is not [`SIGNATURE`]. The value is the word
+    /// that the packet has.
     #[error("packet signature mismatch: expected {SIGNATURE:#x}, got {0:#x}")]
     Signature(u32),
+    /// The type word is not a value of [`PacketType`]. The value is the type
+    /// word.
     #[error("unknown packet type {0}")]
     UnknownType(u16),
+    /// The packet has more parts than [`MAX_PART_COUNT`], or more parts than
+    /// the limit that the caller gave to [`decode_with`].
     #[error("packet declares {count} parts, more than the {MAX_PART_COUNT} allowed")]
     #[non_exhaustive]
-    TooManyParts { count: u32 },
+    TooManyParts {
+        /// The number of parts. [`validate`] clamps it to `u32::MAX`.
+        count: u32,
+    },
+    /// A part is larger than [`MAX_PART_SIZE`].
     #[error("part {index} is {size} bytes, more than the {MAX_PART_SIZE} allowed")]
     #[non_exhaustive]
-    PartTooLarge { index: usize, size: u32 },
+    PartTooLarge {
+        /// The index of the part in the packet. The first part has index 0.
+        index: usize,
+        /// The size of the part, in bytes. [`validate`] clamps it to
+        /// `u32::MAX`.
+        size: u32,
+    },
+    /// The checksum field of the fixed header is not [`NULL_CHECKSUM`] and is
+    /// not the checksum of bytes 0..28.
     #[error(
         "fixed header checksum mismatch: header says {expected:#018x}, bytes give {actual:#018x}"
     )]
     #[non_exhaustive]
-    FixedHeaderChecksum { expected: u64, actual: u64 },
+    FixedHeaderChecksum {
+        /// The checksum that the header has.
+        expected: u64,
+        /// The checksum that the decoder calculated from the bytes.
+        actual: u64,
+    },
+    /// The last word of the variable header is not [`NULL_CHECKSUM`] and is
+    /// not the checksum of the bytes before it in that header.
     #[error(
         "variable header checksum mismatch: header says {expected:#018x}, bytes give {actual:#018x}"
     )]
     #[non_exhaustive]
-    VariableHeaderChecksum { expected: u64, actual: u64 },
+    VariableHeaderChecksum {
+        /// The checksum that the header has.
+        expected: u64,
+        /// The checksum that the decoder calculated from the bytes.
+        actual: u64,
+    },
+    /// The checksum word of a part is not [`NULL_CHECKSUM`] and is not the
+    /// checksum of the bytes of the part.
     #[error(
         "part {index} checksum mismatch: header says {expected:#018x}, bytes give {actual:#018x}"
     )]
     #[non_exhaustive]
     PartChecksum {
+        /// The index of the part in the packet. The first part has index 0.
         index: usize,
+        /// The checksum that the variable header has for the part.
         expected: u64,
+        /// The checksum that the decoder calculated from the bytes.
         actual: u64,
     },
+    /// The packet is larger than the `max_message_size` of the decoder.
     #[error("packet is {size} bytes, more than the {limit} this connection accepts")]
     #[non_exhaustive]
-    MessageTooLarge { size: u64, limit: u64 },
+    MessageTooLarge {
+        /// The size in bytes of the two headers, or of the full packet. The
+        /// decoder compares the size of the headers first.
+        size: u64,
+        /// The `max_message_size` that the caller gave to the decoder, in
+        /// bytes.
+        limit: u64,
+    },
 }
 
 /// Makes sure that the wire format can contain a packet.
@@ -203,6 +261,12 @@ pub enum PacketError {
 /// large on the send path (`connection.cpp` refuses `part.Size() >
 /// MaxMessagePartSize`). Thus this function refuses the same parts as a real
 /// peer.
+///
+/// # Errors
+///
+/// - [`PacketError::TooManyParts`]: the packet has more than
+///   [`MAX_PART_COUNT`] parts.
+/// - [`PacketError::PartTooLarge`]: a part is larger than [`MAX_PART_SIZE`].
 pub fn validate(packet: &Packet) -> Result<(), PacketError> {
     if packet.parts.len() as u64 > u64::from(MAX_PART_COUNT) {
         return Err(PacketError::TooManyParts {
@@ -232,6 +296,10 @@ pub fn validate(packet: &Packet) -> Result<(), PacketError> {
 /// Returns an error for a packet that [`validate`] refuses. Thus `encode` and
 /// `decode` stay inverses: the decoder of this crate and the decoder of the
 /// proxy accept each packet that `encode` writes.
+///
+/// # Errors
+///
+/// Returns the error of [`validate`], and then appends nothing to `out`.
 pub fn encode(packet: &Packet, out: &mut BytesMut) -> Result<(), PacketError> {
     validate(packet)?;
     let part_count = packet.parts.len() as u32;
@@ -294,6 +362,11 @@ fn variable_header_size(part_count: usize) -> usize {
 /// malicious or corrupt header cannot make the caller reserve an arbitrary
 /// buffer. The function applies the limits of the C++ for the part size and
 /// the part count first, and independently.
+///
+/// # Errors
+///
+/// Returns the errors of [`decode_with`], with [`DEFAULT_MAX_PART_COUNT`] as
+/// the limit of the part count.
 pub fn decode(input: &mut BytesMut, max_message_size: u64) -> Result<Option<Packet>, PacketError> {
     decode_with(input, max_message_size, DEFAULT_MAX_PART_COUNT)
 }
@@ -303,6 +376,25 @@ pub fn decode(input: &mut BytesMut, max_message_size: u64) -> Result<Option<Pack
 /// The two limits are necessary. The byte limit is a limit of the data that
 /// arrives. The part limit is a limit of the memory that the data uses,
 /// which is a much larger number.
+///
+/// # Errors
+///
+/// - [`PacketError::Signature`]: the first word is not [`SIGNATURE`].
+/// - [`PacketError::UnknownType`]: the type word is not a [`PacketType`].
+/// - [`PacketError::FixedHeaderChecksum`]: the fixed header has a checksum
+///   that does not agree with its bytes.
+/// - [`PacketError::VariableHeaderChecksum`]: the variable header has a
+///   checksum that does not agree with its bytes.
+/// - [`PacketError::PartChecksum`]: a part has a checksum that does not
+///   agree with its bytes.
+/// - [`PacketError::TooManyParts`]: the part count is more than
+///   [`MAX_PART_COUNT`] or more than `max_part_count`.
+/// - [`PacketError::PartTooLarge`]: the size of a part is more than
+///   [`MAX_PART_SIZE`].
+/// - [`PacketError::MessageTooLarge`]: the headers or the full packet are
+///   larger than `max_message_size`.
+///
+/// A checksum of [`NULL_CHECKSUM`] gives no error.
 pub fn decode_with(
     input: &mut BytesMut,
     max_message_size: u64,
@@ -313,17 +405,17 @@ pub fn decode_with(
     }
 
     let header = &input[..FIXED_HEADER_SIZE];
-    let signature = u32::from_le_bytes(header[0..4].try_into().unwrap());
+    let signature = le::u32_at(header, 0);
     if signature != SIGNATURE {
         return Err(PacketError::Signature(signature));
     }
 
-    let raw_type = u16::from_le_bytes(header[4..6].try_into().unwrap());
+    let raw_type = le::u16_at(header, 4);
     let packet_type = PacketType::from_wire(raw_type).ok_or(PacketError::UnknownType(raw_type))?;
-    let flags = PacketFlags(u16::from_le_bytes(header[6..8].try_into().unwrap()));
-    let id = Guid(header[8..24].try_into().unwrap());
-    let part_count = u32::from_le_bytes(header[24..28].try_into().unwrap());
-    let stored_checksum = u64::from_le_bytes(header[28..36].try_into().unwrap());
+    let flags = PacketFlags(le::u16_at(header, 6));
+    let id = Guid(le::array_at(header, 8));
+    let part_count = le::u32_at(header, 24);
+    let stored_checksum = le::u64_at(header, 28);
 
     // The checksum of the fixed header is for bytes 0..28, which are all the
     // bytes before the checksum field.
@@ -372,8 +464,7 @@ pub fn decode_with(
     }
 
     let variable = &input[FIXED_HEADER_SIZE..header_total];
-    let stored_variable_checksum =
-        u64::from_le_bytes(variable[variable_size - 8..].try_into().unwrap());
+    let stored_variable_checksum = le::u64_at(variable, variable_size - 8);
     if stored_variable_checksum != NULL_CHECKSUM {
         let actual = crc64::checksum(&variable[..variable_size - 8]);
         if actual != stored_variable_checksum {
@@ -387,7 +478,7 @@ pub fn decode_with(
     let part_count = part_count as usize;
     let mut payload_size = 0u64;
     for index in 0..part_count {
-        let size = u32::from_le_bytes(variable[index * 4..index * 4 + 4].try_into().unwrap());
+        let size = le::u32_at(variable, index * 4);
         if size == NULL_PART_SIZE {
             continue;
         }
@@ -415,11 +506,9 @@ pub fn decode_with(
     let mut sizes = Vec::with_capacity(part_count);
     let mut checksums = Vec::with_capacity(part_count);
     for index in 0..part_count {
-        sizes.push(u32::from_le_bytes(
-            variable[index * 4..index * 4 + 4].try_into().unwrap(),
-        ));
+        sizes.push(le::u32_at(variable, index * 4));
         let at = checksums_at + index * 8;
-        checksums.push(u64::from_le_bytes(variable[at..at + 8].try_into().unwrap()));
+        checksums.push(le::u64_at(variable, at));
     }
 
     input.advance(header_total);

@@ -83,6 +83,11 @@ impl<R: Read> WorkerReader<R> {
     ///
     /// A returned YSON event borrows the buffer of the reader. The caller must
     /// process it before the next call of this method. Skiff rows are owned.
+    ///
+    /// # Errors
+    ///
+    /// The errors are those of [`JobReader::next_event`] for YSON and of
+    /// [`SkiffJobReader::next_row`] for Skiff.
     pub fn next_event(&mut self) -> Result<Option<WorkerEvent<'_>>> {
         match self {
             Self::Yson(reader) => reader
@@ -97,6 +102,7 @@ impl<R: Read> WorkerReader<R> {
 ///
 /// A `match` on it must have a `_` arm, because each new [`DataFormat`] adds a
 /// variant.
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum WorkerRow<'row> {
     /// One complete, encoded YSON value. The writer adds its `;` record
@@ -223,6 +229,11 @@ impl WorkerWriter {
     }
 
     /// Flushes each output table.
+    ///
+    /// # Errors
+    ///
+    /// The errors are those of [`JobWriter::flush`] for YSON and of
+    /// [`SkiffJobWriter::flush`] for Skiff.
     pub fn flush(&mut self) -> Result<()> {
         match self {
             Self::Yson(writer) => writer.flush(),
@@ -231,6 +242,11 @@ impl WorkerWriter {
     }
 
     /// Flushes each output table and marks the writer as complete.
+    ///
+    /// # Errors
+    ///
+    /// The errors are those of [`JobWriter::finish`] for YSON and of
+    /// [`SkiffJobWriter::finish`] for Skiff.
     pub fn finish(&mut self) -> Result<()> {
         match self {
             Self::Yson(writer) => writer.finish(),

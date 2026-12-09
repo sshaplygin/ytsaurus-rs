@@ -85,6 +85,10 @@ mod dynamic;
 /// `create_rpc_client`. This function is the equivalent of `CreateClient` in
 /// the C++ client.
 ///
+/// # Errors
+///
+/// At this time this function returns no error.
+///
 /// ```no_run
 /// # fn main() -> Result<(), ytsaurus_api::Error> {
 /// use ytsaurus_api::{LookupOptions, Row, TableClient};
@@ -102,6 +106,10 @@ pub fn create_client(
 }
 
 /// Connects through HTTP with a token.
+///
+/// # Errors
+///
+/// At this time this function returns no error.
 pub fn create_client_with_token(
     proxy: &str,
     token: impl Into<String>,
@@ -117,13 +125,8 @@ pub fn create_client_with_token(
 /// ```no_run
 /// # #[cfg(feature = "rpc")]
 /// # fn main() -> Result<(), ytsaurus_api::Error> {
-/// use ytsaurus_api::{LookupOptions, Row, TableClient};
-///
-/// // The only line that differs from the HTTP example.
+/// // The only line that differs from the HTTP example of `create_client`.
 /// let client = ytsaurus_client::create_rpc_client("localhost:8011")?;
-///
-/// let key = Row::new().with("key", 1i64);
-/// let rows = client.lookup_rows("//tmp/table", &[key], &LookupOptions::default())?;
 /// # Ok(())
 /// # }
 /// # #[cfg(not(feature = "rpc"))]
@@ -134,6 +137,11 @@ pub fn create_client_with_token(
 /// discovery (`discover_proxies` gives the list). Calls from many threads are
 /// correct and use its connection together. One thread at a time does its I/O.
 /// The async `ytsaurus_rpc::Client` is for many requests at the same time.
+///
+/// # Errors
+///
+/// Returns [`ytsaurus_api::Error::Transport`] if the client cannot start its
+/// runtime or cannot connect to the RPC proxy.
 #[cfg(feature = "rpc")]
 pub fn create_rpc_client(
     address: &str,
@@ -142,6 +150,10 @@ pub fn create_rpc_client(
 }
 
 /// Connects to an RPC proxy with a token.
+///
+/// # Errors
+///
+/// The errors are those of [`create_rpc_client`].
 #[cfg(feature = "rpc")]
 pub fn create_rpc_client_with_token(
     address: &str,
