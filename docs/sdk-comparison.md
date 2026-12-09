@@ -12,6 +12,7 @@ internally.
 This document compares the two official clients with `ytsaurus-client`. For
 dynamic tables, it also compares them with `ytsaurus-api` and `ytsaurus-rpc`.
 The result tells what "production-ready" means for this project.
+
 [`go-parity.md`](go-parity.md) is about the twelve *examples* of the Go SDK.
 This document is about the API surface behind those examples. Each statement
 in this document comes from the source code or from a cited cluster result.

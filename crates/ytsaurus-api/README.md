@@ -97,8 +97,10 @@ go to that proxy, but an HTTP client routes each request independently. When a
 client asks for a tablet transaction through HTTP, an actual cluster gives
 this answer:
 
-> Sticky transaction … is not found, this usually means that you use tablet
-> transactions within HTTP API; consider using RPC API instead
+```text
+Sticky transaction … is not found, this usually means that you use tablet
+transactions within HTTP API; consider using RPC API instead
+```
 
 Thus the HTTP implementation returns `Error::Unsupported` immediately, with
 that advice as a quotation. It does not wait for an error on the second call.

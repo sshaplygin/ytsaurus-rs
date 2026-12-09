@@ -1,0 +1,279 @@
+# Starter list of technical nouns and technical verbs for software documentation.
+#
+# ASD-STE100 permits words that are not in its dictionary when they are technical
+# nouns (rule 1.5) or technical verbs (rule 1.12) of the subject field. The standard
+# gives only examples, so each organization keeps its own list. This file has the
+# general software terms and is not a part of the standard. ste_check.py loads it
+# together with ste-terms.txt in the repository root, which has the terms of
+# YTsaurus and of this project. The two files have the same format.
+#
+#   [nouns]   one term on each line; a term can have more than one word
+#   [verbs]   one verb on each line, in its base form
+#   [avoid]   term = the term to use (rule 1.11: one name for one item)
+
+[nouns]
+# Category 19 of rule 1.5: computer science, information and communication technology
+API
+SDK
+CLI
+URL
+URI
+HTTP
+JSON
+YAML
+application
+argument
+array
+backend
+frontend
+backoff
+backup
+batch
+benchmark
+boolean
+branch
+broker
+browser
+buffer
+build
+byte
+cache
+callback
+changelog
+channel
+checksum
+class
+client
+cluster
+code
+command
+comment
+commit
+compiler
+configuration
+connection
+constant
+constructor
+container
+context
+cursor
+data loss
+database
+deadline
+default
+dependency
+directory
+docstring
+endpoint
+environment
+environment variable
+event
+exception
+idle connection
+field
+file
+flag
+folder
+framework
+function
+goroutine
+handler
+handshake
+hash
+header
+heartbeat
+hook
+host
+identifier
+index
+instance
+integer
+interface
+iterator
+jitter
+key
+library
+license
+link
+load balancer
+list
+listener
+log
+loop
+map
+memory
+message
+metadata
+method
+middleware
+migration
+module
+mutex
+name
+namespace
+network
+node
+null
+object
+option
+overview
+package
+packet
+parameter
+password
+path
+payload
+plug-in
+pointer
+port
+prefix
+process
+program
+property
+protocol
+proxy
+pull request
+query
+queue
+reference
+release
+repository
+request
+requirement
+response
+reverse proxy
+runtime
+schema
+script
+server
+service
+session
+setting
+signature
+slice
+socket
+source code
+stack
+statement
+stream
+string
+struct
+subscriber
+suffix
+tag
+template
+terminal
+thread
+timeout
+timestamp
+token
+tool
+transport
+tuple
+type
+user
+variable
+version
+warning
+webhook
+worker
+wrapper
+
+[verbs]
+# Examples that rule 1.12 gives for category 2, computer processes and applications
+abort
+boot
+click
+copy
+debug
+delete
+disable
+download
+enable
+encrypt
+enter
+filter
+format
+install
+load
+manage
+paste
+press
+print
+process
+reboot
+save
+scroll
+sort
+store
+type
+update
+upgrade
+upload
+validate
+invalidate
+# More verbs: operations of software that no approved verb names accurately.
+# Use an approved verb when it gives the same information ("start the server", not "run the server").
+allocate
+authenticate
+authorize
+await
+bind
+block
+call
+catch
+clone
+commit
+compile
+configure
+decode
+decrypt
+deploy
+deserialize
+encode
+escape
+export
+fetch
+flush
+implement
+import
+initialize
+iterate
+listen
+log
+merge
+mount
+override
+parse
+poll
+publish
+pull
+push
+redirect
+register
+render
+resolve
+return
+run
+serialize
+subscribe
+throw
+unsubscribe
+wrap
+
+[avoid]
+# Rule 1.10: no slang or jargon as technical nouns
+repo = repository
+config = configuration
+env = environment
+param = parameter
+params = parameters
+arg = argument
+args = arguments
+dir = directory
+info = information
+spec = specification
+docs = documentation
+prod = production
+dev = development
+auth = authentication

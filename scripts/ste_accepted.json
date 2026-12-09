@@ -1,0 +1,164 @@
+[
+  {
+    "file": "AGENTS.md",
+    "rule": "1.1",
+    "message": "'Never' is not approved: do not; not",
+    "text": "Never claim the CODE crate name."
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "1.1",
+    "message": "'Never' is not approved: do not; not",
+    "text": "Never published."
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "1.1",
+    "message": "'never' is not approved: do not; not",
+    "text": "Do not use evidence as rhetoric, and never give evidence for work that was not done."
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "1.1",
+    "message": "'never' is not approved: do not; not",
+    "text": "It is in the CODE profile of the workspace, and thus library crates never inherit it."
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "1.1",
+    "message": "'never' is not approved: do not; not",
+    "text": "It is necessary only to make CODE again, never to build it."
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "1.1",
+    "message": "'never' is not approved: do not; not",
+    "text": "The last setting is only for worker binaries, never for library crates."
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "1.1",
+    "message": "'never' is not approved: do not; not",
+    "text": "The runtime never closes output descriptors  PAREN ."
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "1.1",
+    "message": "'review' is not approved: examine",
+    "text": "YSON, Skiff and YQL on one task: plan, three cluster runs of nine rounds each, a pre-registered prediction tha"
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "5.1",
+    "message": "sentence has 22 words (maximum 20, procedural)",
+    "text": "Other examples are input for which this release gives a different value, and a change for which the caller mus"
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "5.1",
+    "message": "sentence has 25 words (maximum 20, procedural)",
+    "text": "Examples are a changed signature, type or name, a removed item, CODE , and input that the previous release acc"
+  },
+  {
+    "file": "AGENTS.md",
+    "rule": "5.1",
+    "message": "sentence has 26 words (maximum 20, procedural)",
+    "text": "Write a null result or a negative result as one: QUOTE Do not show it as a finding, a success, or a question t"
+  },
+  {
+    "file": "crates/ytsaurus-client/src/http.rs",
+    "rule": "1.1",
+    "message": "'Otherwise' is not approved: if not",
+    "text": "Otherwise GET."
+  },
+  {
+    "file": "crates/ytsaurus-client/src/http.rs",
+    "rule": "3.2",
+    "message": "'is mutating': progressive tense; use the simple present",
+    "text": "If the command is mutating, then POST."
+  },
+  {
+    "file": "crates/ytsaurus-client/src/retry.rs",
+    "rule": "1.1",
+    "message": "'exists' is not approved: is (there is ...)",
+    "text": "node exists"
+  },
+  {
+    "file": "crates/ytsaurus-client/src/transaction.rs",
+    "rule": "1.1",
+    "message": "'another' is not approved: a different; one more",
+    "text": "More data is in Handing a transaction to another process."
+  },
+  {
+    "file": "crates/ytsaurus-client/tests/map_keys.rs",
+    "rule": "1.1",
+    "message": "'any' is not approved: (remove); each; all",
+    "text": "any columns in docs/protocol-reference.md"
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "1.1",
+    "message": "'particular' is not approved: specified",
+    "text": "streaming reads, in particular"
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "1.1",
+    "message": "'takes' is not approved: gets; removes; continues for (time)",
+    "text": "Upstream offers yson-rs under MIT or Apache-2.0; this fork takes it under Apache-2.0."
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "1.1",
+    "message": "'under' is not approved: less than; below",
+    "text": "Licensed under Apache-2.0."
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "1.1",
+    "message": "'under' is not approved: less than; below",
+    "text": "Upstream offers yson-rs under MIT or Apache-2.0; this fork takes it under Apache-2.0."
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "1.1",
+    "message": "'under' is not approved: less than; below",
+    "text": "Upstream offers yson-rs under MIT or Apache-2.0; this fork takes it under Apache-2.0."
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "1.14",
+    "message": "'licence': use American English spelling 'license'",
+    "text": "The upstream licence texts are retained as received; see NOTICE."
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "5.1",
+    "message": "sentence has 23 words (maximum 20, procedural)",
+    "text": "For such a value, serde uses a buffer in the form that typed structs read, where attributes are fields with th"
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "5.1",
+    "message": "sentence has 23 words (maximum 20, procedural)",
+    "text": "These positions are an untagged enum, an internally tagged enum, an adjacently tagged enum that has its conten"
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "8.1",
+    "message": "semicolon: write two sentences",
+    "text": "It is published as CODE ; the CODE name belongs to its upstream author."
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "8.1",
+    "message": "semicolon: write two sentences",
+    "text": "The upstream licence texts are retained as received; see NOTICE."
+  },
+  {
+    "file": "crates/ytsaurus-yson/README.md",
+    "rule": "8.1",
+    "message": "semicolon: write two sentences",
+    "text": "Upstream offers yson-rs under MIT or Apache-2.0; this fork takes it under Apache-2.0."
+  }
+]

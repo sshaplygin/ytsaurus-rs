@@ -105,7 +105,7 @@ the token that `from_env` found. `create_client_with_token` and
 | [crates/](crates/) | The nine crates in the table before this section. [`ytsaurus-yson`](crates/ytsaurus-yson/) is a fork of [ss123she/yson-rs](https://github.com/ss123she/yson-rs) at `ba2044c`. `ytsaurus-job` has a streaming reader of rows, control records and output to more than one table. [Its examples](crates/ytsaurus-job/examples/) are the nine worker binaries that you can run. `ytsaurus-rpc` is for dynamic tables with concurrent requests. It is async on tokio, and the other crates are not. A tool makes `ytsaurus-proto` from the `third_party/ytsaurus` submodule, and the result is committed. |
 | [xtask/](xtask/) | `cargo xtask generate-protos`. This is the one task that must be in Rust, because `prost-build` is a Rust library. The project does not publish `xtask`. |
 | [scripts/](scripts/) | The other automation, in Python: the CI checks in [Build and test](#build-and-test) and the report that compares benchmarks, which CI publishes on pull requests. |
-| [docs/](docs/) | Guides: how to write a job, benchmarks, the protocol reference, and documents that compare this client with the official C++ and Go clients. |
+| [`docs/`](docs/) | Guides: how to write a job, benchmarks, the protocol reference, and documents that compare this client with the official C++ and Go clients. |
 | [tests/cluster-e2e/](tests/cluster-e2e/) | End-to-end scripts for a local YTsaurus cluster. |
 
 ## Environment

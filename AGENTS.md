@@ -154,6 +154,13 @@ the defaults. Budgets only decrease: `--tighten` decreases them after a
 cleanup. An increase of a budget, manually or with `--bootstrap`, shows in the
 diff of that file, and a reviewer decides if the increase is acceptable.
 
+`scripts/check_ste.py` does a check of rule 9 in CI, for the part of
+ASD-STE100 that a script can examine: Markdown files and Rust comments. A
+finding of level E stops CI. `scripts/ste_accepted.json` has the findings that
+are quoted text, names, or sentences that the checker reads incorrectly. That
+list only decreases, as the budgets do. For a new technical term, add the term
+to `ste-terms.txt`. Do not add a finding to the list.
+
 ## Commands
 
 ```sh
@@ -164,6 +171,9 @@ python3 scripts/check_package_includes.py   # no published file may include_str!
                                             # data from outside its own crate
 python3 scripts/check_prose.py              # the Writing rules' countable part;
                                             # --tighten after a cleanup
+python3 scripts/check_ste.py                # ASD-STE100, the part a script can
+                                            # check; --tighten after a cleanup
+python3 scripts/ste_check.py README.md      # each finding of one file
 python3 scripts/check_readme_example.py     # README.md's quick start matches
                                             # crates/ytsaurus-client/examples/quickstart.rs
 python3 scripts/check_crate_readmes.py      # crate READMEs have no rustdoc-only

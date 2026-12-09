@@ -87,7 +87,7 @@ derive rejects them at compile time, with a message below the field:
 - `Option<Option<T>>`. A column is present or it is not present, and a schema
   cannot show a second level.
 
-It is not possible for an `any`, `null` or `void` column to be required. Each
+An `any`, `null` or `void` column cannot be a required column. Each
 of these types tells the cluster that the column can have no value. The derive does not mark them as
 required, and the Rust type of the field does not change this.
 
