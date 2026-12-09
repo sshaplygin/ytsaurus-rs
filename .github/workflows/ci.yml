@@ -184,6 +184,60 @@ jobs:
       - name: cargo test (2 GB streaming memory test)
         run: cargo test -p ytsaurus-job --test memory_tests -- --ignored --nocapture
 
+  coverage:
+    name: coverage (Codecov)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # Not in rust-toolchain.toml: only this job needs llvm-cov and
+      # llvm-profdata, and they must match the pinned rustc's LLVM.
+      - name: Install llvm-tools
+        run: rustup component add llvm-tools
+
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-llvm-cov
+
+      - uses: Swatinem/rust-cache@v2
+
+      # `show-env` instead of `cargo llvm-cov test`. The e2e tests in
+      # `ytsaurus-job` run `cargo build --example` themselves and exec the
+      # result from the test binary's own target directory. `cargo llvm-cov
+      # test` gives cargo a separate `--target-dir`, which that inner build does
+      # not get. With `show-env`, every cargo in this step, the inner one too,
+      # builds instrumented code into `target/`.
+      #
+      # The same two test runs as the `check` job; `cargo llvm-cov report`
+      # merges them. Doctests are not measured: that needs nightly. By default
+      # the report leaves out `tests/`, `examples/` and `benches/`;
+      # codecov.yml leaves out the generated protobuf bindings and `xtask`.
+      - name: Tests with coverage instrumentation
+        run: |
+          source <(cargo llvm-cov show-env --sh)
+          cargo llvm-cov clean --workspace
+          cargo build -p ytsaurus-job --examples
+          cargo test --workspace --all-targets
+          cargo test -p ytsaurus-client --all-features
+          cargo llvm-cov report --codecov --output-path codecov.json
+
+      # `CODECOV_TOKEN` is a repository secret. A pull request from a fork gets
+      # no secrets; the action then uploads without a token, which Codecov
+      # accepts for public repositories.
+      - uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v6.0.2
+        with:
+          files: codecov.json
+          disable_search: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: true
+
   rustdoc:
     name: cargo doc
     runs-on: ubuntu-latest
