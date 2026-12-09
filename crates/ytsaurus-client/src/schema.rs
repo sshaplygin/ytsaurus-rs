@@ -1,19 +1,20 @@
-//! Table schemas: what a table promises about its columns, which the cluster
-//! then checks on every write. The wire form is a YSON list of column dicts,
-//! with attributes on the list:
+//! Table schemas. A table schema gives the rules for the columns of a table,
+//! and the cluster does a check of the rules on each write. The wire form is
+//! a YSON list of column maps, with attributes on the list:
 //! `<strict=%true;unique_keys=%false>[{name="key";type="string";required=%true};…]`.
-//! Build one with [`TableSchema::new`], or derive it with [`TableRow`]. See the
+//! [`TableSchema::new`] makes a schema, and [`TableRow`] derives one (refer
+//! to the
 //! [reference](https://ytsaurus.tech/docs/en/user-guide/storage/static-schema)
-//! and [Table schemas](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#table-schemas).
+//! and [Table schemas](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#table-schemas)).
 
 use ytsaurus_yson::YsonValue;
 
 use crate::yson_build::{boolean, list, map, string, with_attributes};
 
-/// A column's type, in the `type` spelling. Composite types are out of scope;
-/// describe such a column as [`ColumnType::Any`]. The `type_v3` spelling differs
-/// in two names, `bool` for `boolean` and `yson` for `any`, and a `type`
-/// field refuses them.
+/// The type of a column, in the `type` form. Composite types are out of
+/// scope. For such a column, [`ColumnType::Any`] is the applicable type. The
+/// `type_v3` form has two different names, `bool` for `boolean` and `yson`
+/// for `any`, and a `type` field refuses them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColumnType {
@@ -39,14 +40,16 @@ pub enum ColumnType {
     Double,
     /// Boolean.
     Boolean,
-    /// A byte string. YTsaurus strings are arbitrary bytes, not text.
+    /// A byte string. A YTsaurus string can contain all byte values, and is
+    /// not text.
     String,
-    /// A string the cluster checks is valid UTF-8.
+    /// A string. The cluster makes sure that the string is correct UTF-8.
     Utf8,
-    /// Any YSON value, stored as-is. Never required.
+    /// A YSON value of each type, which the cluster stores with no change.
+    /// The column cannot be a required column.
     Any,
 
-    // Temporal and tagged types: nothing maps to them automatically.
+    // Temporal and tagged types: there is no automatic mapping to them.
     /// Days since the Unix epoch, unsigned.
     Date,
     /// Seconds since the Unix epoch, unsigned.
@@ -61,15 +64,16 @@ pub enum ColumnType {
     Datetime64,
     /// Signed microseconds since the Unix epoch.
     Timestamp64,
-    /// A signed count of microseconds, over the wider range.
+    /// A signed count of microseconds, in the wider range.
     Interval64,
-    /// UTF-8 text the cluster checks is valid JSON.
+    /// UTF-8 text. The cluster makes sure that the text is correct JSON.
     Json,
     /// A 16-byte UUID.
     Uuid,
-    /// A column that holds nothing; reads back `required=%false` with no `optional` wrapper.
+    /// A column that holds no value. A read gives `required=%false` with no
+    /// `optional` wrapper.
     Void,
-    /// The type with no values at all.
+    /// The type that has no values.
     Null,
 }
 
@@ -107,15 +111,16 @@ impl ColumnType {
         }
     }
 
-    /// Whether a column of this type may be required: all but `any`, `null` and `void`.
+    /// Tells if a column of this type can be a required column: all types
+    /// but not `any`, `null` and `void`.
     #[must_use]
     pub fn can_be_required(self) -> bool {
         !matches!(self, ColumnType::Any | ColumnType::Null | ColumnType::Void)
     }
 
-    /// Parses a wire name in either spelling (`bool` and `yson` included) into
-    /// the `type` spelling, for `#[yt(column_type = "…")]` and configuration.
-    /// Not `FromStr`: callers want the `Option`.
+    /// Parses a wire name in one of the two forms (`bool` and `yson`
+    /// included) into the `type` form, for `#[yt(column_type = "…")]` and
+    /// configuration. It is not `FromStr` because callers use the `Option`.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         Some(match name {
@@ -150,12 +155,13 @@ impl ColumnType {
     }
 }
 
-/// Which way a key column is sorted.
+/// The sort order of a key column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortOrder {
-    /// Smallest first. The only order a cluster accepts today.
+    /// Smallest first. The only sort order that a cluster accepts when
+    /// `//sys/@config/enable_descending_sort_order` is off.
     Ascending,
-    /// Largest first. **A cluster is likely to refuse it**: `Descending sort order
+    /// Largest first. **A cluster refuses it** with `Descending sort order
     /// is not available in this context yet`, unless
     /// `//sys/@config/enable_descending_sort_order` is on.
     Descending,
@@ -182,7 +188,7 @@ pub struct Column {
 }
 
 impl Column {
-    /// A column that may be missing or `#`.
+    /// A column for which a row can have no value or `#`.
     #[must_use]
     pub fn new(name: impl Into<String>, column_type: ColumnType) -> Self {
         Self {
@@ -193,47 +199,49 @@ impl Column {
         }
     }
 
-    /// Marks the column as one every row must have, as `i64` is to
-    /// `Option<i64>`; the cluster rejects a row that leaves it out.
+    /// Makes the column one that each row must have, as `i64` is to
+    /// `Option<i64>`. The cluster rejects a row that does not have it.
     #[must_use]
     pub fn required(mut self) -> Self {
         self.required = true;
         self
     }
 
-    /// Makes this an ascending key column. Key columns must come first, or the
-    /// cluster answers `Key columns must form a prefix of schema`.
+    /// Makes this column an ascending key column. Key columns must come
+    /// first. If they do not, the cluster answers
+    /// `Key columns must form a prefix of schema`.
     #[must_use]
     pub fn key(self) -> Self {
         self.sorted(SortOrder::Ascending)
     }
 
-    /// Makes this a key column sorted the given way; see [`SortOrder::Descending`].
+    /// Makes this column a key column with the given sort order (refer to
+    /// [`SortOrder::Descending`]).
     #[must_use]
     pub fn sorted(mut self, order: SortOrder) -> Self {
         self.sort_order = Some(order);
         self
     }
 
-    /// The column's name.
+    /// The name of the column.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The column's type.
+    /// The type of the column.
     #[must_use]
     pub fn column_type(&self) -> ColumnType {
         self.column_type
     }
 
-    /// Whether every row must carry it.
+    /// Tells if each row must have the column.
     #[must_use]
     pub fn is_required(&self) -> bool {
         self.required
     }
 
-    /// Its sort order, if it is a key column.
+    /// The sort order of the column, if it is a key column.
     #[must_use]
     pub fn sort_order(&self) -> Option<SortOrder> {
         self.sort_order
@@ -252,7 +260,7 @@ impl Column {
     }
 }
 
-/// What a table promises about its rows.
+/// The rules that a table gives for its rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableSchema {
     columns: Vec<Column>,
@@ -261,8 +269,8 @@ pub struct TableSchema {
 }
 
 impl TableSchema {
-    /// A strict schema: the listed columns and nothing else, so a misspelled
-    /// column is refused rather than stored.
+    /// A strict schema: the given columns and no others. Thus the cluster
+    /// refuses a column with an incorrect name and does not store it.
     #[must_use]
     pub fn new(columns: impl IntoIterator<Item = Column>) -> Self {
         Self {
@@ -272,37 +280,38 @@ impl TableSchema {
         }
     }
 
-    /// Allows rows to carry columns the schema does not mention.
+    /// Lets rows have columns that are not in the schema.
     #[must_use]
     pub fn non_strict(mut self) -> Self {
         self.strict = false;
         self
     }
 
-    /// Promises that no two rows share a key. Needs key columns; the cluster
-    /// enforces it on write.
+    /// States that no two rows have the same key. Key columns are necessary.
+    /// The cluster makes sure of this on each write.
     #[must_use]
     pub fn with_unique_keys(mut self, unique: bool) -> Self {
         self.unique_keys = unique;
         self
     }
 
-    /// The columns, in order.
+    /// The columns, in sequence.
     #[must_use]
     pub fn columns(&self) -> &[Column] {
         &self.columns
     }
 
-    /// Checks locally, naming the column, what a create would refuse with error
-    /// 314: column count and names, required types, key prefix and unique keys.
+    /// Does a local check for the conditions that a `create` refuses with
+    /// error 314, and names the column. The conditions are: column count and
+    /// names, required types, key prefix and unique keys.
     ///
     /// # Errors
     ///
-    /// Returns the reason the schema is invalid.
+    /// Returns the cause that makes the schema incorrect.
     pub fn validate(&self) -> std::result::Result<(), String> {
-        /// The cluster's own ceiling.
+        /// The limit of the cluster.
         const MAX_COLUMNS: usize = 32_000;
-        /// Longest column name a cluster accepts.
+        /// The longest column name that a cluster accepts.
         const MAX_NAME: usize = 256;
 
         if self.columns.len() > MAX_COLUMNS {
@@ -342,8 +351,8 @@ impl TableSchema {
             }
         }
 
-        // Key columns must be a prefix: the first non-key column ends the key,
-        // and nothing after it may be sorted.
+        // Key columns must be a prefix. The first column that is not a key
+        // column ends the key, and no column after it can have a sort order.
         let keys = self
             .columns
             .iter()
@@ -371,7 +380,7 @@ impl TableSchema {
         Ok(())
     }
 
-    /// Renders the schema as the cluster expects it.
+    /// Gives the schema in the form that the cluster uses.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         with_attributes(
@@ -384,8 +393,9 @@ impl TableSchema {
     }
 }
 
-/// A Rust type that describes a table's rows. Implement it, or derive it from
-/// the struct's fields:
+/// A Rust type that is a model of the rows of a table. A type implements it
+/// directly, or gets it from `#[derive(TableRow)]` and the fields of the
+/// struct:
 ///
 /// ```ignore
 /// use ytsaurus_client::TableRow;
@@ -400,7 +410,7 @@ impl TableSchema {
 /// client.create_table("//tmp/visits", &Visit::table_schema())?;
 /// ```
 pub trait TableRow {
-    /// The schema of a table holding these rows.
+    /// The schema of a table that holds these rows.
     fn table_schema() -> TableSchema;
 }
 

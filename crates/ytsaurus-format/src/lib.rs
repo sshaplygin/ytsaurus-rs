@@ -1,13 +1,13 @@
-//! The data encoding used at a YTsaurus table or worker boundary.
+//! The data encoding at the boundary of a YTsaurus table or worker.
 //!
-//! [`DataFormat`] is shared by `ytsaurus-client` operation/table APIs and by
-//! `ytsaurus-job` worker APIs.  Keeping that choice in one small crate means a
-//! launcher and its worker use the same value rather than two look-alike sets
-//! of format options that can drift apart.
+//! The operation and table APIs of `ytsaurus-client` and the worker APIs of
+//! `ytsaurus-job` share [`DataFormat`]. Because one small crate has that
+//! selection, a launcher and its worker use the same value. They do not use
+//! two sets of format options that look the same and can become different.
 //!
-//! The enum is non-exhaustive: adding a YTsaurus format is a semver-compatible
-//! extension, while callers that need to distinguish formats are prompted to
-//! handle future variants.
+//! The enum is non-exhaustive. Thus a new YTsaurus format is a
+//! semver-compatible extension, and the compiler tells callers that compare
+//! formats to have an arm for future variants.
 
 #![warn(missing_docs)]
 
@@ -18,42 +18,43 @@ pub use ytsaurus_yson::YsonFormat;
 
 use ytsaurus_yson::{YsonNode, YsonValue};
 
-/// A supported YTsaurus data format.
+/// A YTsaurus data format that this crate can use.
 ///
-/// This enum selects framing and the wire-format declaration sent to the
-/// cluster. The payload representation deliberately remains format-specific:
-/// YSON callers use bytes (or the existing serde-based convenience APIs), and
-/// Skiff callers use the dynamic schema/value APIs. A common enum must not
-/// pretend those two row models are interchangeable.
+/// This enum selects the framing and the wire-format declaration that the
+/// client sends to the cluster. The representation of the payload stays
+/// different for each format by design. YSON callers use bytes (or the
+/// serde-based convenience APIs), and Skiff callers use the dynamic schema
+/// and value APIs. A common enum must not show those two row models as
+/// interchangeable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DataFormat {
     /// Text or binary YSON.
     Yson(YsonFormat),
-    /// Schema-described Skiff.
+    /// Skiff, which has a schema.
     Skiff(SkiffFormat),
 }
 
 impl DataFormat {
-    /// The normal format for YTsaurus jobs: binary YSON.
+    /// The usual format for YTsaurus jobs: binary YSON.
     #[must_use]
     pub const fn binary_yson() -> Self {
         Self::Yson(YsonFormat::Binary)
     }
 
-    /// Human-readable text YSON.
+    /// Text YSON, which a person can read.
     #[must_use]
     pub const fn text_yson() -> Self {
         Self::Yson(YsonFormat::Text)
     }
 
-    /// Selects either YSON encoding explicitly.
+    /// Selects one of the two YSON encodings explicitly.
     #[must_use]
     pub const fn yson(format: YsonFormat) -> Self {
         Self::Yson(format)
     }
 
-    /// Selects a validated Skiff format.
+    /// Selects a Skiff format that is validated.
     #[must_use]
     pub fn skiff(format: SkiffFormat) -> Self {
         Self::Skiff(format)
@@ -77,8 +78,8 @@ impl DataFormat {
         }
     }
 
-    /// Renders the YSON `input_format` or `output_format` declaration accepted
-    /// by YTsaurus commands and operation specs.
+    /// Renders the YSON `input_format` or `output_format` declaration that
+    /// YTsaurus commands and operation specifications accept.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         match self {

@@ -1,11 +1,12 @@
-//! A node, a row or a batch part holding a map whose keys are spelled `@x` or
-//! `$value` reaches the caller as that map.
+//! A map with keys written as `@x` or `$value`, in a node, a row or a batch
+//! part, gets to the caller as that map.
 //!
-//! YSON holds attributes only inside `<...>`
-//! (<https://ytsaurus.tech/docs/en/user-guide/storage/yson>); the official
+//! YSON holds attributes only in `<...>`
+//! (<https://ytsaurus.tech/docs/en/user-guide/storage/yson>). The official
 //! Python client reads these keys as plain keys (*any columns* in
-//! docs/protocol-reference.md). `ytsaurus_yson::parse_value` reads them that
-//! way and is the reference here. Each test serves one answer in-process.
+//! docs/protocol-reference.md). `ytsaurus_yson::parse_value` also reads them as
+//! plain keys and is the reference in these tests. Each test serves one answer
+//! in-process.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -13,13 +14,13 @@ use std::net::{TcpListener, TcpStream};
 use ytsaurus_client::{BatchRequest, Client, RetryPolicy};
 use ytsaurus_yson::{YsonFormat, YsonValue, parse_value, to_vec};
 
-/// The map every test serves, as text YSON.
+/// The map that each test serves, as text YSON.
 const MAP: &str = r#"{"@type"="x";"$value"=1;v=2}"#;
 
-/// The same map with no `$value`, which serde reads without an error.
+/// The same map with no `$value`. serde reads this map without an error.
 const MAP_WITHOUT_VALUE_KEY: &str = r#"{"@type"="x";v=2}"#;
 
-/// Serves `body` with status 200 to every request, and returns the address.
+/// Serves `body` with status 200 to each request, and returns the address.
 fn serving(body: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
     let address = listener.local_addr().expect("has an address");
@@ -33,8 +34,8 @@ fn serving(body: Vec<u8>) -> String {
     format!("http://{address}")
 }
 
-/// Answers requests on one connection until the client hangs up. The whole
-/// request is read before the answer goes out.
+/// Answers requests on one connection until the client closes it. Reads the
+/// full request before it sends the answer.
 fn serve(mut stream: TcpStream, body: &[u8]) {
     let mut reader = BufReader::new(stream.try_clone().expect("clones"));
     loop {
@@ -84,8 +85,8 @@ fn reference(text: &str) -> YsonValue {
         .value
 }
 
-/// Fails with every answer whose value differs from `expected`, not only
-/// the first.
+/// Fails with each answer that has a value different from `expected`, not only
+/// the first answer.
 fn assert_all_match(what: &str, cases: Vec<(String, Option<YsonValue>, String, YsonValue)>) {
     let mismatches: Vec<String> = cases
         .into_iter()

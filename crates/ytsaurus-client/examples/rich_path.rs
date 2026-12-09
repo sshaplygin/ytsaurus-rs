@@ -1,12 +1,15 @@
-//! `rich_path`: the columns and rows a path can name, checked against a
-//! cluster.
+//! `rich_path`: the columns and rows that a path can name, with a check
+//! against a cluster.
 //!
-//! `TablePath::columns` and `TablePath::range` are attributes on the path, like
-//! `<append=%true>`. `tests/request_shape.rs` pins the request shapes offline;
-//! this example checks which rows come back. On a two-column key, `a..b` and
-//! `a..=b` differ by a whole group of rows, because `key` and `key_bound`
-//! compare a short key by different rules. It also checks the selections the
-//! client refuses to send. Tables are left under `//tmp/ytsaurus_rs_rich_path`.
+//! `TablePath::columns` and `TablePath::range` are attributes on the path, as
+//! `<append=%true>` is. `tests/request_shape.rs` pins the request shapes
+//! offline. This example does a check of the rows that come back. On a key of
+//! two columns, `a..b` and `a..=b` are different by a full group of rows. The
+//! cause is that `key` and `key_bound` compare a short key by different
+//! rules.
+//!
+//! The example also does a check of the selections that the client does not
+//! send. The tables stay in `//tmp/ytsaurus_rs_rich_path`.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -24,7 +27,7 @@ use ytsaurus_client::{
 };
 use ytsaurus_skiff::Decoder as SkiffDecoder;
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_rich_path";
 
 fn main() -> ExitCode {
@@ -44,8 +47,8 @@ fn run() -> Result<(), ClientError> {
     step("Preparing Cypress");
     client.remove_tree(BASE)?;
     client.create("map_node", BASE)?;
-    // Two key columns, because a *prefix* of the key is where the two key
-    // selectors disagree, and a single-column key can never show it.
+    // Two key columns: the two key selectors do not agree on a prefix of the
+    // key, and a key of one column cannot show it.
     let schema = TableSchema::new([
         Column::new("host", ColumnType::Utf8).required().key(),
         Column::new("path", ColumnType::Utf8).required().key(),
@@ -59,8 +62,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Naming columns");
-    // Read into a map, which shows which keys each row carries; a struct
-    // would fail on the missing fields instead.
+    // The code reads into a map, which shows the keys that each row has. A
+    // struct gives an error on the fields that are not there.
     let only_n: Vec<BTreeMap<String, i64>> =
         client.read_table_rows(TablePath::new(&visits).columns(["n"]))?;
     check(
@@ -68,8 +71,9 @@ fn run() -> Result<(), ClientError> {
         only_n.len() == 5 && only_n.iter().all(|row| row.keys().eq(["n"].iter())),
     )?;
 
-    // An unknown column name is not an error, just absent, so a typo reads
-    // clean and decodes short.
+    // An unknown column name is not an error. The column is only not there.
+    // Thus an incorrect name reads without an error and decodes with fewer
+    // fields.
     let with_typo: Vec<BTreeMap<String, i64>> =
         client.read_table_rows(TablePath::new(&visits).columns(["n", "nosuch"]))?;
     check(
@@ -84,7 +88,7 @@ fn run() -> Result<(), ClientError> {
             == "a/x a/y",
     )?;
     // "The specified ranges will be read sequentially, in the order in which
-    // they are specified", so the client must not sort them.
+    // they are specified", thus the client must not sort them.
     check(
         "two ranges arrive in the order given, not in table order",
         summary(&client.read_table_rows::<Visit>(TablePath::new(&visits).range(3..4).range(0..1))?)
@@ -92,9 +96,10 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Naming rows by key — where the two selectors disagree");
-    // `keys(a..b)` sends `{key=[a]}` … `{key=[b]}`. A short key compares
-    // component-wise against the row's full key, the shorter being smaller
-    // when equal so far, so the `b` group is out.
+    // `keys(a..b)` sends `{key=[a]}` … `{key=[b]}`. The cluster compares a
+    // short key with the full key of the row, one component at a time. When
+    // the components are equal up to the end of the shorter key, the shorter
+    // key is smaller. Thus the `b` group is not in the result.
     check(
         "keys(a..b) stops before host b: a/x a/y",
         summary(&client.read_table_rows::<Visit>(
@@ -102,10 +107,11 @@ fn run() -> Result<(), ClientError> {
         )?) == "a/x a/y",
     )?;
 
-    // `keys(a..=b)` sends `{key=[a]}` … `{key_bound=["<=";[b]]}`, two limit
-    // representations in one range entry, which the cluster accepts.
-    // `key_bound` truncates the row's key to the bound's length, so every row
-    // of host b compares equal to `[b]` and `<=` takes the whole group.
+    // `keys(a..=b)` sends `{key=[a]}` … `{key_bound=["<=";[b]]}`. These are
+    // two representations of a limit in one range entry, which the cluster
+    // accepts. `key_bound` truncates the key of the row to the length of the
+    // bound. Thus each row of host b compares equal to `[b]`, and `<=`
+    // includes the full group.
     check(
         "keys(a..=b) takes all of host b, and the mixed key/key_bound entry is accepted",
         summary(&client.read_table_rows::<Visit>(
@@ -113,8 +119,8 @@ fn run() -> Result<(), ClientError> {
         )?) == "a/x a/y b/x b/y",
     )?;
 
-    // The same truncation in the other direction: `>` on a prefix drops the
-    // whole group.
+    // The same truncation in the other direction: `>` on a prefix removes the
+    // full group.
     check(
         "keys((Excluded(a), Unbounded)) drops every row of host a, not one row",
         summary(
@@ -125,7 +131,7 @@ fn run() -> Result<(), ClientError> {
         ) == "b/x b/y c/x",
     )?;
 
-    // Two rows apart, and the difference is a whole prefix group.
+    // The difference is two rows, which is a full prefix group.
     let half_open = client
         .read_table_rows::<Visit>(
             TablePath::new(&visits).range(RowRange::keys(Key::from("a")..Key::from("b"))),
@@ -177,9 +183,10 @@ fn run() -> Result<(), ClientError> {
             .len()
             == 2,
     )?;
-    // A Skiff read's columns are its format's fields, so the cluster gets
-    // `<columns=[n];ranges=[…]>` on one path. The rows are counted: a range
-    // accepted and then dropped would answer with the whole table.
+    // The columns of a Skiff read are the fields of its format, thus the
+    // cluster gets `<columns=[n];ranges=[…]>` on one path. The code counts
+    // the rows: if the cluster accepts a range and then does not apply it,
+    // the answer is the full table.
     let skiff = client.read_skiff_table(TablePath::new(&visits).range(0..2), &n_only())?;
     check(
         "a Skiff read merges its schema's columns with a typed row range: 2 rows of the 5",
@@ -187,21 +194,23 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("A read still takes a string-spelled selection verbatim");
-    // A string such as `//tmp/t[#0:#2]` is passed through unparsed, and the
-    // cluster honours it.
+    // A string, for example `//tmp/t[#0:#2]`, goes through with no parsing,
+    // and the cluster obeys it.
     check(
         "//…[#0:#2] reads the first two rows, as it always did",
         summary(&client.read_table_rows::<Visit>(format!("{visits}[#0:#2]"))?) == "a/x a/y",
     )?;
-    // Including on a Skiff read: the synthesised `<columns=[n]>` and a string
-    // `[…]` select different things, so the cluster takes both.
+    // This is also true on a Skiff read. The `<columns=[n]>` that the client
+    // makes and a string `[…]` select different things, thus the cluster
+    // accepts the two.
     let ranged_skiff = client.read_skiff_table(format!("{visits}[#0:#2]"), &n_only())?;
     check(
         "a Skiff read takes a string-spelled range: 2 rows from the string, columns from the schema",
         skiff_rows(&ranged_skiff)? == 2,
     )?;
-    // A string row range and typed columns compose too: the row count checks
-    // the first, the keys of each row the second.
+    // A string row range and typed columns also combine. The row count is
+    // the check of the first. The keys of each row are the check of the
+    // second.
     let both: Vec<BTreeMap<String, i64>> =
         client.read_table_rows(TablePath::new(format!("{visits}[#0:#2]")).columns(["n"]))?;
     check(
@@ -210,8 +219,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("An empty projection counts rows without reading any of them");
-    // `columns([])` counts the rows of a range or key window cheaply;
-    // `row_count` reads the whole-table `@row_count`.
+    // `columns([])` counts the rows of a range or a key window at a small
+    // cost. `row_count` reads `@row_count`, which is for the full table.
     check(
         "columns([]) over a row range answers one empty record per row",
         client
@@ -236,9 +245,10 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("And the shapes this client refuses to send");
-    // A write with a read selection: the cluster would ignore the selection
-    // and replace the whole table at 200. The refusal is local, and the table
-    // is checked afterwards to show nothing was sent.
+    // A write with a read selection: the cluster does not apply the selection
+    // and replaces the full table with a 200. The client gives the error
+    // locally, and the check of the table after that shows that the client
+    // sent nothing.
     refused(
         "a write that names a row range",
         client.write_table_rows(TablePath::new(&visits).range(0..2), rows()),
@@ -252,10 +262,11 @@ fn run() -> Result<(), ClientError> {
         client.row_count(&visits)? == 5,
     )?;
 
-    // The same kind of selection spelled twice, `<ranges=[…]>"//tmp/t[#0:#2]"`:
-    // the cluster lets the attribute win and discards the string's half at 200.
-    // The client refuses that, so what is checked here is that a string block
-    // on its own is honoured.
+    // The same type of selection, written two times:
+    // `<ranges=[…]>"//tmp/t[#0:#2]"`. The cluster uses the attribute and
+    // discards the part of the string, with a 200. The client does not send
+    // that. Thus the check here is that the cluster obeys a string block
+    // when the block is alone.
     check(
         "a path string's own `<columns=[n]>` is honoured when nothing is added",
         client
@@ -271,18 +282,20 @@ fn run() -> Result<(), ClientError> {
         "a Skiff read whose path string names columns — its format already does",
         client.read_skiff_table(format!("{visits}{{n}}"), &n_only()),
     )?;
-    // A path string that opens with an attribute block, whatever it holds:
-    // the client does not parse the block, and if it names the attribute being
-    // added the cluster discards the caller's silently.
+    // A path string that starts with an attribute block. The contents of the
+    // block are not important: the client does not parse the block. If the
+    // block names the attribute that the client adds, the cluster discards
+    // the attribute of the caller with no message.
     refused(
         "a typed range on a path whose string already opens with `<…>`",
         client
             .read_table_rows::<Visit>(TablePath::new(format!("<columns=[n]>{visits}")).range(0..2)),
     )?;
 
-    // A backwards range comes back empty at 200; a negative row index is
-    // clamped to 0 and comes back with real rows. `5..3` is built from
-    // variables because clippy rejects the literal.
+    // A range with its limits in the incorrect sequence comes back empty with
+    // a 200. The cluster changes a negative row index to 0, and the read
+    // comes back with real rows. The code makes `5..3` from variables because
+    // clippy rejects the literal.
     let (from, to) = (5_i64, 3_i64);
     refused(
         "range(5..3), as `&rows[5..3]` would be",
@@ -298,7 +311,7 @@ fn run() -> Result<(), ClientError> {
             TablePath::new(&visits).range(RowRange::keys(Key::from("b")..Key::from("a"))),
         ),
     )?;
-    // What the refusal guards against: a negative lower limit reads from row 0.
+    // The cause of the error: a negative lower limit reads from row 0.
     check(
         "and the cluster really does clamp: <ranges=[{lower_limit={row_index=-5}}]> is all 5 rows",
         client
@@ -324,7 +337,7 @@ struct Visit {
     n: i64,
 }
 
-/// The five rows every check above is measured against, in key order.
+/// The five rows that each check above uses, in key sequence.
 fn rows() -> impl Iterator<Item = Visit> {
     [
         ("a", "/x"),
@@ -342,7 +355,8 @@ fn rows() -> impl Iterator<Item = Visit> {
     })
 }
 
-/// Rows as `host/path host/path …`, so a check reads as the table does.
+/// The rows as `host/path host/path …`, thus a check has the same form as
+/// the table.
 fn summary(rows: &[Visit]) -> String {
     rows.iter()
         .map(|row| format!("{}{}", row.host, row.path))
@@ -350,7 +364,7 @@ fn summary(rows: &[Visit]) -> String {
         .join(" ")
 }
 
-/// A Skiff format naming one column of the table.
+/// A Skiff format that names one column of the table.
 fn n_only() -> SkiffFormat {
     SkiffFormat::new(vec![SkiffSchemaRef::Inline(SkiffSchema::tuple([
         SkiffSchema::named("n", SkiffWireType::Int64),
@@ -358,9 +372,9 @@ fn n_only() -> SkiffFormat {
     .expect("one named tuple is a valid format")
 }
 
-/// How many rows a Skiff answer holds.
+/// The number of rows in a Skiff answer.
 ///
-/// Decoded rather than divided out of the byte count.
+/// The code decodes the rows and does not divide the byte count.
 fn skiff_rows(stream: &[u8]) -> Result<usize, ClientError> {
     let mut decoder = SkiffDecoder::new(stream, n_only());
     let mut rows = 0;
@@ -374,10 +388,11 @@ fn skiff_rows(stream: &[u8]) -> Result<usize, ClientError> {
     Ok(rows)
 }
 
-/// Checks that a call was refused *locally*, before anything was sent.
+/// Makes sure that the client stopped a call locally, before it sent a
+/// request.
 ///
-/// `ClientError::Config` is the assertion: a cluster that answered would have
-/// failed as `Transport` or `Cluster`.
+/// `ClientError::Config` is the assertion: an answer from a cluster gives
+/// `Transport` or `Cluster`.
 fn refused<T>(what: &str, outcome: Result<T, ClientError>) -> Result<(), ClientError> {
     match outcome {
         Ok(_) => {

@@ -1,44 +1,46 @@
-//! Finding record boundaries without decoding.
+//! Finds where records end and does not decode them.
 //!
-//! A YTsaurus job reads a *list fragment* — `value; value; value;` — from a pipe,
-//! and that stream can be far larger than memory. To consume it incrementally you
-//! need to answer one question about a partially-filled buffer: **where does the
-//! next complete value end, and is there one at all?**
+//! A YTsaurus job reads a list fragment (`value; value; value;`) from a pipe,
+//! and that stream can be much larger than memory. To read the stream in
+//! parts, a reader must know two things about a buffer that is not full. The
+//! reader must know where the next complete value ends, and if there is a
+//! complete value.
 //!
-//! [`scan_value`] answers exactly that. It walks the token stream without
-//! allocating or building any value, and reports either the length of the first
-//! complete value or that more bytes are needed. Truncation is reported as
-//! [`Scan::Incomplete`] rather than as an error, which is what makes it safe to
-//! call on a buffer that stops in the middle of a record.
+//! [`scan_value`] gives those two answers. It goes through the token stream,
+//! allocates nothing and makes no value. It returns the length of the first
+//! complete value, or reports that more bytes are necessary. For truncated
+//! input, it returns [`Scan::Incomplete`] and not an error. Thus a call on a
+//! buffer that stops in a record is safe.
 
 use crate::{MAX_DEPTH, error::YsonError, lexer::YsonIterator, node::Token, ser::YsonFormat};
 
-/// Outcome of scanning for one complete value.
+/// The result of a scan for one complete value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scan {
-    /// A complete value occupies the first `len` bytes of the input.
+    /// A complete value is in the first `len` bytes of the input.
     Complete {
-        /// Length of the value in bytes, from the start of the input.
+        /// The length of the value in bytes, from the start of the input.
         len: usize,
     },
-    /// The input ends in the middle of a value; supply more bytes and retry.
+    /// The input ends in a value. More bytes are necessary before the next
+    /// call.
     ///
-    /// An empty input is also `Incomplete`: whether that means "end of stream"
-    /// or "not read enough yet" is for the caller to decide.
+    /// An empty input is also `Incomplete`. The caller decides if that is the
+    /// end of the stream or if more data will come.
     Incomplete,
 }
 
 /// Returns the length of the first complete YSON value in `input`.
 ///
-/// The returned length includes leading whitespace, and comments in text
-/// format, so `&input[..len]` can go straight to [`crate::from_slice`]. A
-/// leading item separator is *not* consumed: strip it before calling.
+/// The length includes whitespace and, in text format, comments before the
+/// value, so `&input[..len]` can go directly to [`crate::from_slice`]. The
+/// function does not read an item separator there: the caller removes it.
 ///
 /// # Errors
 ///
-/// Returns [`YsonError`] if the input is malformed in a way that more data
-/// cannot fix, such as an invalid marker or a mismatched bracket. Running out of
-/// bytes is never an error; it is [`Scan::Incomplete`].
+/// Returns [`YsonError`] if the input is incorrect and more data cannot
+/// correct it, for example an incorrect marker or a bracket with no pair.
+/// An end of the bytes is not an error: it is [`Scan::Incomplete`].
 ///
 /// # Examples
 ///
@@ -58,18 +60,19 @@ pub fn scan_value(input: &[u8], format: YsonFormat) -> Result<Scan, YsonError> {
 
     match scan_tree(&mut lexer, 1, &mut ()) {
         Ok(()) => Ok(Scan::Complete { len: lexer.pos() }),
-        // Running past the end of the buffer means "not enough bytes yet", not
-        // "broken". The caller distinguishes the two by knowing whether the
-        // underlying stream is exhausted.
+        // The end of the buffer in a value means that more bytes are
+        // necessary, not that the input is corrupt. The caller knows if the
+        // stream has more data, and thus knows which of the two it is.
         Err(YsonError::Eof | YsonError::UnexpectedEof(_)) => Ok(Scan::Incomplete),
         Err(e) => Err(e),
     }
 }
 
-/// Receives every attribute block a scan finds well formed.
+/// Receives each attribute block that a scan finds to be correct.
 pub(crate) trait AttributeLog {
-    /// The block whose `<` ends at byte `start` ends at byte `end`, after its
-    /// `>`, and scans with its values `depth` levels deep.
+    /// The `<` of the block ends at byte `start`. The block ends at byte
+    /// `end`, after its `>`. The scan finds its values at a depth of `depth`
+    /// levels.
     fn record(&mut self, start: usize, end: usize, depth: usize);
 }
 
@@ -78,11 +81,13 @@ impl AttributeLog for () {
     fn record(&mut self, _start: usize, _end: usize, _depth: usize) {}
 }
 
-/// `<tree> = [ <attributes> ], <object>` for a node `depth` levels deep.
+/// `<tree> = [ <attributes> ], <object>` for a node at a depth of `depth`
+/// levels.
 ///
-/// The depth limit is [`MAX_DEPTH`], the deserializer's and
-/// [`crate::parse_value`]'s too, so anything this accepts can be decoded, and
-/// a hostile stream cannot drive the scanner into deep recursion.
+/// The depth limit is [`MAX_DEPTH`], which is also the limit of the
+/// deserializer and of [`crate::parse_value`]. Thus the crate can decode all
+/// input that this function accepts, and a hostile stream cannot cause deep
+/// recursion in the scanner.
 fn scan_tree(
     lexer: &mut YsonIterator<'_>,
     depth: usize,
@@ -129,8 +134,8 @@ fn scan_object(
     }
 }
 
-/// `<list-fragment> = { <list-item>, ";" }, [ <list-item> ]` up to `]`, each
-/// item `depth` levels deep.
+/// `<list-fragment> = { <list-item>, ";" }, [ <list-item> ]` until `]`. Each
+/// item is at a depth of `depth` levels.
 fn scan_list(
     lexer: &mut YsonIterator<'_>,
     depth: usize,
@@ -150,9 +155,10 @@ fn scan_list(
     }
 }
 
-/// `<map-fragment> = { <key-value-pair>, ";" }, [ <key-value-pair> ]` up to
-/// `end` (`}` for a map, `>` for an attribute block), each value `depth`
-/// levels deep. Every attribute block inside it goes to `log`.
+/// `<map-fragment> = { <key-value-pair>, ";" }, [ <key-value-pair> ]` until
+/// `end` (`}` for a map, `>` for an attribute block). Each value is at a
+/// depth of `depth` levels. Each attribute block in the fragment goes to
+/// `log`.
 pub(crate) fn scan_fragment(
     lexer: &mut YsonIterator<'_>,
     depth: usize,
@@ -265,7 +271,8 @@ mod tests {
         assert_eq!(complete(&[0x02, 0x02], YsonFormat::Binary), 2);
         // 0x01 string, zigzag(3) = 6, "abc"
         assert_eq!(complete(b"\x01\x06abc", YsonFormat::Binary), 5);
-        // A string whose bytes contain YSON punctuation must not confuse the scan.
+        // YSON punctuation in the bytes of a string must not change the
+        // result of the scan.
         assert_eq!(complete(b"\x01\x06};]", YsonFormat::Binary), 5);
         // 0x03 double + 8 bytes
         assert_eq!(
@@ -276,7 +283,7 @@ mod tests {
 
     #[test]
     fn scans_a_binary_map_and_stops_at_the_boundary() {
-        // {a=1};{a=1}
+        // `{a=1};{a=1}`
         let one = b"{\x01\x02a=\x02\x02}";
         let mut two = one.to_vec();
         two.push(b';');
@@ -296,7 +303,7 @@ mod tests {
                 "cut at {cut}"
             );
         }
-        // A string header promising more bytes than are present.
+        // A string header that gives more bytes than the input has.
         assert_eq!(
             scan_value(b"\x01\x14abc", YsonFormat::Binary).expect("no error"),
             Scan::Incomplete
@@ -311,7 +318,8 @@ mod tests {
         assert_eq!(complete(b"[\x02\x04;2u;1.5]", YsonFormat::Binary), 11);
         assert_eq!(complete(b"[ \x02\x04 ; x ]", YsonFormat::Binary), 10);
 
-        // {a={b=1;a=2}};{a=#}, the first with a binary key and a text value.
+        // `{a={b=1;a=2}};{a=#}`. The first record has a binary key and a text
+        // value.
         let one = b"{\x01\x02a={b=1;a=2}}";
         let mut two = one.to_vec();
         two.extend_from_slice(b";{a=#}");
@@ -321,9 +329,9 @@ mod tests {
 
     #[test]
     fn a_cut_inside_a_text_token_is_incomplete() {
-        // Every text token is cut somewhere here: `-`, `1.5e`, `%fal`, `%`,
-        // `"q`, `ide`, `-.`, `%+`, a uint64 above `i64::MAX` before its `u`.
-        // None of those cuts is malformed input.
+        // The test cuts each text token at some position: `-`, `1.5e`, `%fal`,
+        // `%`, `"q`, `ide`, `-.`, `%+`, a uint64 larger than `i64::MAX` before
+        // its `u`. Not one of those cuts is incorrect input.
         let mixed = b"{\x01\x02a=[-12;1.5e3;%false;\"q\";2u;ident;18446744073709551615u;-.5;\
                       %+inf;b%c];b=%true}";
         let text = b"{a=[-12;1.5e3;%false;\"q\";2u;ident;18446744073709551615u;-.5;\
@@ -357,7 +365,7 @@ mod tests {
 
     #[test]
     fn nesting_is_limited_at_the_upstream_256_levels() {
-        // Every node counts, the innermost one included, as upstream's parser
+        // Each node counts, the innermost node also, as the parser of upstream
         // counts them (`yt/yt/core/yson/parser_detail.h:171-177`).
         let nested = |depth: usize, innermost: &[u8]| {
             let mut bytes = vec![b'['; depth];
@@ -381,20 +389,20 @@ mod tests {
 
     #[test]
     fn rejects_malformed_input() {
-        // Undefined marker.
+        // A marker that has no definition.
         assert!(scan_value(&[0x07], YsonFormat::Binary).is_err());
-        // Comments are not read in binary mode.
+        // Binary mode does not read comments.
         assert!(scan_value(b"/* c */\x02\x02", YsonFormat::Binary).is_err());
         assert!(scan_value(b"[\x02\x02;/]", YsonFormat::Binary).is_err());
-        // A malformed text literal inside a binary list.
+        // An incorrect text literal in a binary list.
         assert!(scan_value(b"[%x]", YsonFormat::Binary).is_err());
-        // A number that does not parse and does not reach the end of the input.
+        // A number that does not parse and does not go to the end of the input.
         assert!(scan_value(b"[18446744073709551616u]", YsonFormat::Binary).is_err());
         assert!(scan_value(b"[-.]", YsonFormat::Binary).is_err());
         assert!(scan_value(b"[18446744073709551615]", YsonFormat::Binary).is_err());
-        // Map with no `=`.
+        // A map with no `=`.
         assert!(scan_value(b"{a 1}", YsonFormat::Text).is_err());
-        // Closing bracket with nothing open.
+        // A bracket that ends a list, with no list open.
         assert!(scan_value(b"]", YsonFormat::Text).is_err());
     }
 
@@ -406,7 +414,8 @@ mod tests {
 
     #[test]
     fn text_comments_count_toward_the_value() {
-        // Leading trivia is included so the slice can be re-parsed as-is.
+        // The length includes the comment before the value, so the parser
+        // can parse the slice again with no change.
         assert_eq!(complete(b"/* c */42", YsonFormat::Text), 9);
         assert_eq!(complete(b"  42", YsonFormat::Text), 4);
     }

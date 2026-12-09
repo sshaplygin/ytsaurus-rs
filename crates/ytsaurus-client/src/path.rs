@@ -1,11 +1,12 @@
-//! Table paths that carry attributes.
+//! Table paths that have attributes.
 //!
-//! A YTsaurus path is a YSON value, and attributes on it change what a command
-//! does: `<append=%true>//tmp/log` adds rows where `//tmp/log` replaces them,
-//! and `columns` and `ranges` select part of a table on a read. [`TablePath`]
-//! builds them, and `From<&str>` keeps a plain path plain. The spellings are
-//! the [rich YPath reference](https://ytsaurus.tech/docs/en/user-guide/storage/ypath)'s,
-//! as the Go SDK's `ypath.Rich` renders them.
+//! A YTsaurus path is a YSON value, and the attributes on it change what a
+//! command does. `<append=%true>//tmp/log` adds rows, where `//tmp/log`
+//! replaces them. `columns` and `ranges` select a part of a table on a read.
+//! [`TablePath`] makes these paths, and `From<&str>` keeps a plain path plain.
+//! The syntax is that of the
+//! [rich YPath reference](https://ytsaurus.tech/docs/en/user-guide/storage/ypath),
+//! as `ypath.Rich` of the Go SDK renders it.
 
 use std::ops::{Bound, RangeBounds};
 
@@ -22,19 +23,19 @@ use crate::yson_build;
 /// let head = TablePath::new("//tmp/log").columns(["host", "status"]).range(0..100);
 /// ```
 ///
-/// Append is a write attribute; columns and ranges are read attributes, as in
-/// the C++ `TRichYPath` and the Go `ypath.Rich`. The path string is never
-/// parsed. Each refusal below replaces a silent 200 from the cluster
+/// Append is a write attribute. Columns and ranges are read attributes, as in
+/// the C++ `TRichYPath` and the Go `ypath.Rich`. The client does not parse the
+/// path string. Each refusal in this list replaces a 200 with no message
 /// ([Selecting columns and rows on a path](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#selecting-columns-and-rows-on-a-path)):
 ///
-/// - a write refuses a typed selection: the cluster ignores it and replaces
-///   the whole table;
-/// - a write refuses a string with a leading `<…>` or an unescaped `[` or `{`;
-///   a read sends such a string verbatim;
-/// - a read refuses a typed selection of a kind the string already spells
-///   (`{…}` columns, `[…]` rows), and any typed selection on a string that
-///   opens with `<…>`;
-/// - a read refuses a [`RowRange`] with a negative row index, or one that ends
+/// - A write refuses a typed selection, because the cluster ignores it and
+///   replaces all of the table.
+/// - A write refuses a string that starts with `<…>` or has an unescaped `[`
+///   or `{`. A read sends such a string with no change.
+/// - A read refuses a typed selection of a type that the string has (`{…}`
+///   columns, `[…]` rows). It also refuses each typed selection on a string
+///   that starts with `<…>`.
+/// - A read refuses a [`RowRange`] with a negative row index, or one that ends
 ///   before it starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TablePath {
@@ -45,9 +46,9 @@ pub struct TablePath {
 }
 
 impl TablePath {
-    /// A path that names the whole table: a write **replaces** its contents,
-    /// a read returns every row of every column — the defaults everywhere in
-    /// YTsaurus.
+    /// A path that names all of the table. A write **replaces** the contents
+    /// of the table, and a read returns each row of each column. These are
+    /// the defaults in all of YTsaurus.
     #[must_use]
     pub fn new(path: impl Into<String>) -> Self {
         Self {
@@ -58,10 +59,11 @@ impl TablePath {
         }
     }
 
-    /// Adds rows to the table instead of replacing it. The table must exist,
-    /// or the cluster answers `Error getting basic attributes of user objects`,
-    /// and a sorted table stays sorted: a row below the last key is refused
-    /// with `Sort order violation`. See
+    /// Adds rows to the table and does not replace it. The table must be
+    /// there, or the cluster answers
+    /// `Error getting basic attributes of user objects`. A sorted table stays
+    /// sorted: the cluster refuses a row with a key that is less than the last
+    /// key, with `Sort order violation`. More data is in
     /// [Appending to a table](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#appending-to-a-table).
     #[must_use]
     pub fn append(mut self) -> Self {
@@ -69,22 +71,25 @@ impl TablePath {
         self
     }
 
-    /// Reads only the named columns, as the path's `columns` attribute, which
-    /// only read commands recognise. Calling this again replaces the selection.
+    /// Reads only the named columns, as the `columns` attribute of the path.
+    /// Only read commands use that attribute. A second call replaces the
+    /// selection.
     ///
-    /// A column the table lacks is not an error: rows come back without it, so
-    /// a typo decodes short into a map and fails only into a struct. An empty
-    /// selection is sent and answers one empty map per row: a range's row count
-    /// with no column bytes, which [`Client::row_count`](crate::Client::row_count)
-    /// cannot give.
+    /// A column that the table does not have is not an error: the rows arrive
+    /// without it. Thus an incorrect name gives a map with fewer entries, and
+    /// gives an error only for a struct. The client sends an empty selection,
+    /// and the answer is one empty map for each row. That is the row count of
+    /// a range with no column bytes, which
+    /// [`Client::row_count`](crate::Client::row_count) cannot give.
     #[must_use]
     pub fn columns(mut self, columns: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.columns = Some(columns.into_iter().map(Into::into).collect());
         self
     }
 
-    /// Reads only the rows a [`RowRange`] selects. Called several times, the
-    /// ranges are read one after another, in order. Plain Rust ranges convert:
+    /// Reads only the rows that a [`RowRange`] selects. After more than one
+    /// call, the cluster reads the ranges one after the other, in the sequence
+    /// of the calls. Plain Rust ranges convert:
     ///
     /// ```
     /// # use ytsaurus_client::{Key, RowRange, TablePath};
@@ -98,20 +103,21 @@ impl TablePath {
         self
     }
 
-    /// Whether [`TablePath::append`] was called; `false` for a string that
-    /// spells `<append=%true>` itself, which a write refuses.
+    /// Tells if a caller called [`TablePath::append`]. It is `false` for a
+    /// string that has `<append=%true>` in it, which a write refuses.
     #[must_use]
     pub fn is_append(&self) -> bool {
         self.append
     }
 
-    /// The columns [`TablePath::columns`] selected, if any.
+    /// The columns that [`TablePath::columns`] selected, if there are some.
     #[must_use]
     pub fn selected_columns(&self) -> Option<&[String]> {
         self.columns.as_deref()
     }
 
-    /// The ranges [`TablePath::range`] added, in the order they will be read.
+    /// The ranges that [`TablePath::range`] added, in the sequence in which
+    /// the cluster reads them.
     #[must_use]
     pub fn selected_ranges(&self) -> &[RowRange] {
         &self.ranges
@@ -123,8 +129,8 @@ impl TablePath {
         &self.path
     }
 
-    /// The path as the command parameter wants it: a bare string when there are
-    /// no attributes.
+    /// The path in the form of the command parameter: a bare string when
+    /// there are no attributes.
     pub(crate) fn to_yson(&self) -> YsonValue {
         let path = yson_build::string(&self.path);
         let mut attributes: Vec<(&str, YsonValue)> = Vec::new();
@@ -150,9 +156,10 @@ impl TablePath {
         }
     }
 
-    /// Why a write must not send this path: a typed selection, a leading `<…>`
-    /// block, or an unescaped `[` or `{` in the string. The cluster ignores a
-    /// selection on a write and replaces the whole table with a 200.
+    /// The cause for which a write must not send this path. The causes are a
+    /// typed selection, a `<…>` block at the start, and an unescaped `[` or
+    /// `{` in the string. The cluster ignores a selection on a write and
+    /// replaces all of the table with a 200.
     pub(crate) fn write_refusal(&self) -> Option<String> {
         if self.columns.is_some() {
             return Some(format!(
@@ -194,9 +201,9 @@ impl TablePath {
         None
     }
 
-    /// Why a read must not send this path: a range asking for rows no table has,
-    /// or a typed selection that conflicts with the string
-    /// ([`TablePath::selection_conflict`]).
+    /// The cause for which a read must not send this path. The causes are a
+    /// range that asks for rows that no table has, and a typed selection that
+    /// conflicts with the string ([`TablePath::selection_conflict`]).
     pub(crate) fn read_refusal(&self) -> Option<String> {
         for range in &self.ranges {
             if let Some(reason) = range.refusal() {
@@ -211,16 +218,20 @@ impl TablePath {
         )
     }
 
-    /// Why the attributes about to be added cannot ride on this path string.
+    /// The cause for which this path string cannot have the attributes that
+    /// the command adds.
     ///
-    /// The string goes as a YSON string node with the attributes outside it
-    /// (`<columns=[n]>"//tmp/t{k}"`), and the outer attribute wins at 200. So a
-    /// kind the string already spells is refused, since the string's half would
-    /// be discarded silently; different kinds compose and pass. A leading `<…>`
-    /// is refused because this client does not parse it to see which it names.
+    /// The string goes as a YSON string node, and the attributes are on the
+    /// node (`<columns=[n]>"//tmp/t{k}"`). The cluster uses the outer
+    /// attribute and answers 200. Thus the method refuses a type of selection
+    /// that the string has, because the cluster discards the part in the
+    /// string with no message. Different types combine and pass. The method
+    /// refuses a `<…>` at the start because this client does not parse it to
+    /// find which attribute it names.
     ///
-    /// `columns_source` and `rows_source` name what adds each attribute, since
-    /// a Skiff read synthesises `columns` from its format's fields.
+    /// `columns_source` and `rows_source` name the code that adds each
+    /// attribute, because a Skiff read makes `columns` from the fields of its
+    /// format.
     pub(crate) fn selection_conflict(
         &self,
         adding_columns: bool,
@@ -243,7 +254,8 @@ impl TablePath {
                 self.path
             ));
         }
-        // One string can spell both (`//tmp/t{a}[#0:#2]`), so each is checked.
+        // One string can have the two (`//tmp/t{a}[#0:#2]`), and thus the code
+        // examines each.
         let spelled = unescaped_selectors(&self.path);
         if adding_columns && spelled.columns {
             return Some(format!(
@@ -271,8 +283,8 @@ impl TablePath {
     }
 }
 
-/// The first unescaped `[` or `{` in a path string: selection syntax, since
-/// rich YPath escapes a literal one (and `\\`) with a backslash.
+/// The first unescaped `[` or `{` in a path string. It is selection syntax,
+/// because rich YPath escapes a literal one (and `\\`) with a backslash.
 fn first_unescaped_selector(path: &str) -> Option<char> {
     let mut bytes = path.bytes();
     while let Some(byte) = bytes.next() {
@@ -288,8 +300,8 @@ fn first_unescaped_selector(path: &str) -> Option<char> {
     None
 }
 
-/// Which selections a path string spells. One string can carry both, and only
-/// a kind added a second time conflicts.
+/// The selections that a path string has. One string can have the two, and
+/// only a type that is added a second time conflicts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selectors {
     /// An unescaped `[`: a row range.
@@ -317,18 +329,19 @@ fn unescaped_selectors(path: &str) -> Selectors {
     found
 }
 
-/// One entry of a path's `ranges` attribute: which rows to read, by one of the
-/// [rich YPath reference](https://ytsaurus.tech/docs/en/user-guide/storage/ypath)'s
-/// selectors:
+/// One entry of the `ranges` attribute of a path: the rows to read, by one of
+/// the selectors of the
+/// [rich YPath reference](https://ytsaurus.tech/docs/en/user-guide/storage/ypath):
 ///
-/// - [`RowRange::rows`]: by row index; plain Rust ranges convert via `Into`;
-/// - [`RowRange::keys`]: by key, on a sorted table;
-/// - [`RowRange::exact_key`]: the rows whose key starts with a tuple.
+/// - [`RowRange::rows`]: by row index. Plain Rust ranges convert through
+///   `Into`.
+/// - [`RowRange::keys`]: by key, on a sorted table.
+/// - [`RowRange::exact_key`]: the rows with a key that starts with a tuple.
 ///
 /// No constructor mixes `exact` with a limit. A read refuses a negative row
-/// index, which the cluster clamps to 0, and a range that ends before it
-/// starts, which it answers with no rows; an empty range such as `5..5` is
-/// sent.
+/// index, which the cluster clamps to 0. It also refuses a range that ends
+/// before it starts, for which the cluster answers with no rows. The client
+/// sends an empty range, for example `5..5`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowRange {
     lower: Option<Limit>,
@@ -337,13 +350,14 @@ pub struct RowRange {
 }
 
 impl RowRange {
-    /// Rows by index: `rows(0..100)`, `rows(100..)`, `rows(..)`. The cluster's
-    /// `row_index` limits are inclusive below and exclusive above, as Rust's
-    /// ranges are, so `0..2` is rows 0 and 1 and `..=2` rows 0 through 2.
+    /// Rows by index: `rows(0..100)`, `rows(100..)`, `rows(..)`. The
+    /// `row_index` limits of the cluster are inclusive at the lower end and
+    /// exclusive at the upper end, as Rust ranges are. Thus `0..2` is rows 0
+    /// and 1, and `..=2` is rows 0 to 2.
     #[must_use]
     pub fn rows(rows: impl RangeBounds<i64>) -> Self {
-        // Saturating at i64::MAX is exact: no row has that index, so the bound
-        // selects the same rows either way.
+        // Saturation at i64::MAX is accurate: no row has that index, and thus
+        // the bound selects the same rows.
         let lower = match rows.start_bound() {
             Bound::Included(&index) => Some(Limit::RowIndex(index)),
             Bound::Excluded(&index) => Some(Limit::RowIndex(index.saturating_add(1))),
@@ -361,19 +375,22 @@ impl RowRange {
         }
     }
 
-    /// Rows by key, on a sorted table; the inclusivity travels with the range.
+    /// Rows by key, on a sorted table. The range sets if each bound is
+    /// inclusive.
     ///
-    /// `keys(a..b)` sends `{key=[…]}` on both sides, as the Go SDK's `ypath.Key`
-    /// does. An inclusive upper bound is sent as `{key_bound=["<="; […]]}` and
-    /// an exclusive lower one as `{key_bound=[">"; […]]}`; the cluster accepts a
-    /// range mixing the two selectors.
+    /// `keys(a..b)` sends `{key=[…]}` on the two sides, as `ypath.Key` of the
+    /// Go SDK does. An inclusive upper bound goes as
+    /// `{key_bound=["<="; […]]}`, and an exclusive lower bound goes as
+    /// `{key_bound=[">"; […]]}`. The cluster accepts a range that has the two
+    /// selectors.
     ///
-    /// A key shorter than the table's key columns is a prefix, compared by
-    /// opposite rules: `key` compares whole keys, the shorter tuple smaller,
-    /// while `key_bound` truncates the row's key to the prefix, so every row
-    /// sharing it compares equal. `a..b` and `a..=b` differ by a whole prefix
-    /// group, and an exclusive lower bound skips every row of its prefix; give
-    /// a full key to skip one row. On a table keyed `(host, path)` holding
+    /// A key that is shorter than the key columns of the table is a prefix,
+    /// which the two selectors compare by opposite rules. `key` compares full
+    /// keys, and the shorter tuple is smaller. `key_bound` truncates the key
+    /// of the row to the prefix, and thus each row with that prefix compares
+    /// equal. `a..b` and `a..=b` are different by a full prefix group. An
+    /// exclusive lower bound removes each row of its prefix, and a full key
+    /// removes one row. On a table with the key `(host, path)` that has
     /// `(a,/x) (a,/y) (b,/x) (b,/y) (c,/x)`:
     ///
     /// | asked for | rows back |
@@ -382,7 +399,7 @@ impl RowRange {
     /// | `keys(a..=b)` | `(a,/x) (a,/y) (b,/x) (b,/y)` |
     /// | `keys((Excluded(a), Unbounded))` | `(b,/x) (b,/y) (c,/x)` |
     ///
-    /// See [Selecting columns and rows on a path](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#selecting-columns-and-rows-on-a-path).
+    /// More data: [Selecting columns and rows on a path](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#selecting-columns-and-rows-on-a-path).
     #[must_use]
     pub fn keys(keys: impl RangeBounds<Key>) -> Self {
         let lower = match keys.start_bound() {
@@ -408,9 +425,9 @@ impl RowRange {
         }
     }
 
-    /// Exactly the rows whose full key starts with `key`: the reference's
-    /// `exact` selector. On a table keyed `(host, path)`,
-    /// `exact_key(Key::from("example.com"))` is every row of that host, the
+    /// The rows with a full key that starts with `key`: the `exact` selector
+    /// of the reference. On a table with the key `(host, path)`,
+    /// `exact_key(Key::from("example.com"))` is each row of that host, the
     /// same rows as `keys(k..=k)`.
     #[must_use]
     pub fn exact_key(key: impl Into<Key>) -> Self {
@@ -436,12 +453,16 @@ impl RowRange {
         yson_build::map(entries)
     }
 
-    /// Why this range asks for rows no table has: a negative row index, which
-    /// the cluster clamps to 0, so a lower bound reads from the start and an
-    /// upper one reads nothing; or a range that ends before it starts, which
-    /// the cluster answers with no rows. Both arrive computed from an offset
-    /// gone wrong and both are a 200, so they are refused as `&rows[5..3]`
-    /// would panic. An empty range (`5..5`, `keys(a..a)`) is fine.
+    /// The cause for which this range asks for rows that no table has. One
+    /// cause is a negative row index, which the cluster clamps to 0. Then a
+    /// lower bound reads from the start and an upper bound reads nothing. The
+    /// other cause is a range that ends before it starts, for which the
+    /// cluster answers with no rows.
+    ///
+    /// The two come from an incorrect calculation of an offset, and the
+    /// answer to each is a 200. Thus the client refuses them, as
+    /// `&rows[5..3]` panics. An empty range (`5..5`, `keys(a..a)`) is
+    /// permitted.
     fn refusal(&self) -> Option<String> {
         for limit in [&self.lower, &self.upper] {
             if let Some(Limit::RowIndex(index)) = limit
@@ -481,10 +502,10 @@ impl RowRange {
     }
 }
 
-/// How two key tuples order, when this client can tell: component-wise, a
-/// shorter tuple first when the rest match. Components of different types give
-/// `None` and no refusal, since the cluster reads int64 `42` and uint64 `42u`
-/// as one key.
+/// The sequence of two key tuples, when this client can know it: by
+/// component, and a shorter tuple first when the other components are equal.
+/// Components of different types give `None` and no refusal, because the
+/// cluster reads int64 `42` and uint64 `42u` as one key.
 fn key_ordering(lower: &Key, upper: &Key) -> Option<std::cmp::Ordering> {
     for (lower, upper) in lower.0.iter().zip(upper.0.iter()) {
         if lower.attributes.is_some() || upper.attributes.is_some() {
@@ -541,19 +562,20 @@ impl From<std::ops::RangeFull> for RowRange {
     }
 }
 
-/// One limit of a [`RowRange`], in the cluster's own representation.
+/// One limit of a [`RowRange`], in the representation of the cluster.
 #[derive(Debug, Clone, PartialEq)]
 enum Limit {
     /// `{row_index=N}`.
     RowIndex(i64),
-    /// `{key=[…]}` — inclusive as a lower limit, exclusive as an upper one.
+    /// `{key=[…]}`: inclusive as a lower limit, exclusive as an upper limit.
     Key(Key),
-    /// `{key_bound=[relation; […]]}` — the two inclusivities `key` cannot say.
+    /// `{key_bound=[relation; […]]}`: the two limits that `key` cannot give.
     KeyBound { relation: &'static str, key: Key },
 }
 
 impl Limit {
-    /// The key this limit compares against; `keys(a..=b)` mixes both spellings.
+    /// The key with which this limit compares. `keys(a..=b)` uses the two
+    /// forms.
     fn key(&self) -> Option<&Key> {
         match self {
             Limit::RowIndex(_) => None,
@@ -573,9 +595,10 @@ impl Limit {
     }
 }
 
-/// A key tuple: the value of one row's key columns, or a prefix of them,
-/// compared component-wise, as the Go SDK's `ypath.Key` takes it. One component
-/// converts from the value; a composite key is spelled with [`yson_build`]:
+/// A key tuple: the value of the key columns of one row, or a prefix of them.
+/// The cluster compares it by component, as `ypath.Key` of the Go SDK accepts
+/// it. One component converts from the value. A composite key uses
+/// [`yson_build`]:
 ///
 /// ```
 /// # use ytsaurus_client::{Key, yson_build};
@@ -584,14 +607,14 @@ impl Limit {
 /// let visit = Key::new([yson_build::uint(1_700_000_000)]);
 /// ```
 ///
-/// `From<i64>` sends an int64, which a `uint64` key column matches too
-/// (`{exact={key=[42]}}` and `{exact={key=[42u]}}` return the same row); a key
-/// above `i64::MAX` needs [`yson_build::uint`].
+/// `From<i64>` sends an int64, which a `uint64` key column also accepts
+/// (`{exact={key=[42]}}` and `{exact={key=[42u]}}` return the same row). A
+/// key of more than `i64::MAX` must use [`yson_build::uint`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Key(Vec<YsonValue>);
 
 impl Key {
-    /// A key from its component values, in key-column order.
+    /// A key from its component values, in the sequence of the key columns.
     #[must_use]
     pub fn new(parts: impl IntoIterator<Item = YsonValue>) -> Self {
         Self(parts.into_iter().collect())
@@ -650,7 +673,8 @@ impl From<&TablePath> for TablePath {
     }
 }
 
-// `&&str` comes from iterating `&[&str]`; `Cow<str>` from code that may rewrite a path.
+// `&&str` comes from an iteration of `&[&str]`, and `Cow<str>` comes from
+// code that can change a path.
 impl From<&&str> for TablePath {
     fn from(path: &&str) -> Self {
         Self::new(*path)
@@ -664,8 +688,9 @@ impl From<std::borrow::Cow<'_, str>> for TablePath {
 }
 
 impl std::fmt::Display for TablePath {
-    /// Prints the path as the cluster spells it, `<append=%true;columns=[a]>//tmp/out`,
-    /// so an error names the selection as well as the table.
+    /// Prints the path in the form of the cluster,
+    /// `<append=%true;columns=[a]>//tmp/out`. Thus an error names the
+    /// selection and the table.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let value = self.to_yson();
         if let Some(attributes) = &value.attributes {
@@ -674,7 +699,8 @@ impl std::fmt::Display for TablePath {
                 if i > 0 {
                     f.write_str(";")?;
                 }
-                // Cannot fail: every leaf this type builds is a string, int or boolean.
+                // No error is possible: each leaf that this type makes is a
+                // string, an int or a boolean.
                 let rendered = ytsaurus_yson::to_string(attribute, YsonFormat::Text)
                     .unwrap_or_else(|_| "?".to_owned());
                 write!(f, "{}={rendered}", String::from_utf8_lossy(name))?;
@@ -696,8 +722,8 @@ mod tests {
 
     #[test]
     fn a_plain_path_is_a_plain_string() {
-        // What every version of this crate has sent. A path that started
-        // carrying `<append=%false>` would be a change in the request for no
+        // Each version of this crate sends a plain path as a plain string. A
+        // path with `<append=%false>` is a change in the request with no
         // change in the meaning.
         assert_eq!(rendered(&TablePath::from("//tmp/out")), r#""//tmp/out""#);
     }
@@ -712,9 +738,10 @@ mod tests {
 
     #[test]
     fn a_column_selection_is_a_list_on_the_path() {
-        // The doc's spelling: `columns` is an attribute on the path holding a
-        // list of names. A sibling parameter would be ignored, exactly as a
-        // sibling `append` is.
+        // The syntax of the documentation: `columns` is an attribute on the
+        // path, and its value is a list of names. The cluster ignores a
+        // parameter next to the path, as it ignores `append` next to the
+        // path.
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").columns(["host", "status"])),
             r#"<columns=[host;status]>"//tmp/t""#
@@ -723,8 +750,9 @@ mod tests {
 
     #[test]
     fn naming_columns_again_replaces_the_selection() {
-        // Two calls are one decision revised, not a union — a caller looping
-        // over candidate selections must get the last one, not the sum.
+        // Two calls are one decision that changed, not a union. A caller that
+        // goes through possible selections in a loop must get the last one,
+        // not the sum.
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").columns(["a"]).columns(["b"])),
             r#"<columns=[b]>"//tmp/t""#
@@ -733,8 +761,8 @@ mod tests {
 
     #[test]
     fn a_row_range_renders_the_documented_limits() {
-        // `0..2` is rows 0 and 1 in Rust and on the cluster: lower_limit
-        // inclusive, upper_limit exclusive, both spelled row_index.
+        // `0..2` is rows 0 and 1 in Rust and on the cluster: lower_limit is
+        // inclusive, upper_limit is exclusive, and the two use row_index.
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").range(0..2)),
             r#"<ranges=[{lower_limit={row_index=0};upper_limit={row_index=2}}]>"//tmp/t""#
@@ -751,8 +779,8 @@ mod tests {
             rendered(&TablePath::new("//tmp/t").range(..5)),
             r#"<ranges=[{upper_limit={row_index=5}}]>"//tmp/t""#
         );
-        // `..` is a range with nothing to say, and an empty map is how the
-        // ranges list says "everything".
+        // `..` is a range with no limits, and an empty map in the ranges list
+        // means "all rows".
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").range(..)),
             r#"<ranges=[{}]>"//tmp/t""#
@@ -761,13 +789,13 @@ mod tests {
 
     #[test]
     fn inclusive_row_bounds_become_the_exclusive_wire_form() {
-        // `..=2` includes row 2; the wire only has an exclusive upper
-        // row_index, so it travels as 3.
+        // `..=2` includes row 2. The wire has only an exclusive upper
+        // row_index, and thus the value is 3.
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").range(0..=2)),
             r#"<ranges=[{lower_limit={row_index=0};upper_limit={row_index=3}}]>"//tmp/t""#
         );
-        // An exclusive lower bound has no wire form either; it travels as the
+        // An exclusive lower bound also has no wire form, and goes as the
         // next index.
         assert_eq!(
             rendered(
@@ -780,10 +808,10 @@ mod tests {
 
     #[test]
     fn an_inclusive_bound_at_the_top_of_i64_means_unbounded() {
-        // `..=i64::MAX` has no exclusive spelling one greater, and needs
-        // none: no row index exceeds i64::MAX, so the honest translation is
-        // "no upper limit" — not a saturated bound that would silently drop
-        // the last representable row.
+        // `..=i64::MAX` has no exclusive form that is one more, and none is
+        // necessary. No row index is more than i64::MAX. Thus the correct
+        // translation is "no upper limit". A saturated bound removes the last
+        // possible row with no message.
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").range(0..=i64::MAX)),
             r#"<ranges=[{lower_limit={row_index=0}}]>"//tmp/t""#
@@ -792,9 +820,10 @@ mod tests {
 
     #[test]
     fn key_ranges_use_the_key_selector_where_it_says_the_right_thing() {
-        // The `key` selector is inclusive below and exclusive above by
-        // definition, which is exactly what a Rust `a..b` means — so those two
-        // bounds are sent in the doc's plain form, the one the Go SDK sends.
+        // By definition, the `key` selector is inclusive at the lower end and
+        // exclusive at the upper end, which is the meaning of `a..b` in Rust.
+        // Thus the client sends those two bounds in the plain form of the
+        // documentation, which the Go SDK also sends.
         assert_eq!(
             rendered(
                 &TablePath::new("//tmp/t")
@@ -806,10 +835,11 @@ mod tests {
 
     #[test]
     fn the_other_two_inclusivities_use_key_bound() {
-        // `key` cannot say "strictly above" or "up to and including"; the
-        // documented `key_bound` form — `[relation; prefix]` — can, and the
-        // relation the constructor picks is the only one the docs allow on
-        // that side (`>` `>=` below, `<` `<=` above).
+        // `key` cannot say "more than" or "to and including". The documented
+        // `key_bound` form, `[relation; prefix]`, can. The relation that the
+        // constructor selects is one of the two that the documentation permits
+        // on that side (`>` `>=` for the lower limit, `<` `<=` for the upper
+        // limit).
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").range(RowRange::keys((
                 Bound::Excluded(Key::from("alice")),
@@ -817,7 +847,7 @@ mod tests {
             )))),
             r#"<ranges=[{lower_limit={key_bound=[">";[alice]]};upper_limit={key_bound=["<=";[bob]]}}]>"//tmp/t""#
         );
-        // `a..=b` is the common way to ask for an inclusive top.
+        // `a..=b` is the usual request for an inclusive upper bound.
         assert_eq!(
             rendered(
                 &TablePath::new("//tmp/t")
@@ -837,13 +867,15 @@ mod tests {
 
     #[test]
     fn a_composite_key_keeps_its_components_in_order() {
-        // A key is a tuple compared component-wise; the order given is the
-        // order sent, because reordering it would compare different columns.
+        // A key is a tuple that the cluster compares by component. The client
+        // sends the components in the given sequence, because a different
+        // sequence compares different columns.
         //
-        // `example.com` renders unquoted — the text writer's identifier rule
-        // (`ser::is_safe_unquoted`) allows `.` in the tail. Both spellings are
-        // the same YSON string, and this literal is *fixed*, so pinning the
-        // rendering is safe where pinning a generated value's would not be.
+        // `example.com` renders unquoted: the identifier rule of the text
+        // writer (`ser::is_safe_unquoted`) permits `.` after the first byte.
+        // The two forms are the same YSON string, and this literal is fixed.
+        // Thus an assertion on the rendered text is safe here, and is not
+        // safe for a generated value.
         let key = Key::new([yson_build::string("example.com"), yson_build::int(404)]);
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").range(RowRange::exact_key(key))),
@@ -854,8 +886,8 @@ mod tests {
     #[test]
     fn several_ranges_are_read_in_the_order_given() {
         // "The specified ranges will be read sequentially, in the order in
-        // which they are specified" — so the Vec must not be sorted or
-        // deduplicated on the way out.
+        // which they are specified". Thus the code must not sort the Vec or
+        // remove duplicates from it.
         assert_eq!(
             rendered(&TablePath::new("//tmp/t").range(5..6).range(0..1)),
             r#"<ranges=[{lower_limit={row_index=5};upper_limit={row_index=6}};{lower_limit={row_index=0};upper_limit={row_index=1}}]>"//tmp/t""#
@@ -864,10 +896,10 @@ mod tests {
 
     #[test]
     fn everything_a_path_can_say_fits_on_one_path() {
-        // Append beside a read selection renders fine — the write methods are
-        // what refuse the combination, not the renderer, because a read of an
-        // append-marked path is harmless and refusing it here would make
-        // TablePath order-sensitive.
+        // Append with a read selection renders with no error. The write
+        // methods refuse the combination, and the renderer does not. A read
+        // of a path with the append mark does no harm, and a refusal here
+        // makes TablePath sensitive to the call sequence.
         assert_eq!(
             rendered(
                 &TablePath::new("//tmp/t")
@@ -881,8 +913,8 @@ mod tests {
 
     #[test]
     fn it_is_built_from_every_shape_of_string_a_call_site_has() {
-        // Each shape a call site may pass; `&&str` is what `for path in &paths`
-        // gives, and `Cow` what a function that may rewrite a path returns.
+        // Each shape that a call site can pass. `for path in &paths` gives
+        // `&&str`, and a function that can change a path returns `Cow`.
         let owned = String::from("//tmp/out");
         let borrowed: &str = "//tmp/out";
         let paths = vec!["//tmp/out"];
@@ -902,16 +934,16 @@ mod tests {
 
     #[test]
     fn it_prints_the_way_the_cluster_spells_it() {
-        // So that an error message naming the path says which of the two it
+        // An error message that names the path then tells which of the two it
         // was. "wrote to //tmp/out" and "appended to //tmp/out" are different
-        // events and the difference is the whole feature.
+        // events, and that difference is the full function.
         assert_eq!(TablePath::from("//tmp/out").to_string(), "//tmp/out");
         assert_eq!(
             TablePath::new("//tmp/out").append().to_string(),
             "<append=%true>//tmp/out"
         );
-        // A selection prints too: an error about a partial read should say
-        // which part was being read.
+        // A selection also prints: an error about a partial read must tell
+        // which part the client read.
         assert_eq!(
             TablePath::new("//tmp/t")
                 .columns(["a"])
@@ -926,22 +958,23 @@ mod tests {
         let path = TablePath::new("//tmp/out");
         assert!(!path.is_append());
         assert!(path.clone().append().is_append());
-        // The original is unchanged: the builder returns a new value, so a path
-        // held for reuse cannot be turned into an appending one behind the
-        // caller's back.
+        // The initial value has no change, because the builder returns a new
+        // value. Thus no code can change a path that a caller keeps for a
+        // second use into a path that appends.
         assert!(!path.is_append());
     }
 
     #[test]
     fn a_write_refuses_a_typed_read_selection() {
-        // The design driver of this module: on a write the cluster ignores
-        // `columns` and `ranges` and replaces the whole table with a 200.
-        // Sending them anyway would be that silent loss with nicer syntax.
+        // The cause of the design of this module: on a write the cluster
+        // ignores `columns` and `ranges` and replaces all of the table with a
+        // 200. If the client sends them, the result is that data loss with no
+        // message.
         //
-        // The assertions name the sentence each branch alone can produce. A
-        // looser `contains("range")` would be satisfied by the `Display`
-        // prefix this message opens with — `<ranges=…>//tmp/t` has "range" in
-        // it — and so could not tell the two branches apart at all.
+        // Each assertion names the sentence that only one branch can make.
+        // `contains("range")` is also true for the `Display` prefix at the
+        // start of this message, because `<ranges=…>//tmp/t` has "range" in
+        // it. Thus it cannot find the difference between the two branches.
         let columns = TablePath::new("//tmp/t").columns(["a"]);
         let reason = columns.write_refusal().expect("refused");
         assert!(reason.contains("a write cannot select columns"), "{reason}");
@@ -967,23 +1000,23 @@ mod tests {
 
     #[test]
     fn a_range_asking_for_rows_no_table_has_is_refused() {
-        // Written from variables because clippy's `reversed_empty_ranges`
-        // will not compile the literal `5..3` — which is the shape a real
-        // caller hits too: a backwards range only ever arrives computed, from
-        // a page number or an offset that came out wrong. Measured, the
-        // cluster answers it 200 with no rows.
+        // The range comes from variables, because `reversed_empty_ranges` of
+        // clippy does not compile the literal `5..3`. A real caller has the
+        // same shape: a reversed range always comes from a calculation, from
+        // a page number or an offset with an incorrect value. Measured: the
+        // cluster answers it with 200 and no rows.
         let (from, to) = (5_i64, 3_i64);
         let backwards = TablePath::new("//tmp/t").range(from..to);
         let reason = backwards.read_refusal().expect("refused");
         assert!(reason.contains("starts at 5 and ends at 3"), "{reason}");
 
-        // A negative row index is the *other* failure, and not an empty read:
-        // measured, the cluster clamps it to 0 and answers 200, so
-        // `{lower_limit={row_index=-5}}` returned all five rows of a five-row
-        // table and `-5..2` returned rows 0 and 1. The bound is silently
-        // replaced rather than refused, which is what makes it worth catching
-        // here. The assertion names the clamp so the pre-fix wording — "200
-        // and no rows" — could not satisfy it.
+        // A negative row index is the other error, and is not an empty read.
+        // Measured: the cluster clamps it to 0 and answers 200.
+        // `{lower_limit={row_index=-5}}` returned all five rows of a table of
+        // five rows, and `-5..2` returned rows 0 and 1. The cluster replaces
+        // the bound with no message and does not refuse it, and for this
+        // cause the client catches it here. The assertion names the clamp,
+        // and thus the text "200 and no rows" cannot satisfy it.
         for range in [-5..2, -5..0] {
             let negative = TablePath::new("//tmp/t").range(range);
             let reason = negative.read_refusal().expect("refused");
@@ -994,7 +1027,8 @@ mod tests {
                 "{reason}"
             );
         }
-        // The upper limit is checked too, where the clamp empties the read.
+        // The upper limit also gets a check. There, the clamp makes the read
+        // empty.
         let negative_upper = TablePath::new("//tmp/t").range(..-2);
         assert!(
             negative_upper
@@ -1003,19 +1037,19 @@ mod tests {
                 .contains("is negative")
         );
 
-        // A backwards *key* range is the same mistake in the other selector,
-        // and the cluster answers it the same way — measured,
-        // `{lower_limit={key=[3]};upper_limit={key=[1]}}` came back 200 with
-        // no rows, exactly as `rows(5..3)` did. Refusing one and sending the
-        // other would be an inconsistency with nothing behind it.
+        // A reversed key range is the same error in the other selector, and
+        // the cluster gives the same answer. Measured:
+        // `{lower_limit={key=[3]};upper_limit={key=[1]}}` returned 200 with
+        // no rows, as `rows(5..3)` did. No cause supports a refusal of one
+        // and not of the other.
         let reason = TablePath::new("//tmp/t")
             .range(RowRange::keys(Key::from("b")..Key::from("a")))
             .read_refusal()
             .expect("refused");
         assert!(reason.contains("starts after it ends"), "{reason}");
-        // Including across the two spellings one range entry can mix: an
-        // inclusive key range puts `key` on the low side and `key_bound` on
-        // the high side, and backwards is still backwards.
+        // This is also true for the two forms that one range entry can mix.
+        // An inclusive key range puts `key` on the lower side and `key_bound`
+        // on the upper side, and a reversed range stays reversed.
         assert!(
             TablePath::new("//tmp/t")
                 .range(RowRange::keys(Key::from("b")..=Key::from("a")))
@@ -1023,23 +1057,24 @@ mod tests {
                 .is_some()
         );
 
-        // An *empty* range is not a broken one: `&rows[5..5]` is legal and
-        // means no rows, so a caller computing `start..end` that came out
-        // equal gets an honest empty read rather than an error. The same for
-        // keys, and for a forwards range of either kind.
+        // An empty range is not an incorrect range. `&rows[5..5]` is legal
+        // and means no rows. Thus a caller with a calculated `start..end` of
+        // equal values gets a correct empty read and not an error. The same
+        // applies to keys, and to a forward range of the two types.
         for path in [
             TablePath::new("//tmp/t").range(5..5),
             TablePath::new("//tmp/t").range(0..1),
             TablePath::new("//tmp/t").range(RowRange::keys(Key::from("a")..Key::from("a"))),
             TablePath::new("//tmp/t").range(RowRange::keys(Key::from("a")..Key::from("b"))),
-            // A prefix sorts before the longer key it starts, which is the
-            // `key` rule, so this is forwards and stays sendable.
+            // A prefix sorts before the longer key that starts with it, which
+            // is the `key` rule. Thus this range is forward, and the client
+            // sends it.
             TablePath::new("//tmp/t").range(RowRange::keys(
                 Key::from("a")..Key::new([yson_build::string("a"), yson_build::int(1)]),
             )),
-            // Mixed component types are not compared at all: the cluster
-            // reads int64 42 and uint64 42u as one key, so this client does
-            // not claim to know which of two types sorts first.
+            // The client does not compare components of different types. The
+            // cluster reads int64 42 and uint64 42u as one key, and thus this
+            // client does not decide which of two types sorts first.
             TablePath::new("//tmp/t").range(RowRange::keys(
                 Key::new([yson_build::uint(9)])..Key::new([yson_build::int(2)]),
             )),
@@ -1051,13 +1086,13 @@ mod tests {
     #[test]
     fn an_empty_column_selection_is_sent() {
         // Measured on a local cluster: `<columns=[]>` answers 200 with one
-        // empty map per row, and it composes with a range —
+        // empty map for each row, and it combines with a range.
         // `<columns=[];ranges=[{lower_limit={row_index=0};upper_limit={row_index=2}}]>`
-        // came back as two empty maps. That is a row count over a *range*
-        // with no column bytes on the wire, which `Client::row_count` cannot
-        // give — it reads `@row_count`, a whole-table attribute. A read that
-        // returns one correct record per row is not a request that cannot
-        // succeed, so it goes.
+        // returned two empty maps. That is a row count of a range with no
+        // column bytes on the wire. `Client::row_count` cannot give that,
+        // because it reads `@row_count`, an attribute of the full table. A
+        // read that returns one correct record for each row is a request that
+        // can get a correct answer, and thus the client sends it.
         let empty = TablePath::new("//tmp/t").columns(Vec::<String>::new());
         assert!(empty.read_refusal().is_none());
         assert_eq!(
@@ -1072,23 +1107,25 @@ mod tests {
 
     #[test]
     fn a_write_refuses_selection_syntax_spelled_into_the_string() {
-        // The measured trap, verbatim from the local cluster:
-        // write_table_rows("//tmp/t[#0:#2]", rows) replaced the whole table
-        // and returned success. The string is not parsed; it is refused.
+        // The measured case, as the local cluster gave it:
+        // write_table_rows("//tmp/t[#0:#2]", rows) replaced all of the table
+        // and returned no error. The client does not parse the string, and
+        // refuses it.
         for path in ["//tmp/t[#0:#2]", "//tmp/t{a,b}", "<append=%true>//tmp/t"] {
             let refusal = TablePath::new(path).write_refusal();
             assert!(refusal.is_some(), "{path} was not refused");
         }
-        // An escaped bracket is a node name, not syntax, and stays writable.
+        // An escaped bracket is a node name, not syntax, and a write accepts
+        // it.
         assert!(TablePath::new(r"//tmp/t\[x\]").write_refusal().is_none());
         assert!(TablePath::new(r"//tmp/t\{x\}").write_refusal().is_none());
     }
 
     #[test]
     fn a_read_takes_the_string_verbatim_unless_the_same_selection_joins_it() {
-        // Reads honoured string-spelled ranges before this type existed, and
-        // still do — the cluster reads them correctly there, and a bare
-        // string is passed through whatever it spells.
+        // A read accepts ranges in the string, and the cluster reads them
+        // correctly. The client passes a bare string through with each
+        // content.
         for path in [
             "//tmp/t[#0:#2]",
             "//tmp/t{a}",
@@ -1107,12 +1144,13 @@ mod tests {
                 .is_none()
         );
 
-        // The same *kind* of selection spelled twice is the shape with no
-        // right answer, and measured it is not a draw: in the wire shape this
-        // client sends — attributes hung outside a YSON string node — the
-        // added attribute wins and the caller's string half is discarded
-        // without a word, at 200. `<ranges=[…0:2]>"//tmp/t[#3:#5]"` returned
-        // rows 0-1, and `<columns=[n]>"//tmp/t{k}"` returned column `n`.
+        // The same type of selection given two times has no correct answer.
+        // Measured, the two do not have equal priority. In the wire shape
+        // that this client sends, the attributes are on a YSON string node.
+        // The cluster uses the added attribute and discards the part in the
+        // string of the caller with no message, with a 200.
+        // `<ranges=[…0:2]>"//tmp/t[#3:#5]"` returned rows 0-1, and
+        // `<columns=[n]>"//tmp/t{k}"` returned column `n`.
         let reason = TablePath::new("//tmp/t[#0:#2]")
             .range(0..2)
             .read_refusal()
@@ -1124,11 +1162,11 @@ mod tests {
             .expect("refused");
         assert!(reason.contains("already selects columns"), "{reason}");
 
-        // Different kinds compose, and are sent. Measured:
-        // `<columns=[n]>"//tmp/t[#3:#5]"` gave rows 3-4 carrying only `n`, and
-        // `<ranges=[…0:2]>"//tmp/t{k}"` gave rows 0-1 carrying only `k`. Both
-        // are the read that was asked for, so refusing them would take a
-        // working capability away for a conflict that is not there.
+        // Different types combine, and the client sends them. Measured:
+        // `<columns=[n]>"//tmp/t[#3:#5]"` gave rows 3-4 with only `n`, and
+        // `<ranges=[…0:2]>"//tmp/t{k}"` gave rows 0-1 with only `k`. The two
+        // are the read that the caller asked for. A refusal removes a
+        // function that operates, for a conflict that is not there.
         assert!(
             TablePath::new("//tmp/t[#0:#2]")
                 .columns(["a"])
@@ -1141,8 +1179,8 @@ mod tests {
                 .read_refusal()
                 .is_none()
         );
-        // Unless the string spells both, in which case the doubled half still
-        // bites — `first_unescaped_selector` would only have seen the `{`.
+        // But if the string has the two, the type that is given two times is
+        // a conflict. `first_unescaped_selector` finds only the `{`.
         assert!(
             TablePath::new("//tmp/t{a}[#0:#2]")
                 .range(0..2)
@@ -1150,14 +1188,15 @@ mod tests {
                 .is_some()
         );
 
-        // A leading attribute block is refused whatever it holds and whatever
-        // is being added — not because the cluster objects (it does not:
+        // The client refuses a leading attribute block for each content and
+        // for each added attribute. The cluster does not object:
         // `<ranges=[…0:2]>"<columns=[n]>//tmp/t"` answered 200 with rows 0-1
-        // carrying only `n`, the two composing like any other different
-        // kinds) but because this client cannot read the block to know which
-        // attribute it names. If it names the one being added, the added one
-        // wins silently — `<columns=[k]>"<columns=[n]>//tmp/t"` read `k`. The
-        // conservative answer is the only one available without parsing.
+        // that had only `n`, and the two combined as different types do. But
+        // this client cannot read the block to know which attribute it names.
+        //
+        // If the block names the added attribute, the cluster uses the added
+        // one with no message: `<columns=[k]>"<columns=[n]>//tmp/t"` read
+        // `k`. Without a parser, the refusal is the only safe answer.
         for path in ["<columns=[a]>//tmp/t", "<primary_medium=default>//tmp/t"] {
             let reason = TablePath::new(path)
                 .range(0..2)

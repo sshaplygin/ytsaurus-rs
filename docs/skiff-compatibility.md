@@ -1,141 +1,178 @@
 # Skiff compatibility contract
 
-What "compatible with the Go SDK" means for `ytsaurus-skiff`, and every gap.
+This document gives the meaning of "compatible with the Go SDK" for
+`ytsaurus-skiff`, and it records each item that is not complete.
 
 ## Reference baseline
 
 - Go module: `go.ytsaurus.tech/yt/go` v0.0.33 (published 2026-06-04).
 - Protocol: the [official Skiff format documentation](https://ytsaurus.tech/docs/en/user-guide/storage/skiff).
-- Cluster: the local Docker YTsaurus used by `tests/cluster-e2e/`.
+- Cluster: the local Docker YTsaurus that `tests/cluster-e2e/` uses.
 
-The Go version is pinned in [`tests/skiff-go-interop/go.mod`](../tests/skiff-go-interop/go.mod).
-Moving it means changing this document, the Go vectors and the bidirectional
-test results together, never just because a newer module exists.
+[`tests/skiff-go-interop/go.mod`](../tests/skiff-go-interop/go.mod) pins the
+Go version. A change of the pin must change this document, the Go vectors and the
+results of the bidirectional tests at the same time. A newer module is not a
+sufficient cause to change the pin.
 
-Go is the executable reference; C++ is the normative one. A cluster links
-`library/cpp/skiff` and its job proxy writes with it; Go implements a subset: no
-`int128`/`int256` codec, no `$sparse_columns`, no `$other_columns`. A green Go
-gate is necessary, not sufficient, and where the two disagree C++ decides.
-[`tests/skiff-cpp-interop/`](../tests/skiff-cpp-interop/) compares against C++
-through a wheel; its limits are in its README and [the full-support
-plan](./skiff-full-support-plan.md).
+Go is the executable reference, and C++ is the normative reference. A cluster
+links `library/cpp/skiff`, and the job proxy of the cluster writes with it. Go
+implements a subset: it has no codec for `int128` or `int256`, no
+`$sparse_columns` and no `$other_columns`. A green Go gate is necessary, but
+it is not sufficient. Where Go and C++ do not agree, C++ is correct.
+
+[`tests/skiff-cpp-interop/`](../tests/skiff-cpp-interop/) compares this crate
+with C++ through a wheel. The limits of `tests/skiff-cpp-interop/` are in its
+README and in [the full-support plan](./skiff-full-support-plan.md).
 
 ## Compatibility matrix
 
 | Surface in Go v0.0.33 | Current Rust state | Ship gate |
 | --- | --- | --- |
-| `WireType`: all twenty values | Schema model implemented | Rust enum/YSON tests plus Go reference test |
-| `Schema`, inline table schema and registry reference | Implemented and structurally validated | table roots must be named-field tuples; format parses/renders against Go-shaped values |
-| Dynamic encoder/decoder for the primitives Go codes, variants, repeated variants and tuples | Implemented | Go v0.0.33 vector, Rust round trips, one-byte reads, malformed tag, truncation, blob-limit and row-limit tests. The C++ corpus finds these bytes identical to C++'s for scalars, optionals, list and struct shapes, sparse columns, other-columns, control columns and multiplexed tables. |
-| `int128` and `int256` | Implemented, Rust-only | Go v0.0.33 has no codec for either (`decodeStruct`/`decodeSimpleTypeGeneric` answer "unexpected wire type"; the encoder matches), so the shared corpus cannot contain them, and the C++ bindings expose no 128- or 256-bit type. Byte order is asserted against Rust alone until a cluster fixture or a newer Go SDK settles it. |
-| `uint128` and `uint256` | Missing | C++ `EWireType` has both, so a `uuid` column, carried as `uint128`, cannot be described. Go has neither, so no Go gate will surface this. Phase 1 of [the full-support plan](./skiff-full-support-plan.md). |
-| Typed rows and schema inference | Planned | Go → Rust and Rust → Go byte vectors. This also blocks the format decision: [format-comparison.md](format-comparison.md) can compare typed YSON only against dynamic Skiff, and typed YSON against typed Skiff cannot be measured until this ships. |
-| `Format`, `InferFormat`, `MustInferFormat` | Format model only; inference planned | generated YSON compared structurally |
-| Dynamic decoder, indexes and key switch | Implemented | one-byte reads, Go vector, row/range/key-switch extraction tests |
-| Typed `Scan` / typed `Write` | Planned | descriptor and Go decoder interop |
-| `SkiffJobReader` | Implemented for dynamic rows | shared Go control corpus, system-field prefix and reduce-control tests |
-| `SkiffJobWriter` | Implemented for dynamic rows | one single-table Skiff stream per descriptor; input-only system fields rejected; real `skiff_cat` worker e2e |
-| Shared worker/client format selection | Implemented | non-exhaustive `DataFormat` enum drives worker I/O, operation specs, and direct table I/O; YSON and Skiff remain explicit row representations |
-| Map / map-reduce / reduce / vanilla Skiff operation formats | Implemented | rendered spec tests for map, mapper, reducer and vanilla task; a format whose table-schema count cannot describe the operation's tables is refused before the spec is sent; binary YSON remains the default |
-| Skiff table client I/O | Implemented; single-table map path cluster-verified, and run at nine columns and 412 554 rows on the local cluster | mock-proxy request-shape/truncation tests; `skiff_launch` on a managed multi-node cluster, `format_compare` on the local Docker cluster under arm64 emulation (below). Both are one input table and one output descriptor; required test 5's multi-table shapes and Go against the cluster are still required. |
+| `WireType`: all twenty values | Schema model implemented | Rust enum and YSON tests, and the Go reference test |
+| `Schema`, inline table schema and registry reference | Implemented and structurally validated | Only a named-field tuple is permitted as a table root. The format parses and renders against Go-shaped values. |
+| Dynamic encoder and decoder for the primitive types that the Go codec has, for variants, repeated variants and tuples | Implemented | Go v0.0.33 vector, Rust round trips, one-byte reads, malformed tag, truncation, blob-limit and row-limit tests. The C++ corpus shows that these bytes are the same as the C++ bytes. The corpus has scalars, optionals, list and struct shapes, sparse columns, other-columns, control columns and multiplexed tables. |
+| `int128` and `int256` | Implemented, Rust-only | Go v0.0.33 has no codec for the two types. `decodeStruct` and `decodeSimpleTypeGeneric` answer "unexpected wire type", and the encoder does the same. Thus the shared corpus cannot contain these types. The C++ bindings give access to no 128-bit or 256-bit type. Only Rust tests examine the byte order until a cluster fixture or a newer Go SDK decides it. |
+| `uint128` and `uint256` | Missing | C++ `EWireType` has the two types. A `uuid` column goes on the wire as `uint128`, thus this crate cannot write a Skiff schema for a `uuid` column. Go has no such type, thus no Go gate will show this. This is Phase 1 of [the full-support plan](./skiff-full-support-plan.md). |
+| Typed rows and schema inference | Planned | Go → Rust and Rust → Go byte vectors. This item also blocks the format decision. [format-comparison.md](format-comparison.md) can compare typed YSON only with dynamic Skiff. A measurement of typed YSON against typed Skiff is not possible until this item is released. |
+| `Format`, `InferFormat`, `MustInferFormat` | Format model only. Inference is planned. | A test compares the YSON output structurally. |
+| Dynamic decoder, indexes and key switch | Implemented | One-byte reads, Go vector, extraction tests for the row index, the range index and the key switch |
+| Typed `Scan` and typed `Write` | Planned | Interoperability with the descriptor and with the Go decoder |
+| `SkiffJobReader` | Implemented for dynamic rows | Shared Go control corpus, system-field prefix and reduce-control tests |
+| `SkiffJobWriter` | Implemented for dynamic rows | One single-table Skiff stream for each descriptor. The writer does not accept input-only system fields. End-to-end test with the compiled `skiff_cat` worker. |
+| Shared format selection of the worker and the client | Implemented | The non-exhaustive `DataFormat` enum controls worker I/O, operation specifications and direct table I/O. YSON and Skiff stay explicit row representations. |
+| Skiff operation formats for map, MapReduce, reduce and vanilla operations | Implemented | Tests of the rendered specification for map, mapper, reducer and vanilla task. A format can have an incorrect number of table schemas for the tables of the operation. Then the client does not accept the format and does not send the specification. Binary YSON stays the default. |
+| Skiff table client I/O | Implemented. The single-table map path is cluster-verified. A run on the local cluster had nine columns and 412 554 rows. | Mock-proxy tests of request shape and truncation. `skiff_launch` on a managed multi-node cluster, and `format_compare` on the local Docker cluster with arm64 emulation (refer to [Cluster runs](#cluster-runs)). Each of the two runs has one input table and one output descriptor. The multi-table shapes of required test 5 and a run of Go against the cluster are necessary and are not done. |
 
-No typed row codec or inference API is claimed compatible until its gate is
-green; the dynamic APIs stay pre-release until the real-cluster and
-bidirectional Go gates below are.
+This document does not say that a typed row codec or an inference API is
+compatible until its gate is green. The dynamic APIs stay pre-release until
+the cluster gate and the bidirectional Go gate are green (refer to
+[Required tests](#required-tests)).
 
 ### Cluster runs
 
-`skiff_launch`, on a managed multi-node cluster on 2026-08-09: a Skiff stream
-written, mapped and read back, both rows compared element by element,
-including non-UTF-8 `string32`. It verifies the dynamic Skiff map path end to
-end, previously checked only against a mock proxy and a local worker. A
-one-table, one-output map emits no indexes, key switches or extra descriptors,
-and Go ran only against checked-in vectors, so the claim is "the dynamic Skiff
-map path is cluster-verified", not "Skiff is cluster-verified".
+`skiff_launch` ran on a managed multi-node cluster on 2026-08-09. It wrote a
+Skiff stream, ran a map on the stream and read the output. It compared the two
+rows element by element, and the rows had `string32` values that are not
+UTF-8. The run is an end-to-end check of the dynamic Skiff map path. Before
+this run, only a mock proxy and a local worker gave a check of this path.
 
-`format_compare`'s `project` task, on 2026-08-13/14, on the single-node local
-Docker cluster running x86-64 images under arm64 emulation: a Skiff map over
-412 554 rows / 48 MiB in one job, nine mixed-type columns, a `Variant8` optional
-column, `string32` columns that are deliberately not UTF-8, and a hand-written
-positional schema. Its decoded output was diffed row for row against a
-typed-serde YSON leg, a `YsonValue` leg and a YQL query at the start of each of
-three nine-round runs, before any clock was read; all four agreed each time.
-That diff was exact and order-sensitive, and the matrix row rests on it. The
-harness now compares sorted canonical binary-YSON encodings as a multiset, so a
-re-run confirms presence, absence and multiplicity, not order.
+A map with one table and one output writes no indexes, no key switches and no
+other descriptors. Go ran only against checked-in vectors. Thus the statement
+is "the dynamic Skiff map path is cluster-verified", not "Skiff is
+cluster-verified".
 
-It also showed that YQL's own job I/O is Skiff (read from the operation
-spec), with a schema that differs from the hand-written one only in carrying
-`$row_index` as `variant8<nothing;int64>` and the derived boolean as optional;
-and two costs in this crate: the decoder `Box::new()`s an absent variant's
-payload on every row, and the reader makes ~14 `read_exact` calls a row
-through `BufReader` where the YSON path parses in place. It adds nothing to
-required test 5.
+The `project` task of `format_compare` ran on 2026-08-13/14 on the single-node
+local Docker cluster. The cluster ran x86-64 images with arm64 emulation. The
+task was a Skiff map of 412 554 rows (48 MiB) in one job, with these
+properties:
+
+- Nine mixed-type columns
+- A `Variant8` optional column
+- `string32` columns that are intentionally not UTF-8
+- A hand-written positional schema.
+
+The harness compared the decoded output row for row with a typed-serde YSON
+leg, a `YsonValue` leg and a YQL query. It compared them at the start of each
+of three nine-round runs, before it read a clock. The four outputs agreed each
+time. That check was accurate and order-sensitive, and it is the evidence for
+the matrix row. At this time, the harness compares sorted
+canonical binary-YSON encodings as a multiset. Thus a new run shows presence,
+absence and multiplicity, but not order.
+
+The run also showed that the job I/O of YQL is Skiff (the operation
+specification gives this). The YQL schema is different from the hand-written
+schema in two items only. It has `$row_index` as `variant8<nothing;int64>`,
+and it has the derived boolean as optional. The run showed two costs in this
+crate:
+
+- The decoder calls `Box::new()` for the payload of an absent variant on each
+  row.
+- The reader makes approximately 14 `read_exact` calls for each row through
+  `BufReader`, where the YSON path parses in place.
+
+The run adds nothing to required test 5.
 
 ## Job-control indexes
 
-`SkiffRow::row_index` and `range_index` are the C++ reader's `TMaybe` values,
-exposed as `Option` (`TSkiffTableReader` in
-`yt/cpp/mapreduce/io/skiff_table_reader.cpp` at ytsaurus/ytsaurus@b335ac7):
+`SkiffRow::row_index` and `range_index` are the `TMaybe` values of the C++
+reader, and this crate gives them as `Option`. The C++ reader is
+`TSkiffTableReader` in `yt/cpp/mapreduce/io/skiff_table_reader.cpp` at
+ytsaurus/ytsaurus@b335ac7. These rules apply:
 
-- `row_index` is `None` until the stream sends a `$row_index` value; after
-  that, each `nothing` is the last value plus one.
-- `range_index` is `Some(0)` until the stream names a range, as C++'s
-  `GetRangeIndex()` returns `RangeIndex_.GetOrElse(0)`.
-- A table whose Skiff schema has no such column reports `None`.
+- `row_index` is `None` until the stream sends a `$row_index` value. After
+  that value, each `nothing` is the last value plus one.
+- `range_index` is `Some(0)` until the stream gives a range. C++ does the
+  same: `GetRangeIndex()` returns `RangeIndex_.GetOrElse(0)`.
+- If the Skiff schema of a table has no such column, this reader gives `None`
+  for that table.
 
-This reader differs from C++ in two ways:
+There are two differences between this reader and C++:
 
-- Where it reports `None`, C++'s getters return 0: `GetRowIndex()` is
-  `RowIndex_.GetOrElse(0ULL)`, for an absent column and for one not sent yet.
-- It keeps the indexes per input table, as Go does. C++ keeps one pair for the
-  whole stream, so a `nothing` after a table switch continues the previous
-  table's count there; here it continues the count of the row's own table.
+- Where this reader gives `None`, the C++ getters return 0. `GetRowIndex()` is
+  `RowIndex_.GetOrElse(0ULL)`, for an absent column and for a column for which
+  the stream sent no value before that row.
+- This reader keeps the indexes for each input table, as Go does. C++ keeps
+  one pair for the full stream. Thus, in C++, a `nothing` after a table switch
+  continues the count of the previous table. In this reader, the `nothing`
+  continues the count of the table of the row.
 
-Go v0.0.33 differs from this reader in two more ways (`Decoder.Next` in `skiff/decoder.go`): it
-starts `$row_index` at 0, so a leading `nothing` reads 1, and for a table with
-no system columns it counts rows and reports the count as the row index. This
-reader reports `None` in both cases; neither number is the row's index in its
-table.
+There are two more differences between Go v0.0.33 and this reader
+(`Decoder.Next` in `skiff/decoder.go`):
+
+- Go starts `$row_index` at 0, thus a `nothing` at the start gives 1.
+- For a table with no system columns, Go counts the rows and gives the count
+  as the row index.
+
+This reader gives `None` in the two cases. The two Go numbers are not the
+index of the row in its table.
 
 ## Required tests
 
-1. C++ corpus. `cargo test -p ytsaurus-skiff --test cpp_interop` asserts this
-   crate against the checked-in C++ bytes in both directions, in CI.
-   Regenerating them is manual, when the `requirements.txt` pin moves
-   ([README](../tests/skiff-cpp-interop/README.md)). This is the normative
-   gate as far as it reaches: where it and the Go corpus disagree, it is right.
+1. C++ corpus. In CI, `cargo test -p ytsaurus-skiff --test cpp_interop` makes
+   sure that this crate agrees with the checked-in C++ bytes in the two
+   directions. A person makes the bytes again manually when the pin in
+   `requirements.txt` changes (refer to the
+   [README](../tests/skiff-cpp-interop/README.md)). This gate is the
+   normative gate for the items that it covers. Where this gate and the Go
+   corpus do not agree, this gate is correct.
 2. Go corpus. `(cd tests/skiff-go-interop && go test ./...)` compiles the
-   pinned SDK and verifies its reference vectors: the small `Variant16` /
-   `uint64` / `string32` framing vector matching the example shared by
-   [@AzazKamaz](https://gist.github.com/AzazKamaz/711234fde6c17cfe04c83702bced19d9),
-   plus shared scalar, optional-field and job-control corpora. The scalar
-   corpus also exercises a schema-registry reference in both decoders.
-3. Rust unit/property/fuzz tests: boundary, malformed-length, malformed-tag
-   and truncation-at-every-byte coverage for every supported wire type, and a
-   deterministic 10,000-stream fuzz smoke test of nested variants and blobs
-   under both limits. No input may panic or allocate past the configured row
-   limit: `max_blob_bytes` bounds one payload and `max_row_bytes` the decoded
-   row, since a repeated variant costs far more in memory than on the wire;
-   the first bound alone does not imply the second.
-4. Bidirectional differential tests. The checked-in scalar corpus is encoded
-   and decoded independently by Go and Rust. Extend it to Go's optional,
-   complex and registry forms; compare bytes when the format is canonical and
-   decoded values otherwise.
-5. Cluster fixtures. Capture raw Skiff streams from real jobs, covering table
-   indexes, row/range indexes, key switches and multiple output descriptors.
-   Open: `skiff_launch` (2 rows, 2 columns) and `format_compare` (412 554 rows,
-   nine columns) each have one input table and one output descriptor.
-   `format_compare` was scoped to one output so a failure in this open ground
-   could not be measured as slowness. Next is a two-input, two-output Skiff
-   shape, as `cat --tables 2` is for YSON, which needs no Go on the cluster.
-6. Regression. Binary-YSON unit, offline e2e and cluster e2e tests stay
-   green; Skiff must not alter their byte-exact behavior.
+   pinned SDK and makes sure that its reference vectors are correct. The
+   vectors are the small framing vector of `Variant16`, `uint64` and
+   `string32`, and the shared scalar, optional-field and job-control corpora.
+   The framing vector agrees with the example that
+   [@AzazKamaz](https://gist.github.com/AzazKamaz/711234fde6c17cfe04c83702bced19d9)
+   shared. The scalar corpus also uses a schema-registry reference in the two
+   decoders.
+3. Rust unit, property and fuzz tests. These tests cover boundaries, malformed
+   lengths, malformed tags and truncation at each byte. They cover each wire
+   type that the crate implements. They also have a deterministic fuzz smoke
+   test of 10,000 streams. The streams contain nested variants and blobs, and
+   the test uses the two limits. An input must not cause a panic or an
+   allocation of more than the configured row limit. `max_blob_bytes` is the limit of one payload, and
+   `max_row_bytes` is the limit of the decoded row. The two limits are
+   necessary because a repeated variant uses much more memory than bytes on
+   the wire. The first limit alone does not give the second limit.
+4. Bidirectional differential tests. Go and Rust independently encode and
+   decode the checked-in scalar corpus. The corpus must also get the optional,
+   complex and registry forms of Go. The tests must compare bytes when the
+   format is canonical, and decoded values when it is not.
+5. Cluster fixtures. The fixtures must be raw Skiff streams from jobs on a
+   cluster. The streams must contain table indexes, row indexes, range
+   indexes, key switches and more than one output descriptor. This gate is
+   open: `skiff_launch` (2 rows, 2 columns) and `format_compare` (412 554
+   rows, nine columns) each have one input table and one output descriptor.
+   `format_compare` has only one output, so that a defect in this open area
+   cannot show as a slow run. The next step is a Skiff shape with two inputs
+   and two outputs, as `cat --tables 2` is for YSON. That shape does not use
+   Go on the cluster.
+6. Regression. The binary-YSON unit tests, offline end-to-end tests and
+   cluster end-to-end tests stay green. Skiff must not change their byte-exact
+   behavior.
 
 ## Attribution
 
 [@AzazKamaz](https://gist.github.com/AzazKamaz/711234fde6c17cfe04c83702bced19d9)
-provided the initial source-job framing example. Its `u16` table selector and
-little-endian fixed/length-prefixed fields are a useful practical vector; a
-complete implementation must also carry and validate the protocol schema,
-format attributes and job system fields.
+gave the initial source-job framing example. Its `u16` table selector and its
+little-endian fixed and length-prefixed fields are a useful practical vector.
+A complete implementation must also have and validate the protocol schema,
+the format attributes and the job system fields.

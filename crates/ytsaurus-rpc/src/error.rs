@@ -1,20 +1,23 @@
 //! The error model.
 //!
-//! A server-side failure arrives as `TError`
-//! (`yt_proto/yt/core/misc/proto/error.proto`): a code, a message, an
-//! attribute dictionary and — the part that matters — a list of *inner*
-//! errors. YTsaurus nests errors deeply, and the innermost one is usually the
-//! only one that says what actually went wrong: the outer layers say "lookup
-//! failed", "tablet request failed", and the innermost says "no such table".
-//! Flattening that to a string loses the diagnosis, so [`YtError`] keeps the
-//! tree and [`YtError::find`] walks it.
+//! An error from the server arrives as `TError`
+//! (`yt_proto/yt/core/misc/proto/error.proto`). `TError` has a code, a
+//! message, an attribute dictionary and a list of inner errors. The list of
+//! inner errors is the important part.
+//!
+//! YTsaurus nests errors deeply, and usually only the innermost error tells
+//! what the cause was. The outer layers say "lookup failed" and "tablet
+//! request failed", and the innermost error says "no such table". A
+//! conversion of the tree to one string does not keep the diagnosis. Thus
+//! [`YtError`] keeps the tree and [`YtError::find`] searches it.
 
 use std::fmt;
 
 use crate::guid::Guid;
 
-/// Error codes worth naming. Values are from `yt/go/yterrors/error_code.go`,
-/// which is generated from the same C++ headers the proxy uses.
+/// Error codes that have a name in this crate. The values are from
+/// `yt/go/yterrors/error_code.go`, which is generated from the same C++
+/// headers that the proxy uses.
 pub mod codes {
     pub const OK: i32 = 0;
     pub const GENERIC: i32 = 1;
@@ -28,33 +31,33 @@ pub mod codes {
     pub const AUTHENTICATION_ERROR: i32 = 900;
     /// `QueryInputRowCountLimitExceeded` in
     /// `yt/yt/client/tablet_client/public.h`: a query read more rows than the
-    /// server's input row limit, which
-    /// [`SelectOptions`](crate::client::SelectOptions) cannot set.
+    /// input row limit of the server.
+    /// [`SelectOptions`](crate::client::SelectOptions) cannot set that limit.
     pub const QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1709;
-    /// `QueryOutputRowCountLimitExceeded`, a result past
+    /// `QueryOutputRowCountLimitExceeded`: a result with more rows than
     /// [`SelectOptions::output_row_limit`](crate::client::SelectOptions::output_row_limit).
     pub const QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1710;
     pub const NO_SUCH_TRANSACTION: i32 = 11000;
 }
 
-/// An error reported by the server, with its nesting preserved.
+/// An error that the server reported, with its nesting.
 ///
-/// Built by [`YtError::from_proto`]. `#[non_exhaustive]`: the fields can be
-/// read, but a struct literal or an exhaustive pattern outside this crate
-/// does not compile, so a later field is not a breaking change.
+/// [`YtError::from_proto`] makes it. It is `#[non_exhaustive]`: code in a
+/// different crate can read the fields, but a struct literal or an exhaustive
+/// pattern there does not compile. Thus a new field is not a breaking change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct YtError {
     pub code: i32,
     pub message: String,
-    /// Attribute values are YSON, exactly as the wire carries them; they are
-    /// kept as bytes so nothing is lost to a decoder this crate does not need.
+    /// Attribute values are YSON, as they are on the wire. The crate keeps
+    /// them as bytes and does not decode them, so the values stay complete.
     pub attributes: Vec<(String, Vec<u8>)>,
     pub inner_errors: Vec<YtError>,
 }
 
 impl YtError {
-    /// Reads the protobuf form, keeping the whole tree.
+    /// Reads the protobuf form and keeps the full tree.
     pub fn from_proto(proto: &crate::proto::misc::TError) -> Self {
         Self {
             code: proto.code,
@@ -74,11 +77,11 @@ impl YtError {
         }
     }
 
-    /// The first error in the tree with this code, outermost first.
+    /// The first error in the tree that has this code, outermost first.
     ///
-    /// The useful question is almost never "what is the outer code" but "is
-    /// this failure a `NoSuchTransaction` anywhere inside", because retry and
-    /// reporting decisions hang on the inner code.
+    /// The important question is usually not "what is the outer code". It is
+    /// "does this error contain a `NoSuchTransaction` at some level", because
+    /// the decisions about retries and reports use the inner code.
     pub fn find(&self, code: i32) -> Option<&YtError> {
         if self.code == code {
             return Some(self);
@@ -86,8 +89,8 @@ impl YtError {
         self.inner_errors.iter().find_map(|inner| inner.find(code))
     }
 
-    /// Every code in the tree, outermost first, depth first: the order
-    /// [`find`](Self::find) searches in.
+    /// Each code in the tree, outermost first, depth first:
+    /// [`find`](Self::find) searches in this sequence.
     pub fn codes(&self) -> Vec<i32> {
         let mut codes = Vec::new();
         self.collect_codes(&mut codes);
@@ -101,13 +104,13 @@ impl YtError {
         }
     }
 
-    /// Whether this error or any error nested inside it has this code.
+    /// True if this error, or an inner error at some level, has this code.
     pub fn has_code(&self, code: i32) -> bool {
         self.find(code).is_some()
     }
 
-    /// The innermost error along the first chain of inner errors — usually the
-    /// one that names the real cause.
+    /// The innermost error of the first chain of inner errors. Usually this
+    /// error names the actual cause.
     pub fn innermost(&self) -> &YtError {
         let mut current = self;
         while let Some(first) = current.inner_errors.first() {
@@ -128,9 +131,9 @@ impl YtError {
 impl fmt::Display for YtError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} (code {})", self.message, self.code)?;
-        // Nesting is printed as an indented tree; a one-line rendering of a
-        // four-deep YTsaurus error is unreadable, and the depth is the
-        // diagnosis.
+        // The output shows the nesting as an indented tree. A reader cannot
+        // read a YTsaurus error of four levels on one line, and the depth is
+        // the diagnosis.
         for inner in &self.inner_errors {
             let rendered = inner.to_string();
             for line in rendered.lines() {
@@ -143,18 +146,18 @@ impl fmt::Display for YtError {
 
 impl std::error::Error for YtError {}
 
-/// Anything that can go wrong in this crate.
+/// Each error that this crate can give.
 ///
-/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
-/// `..`: variants and fields may be added.
+/// A `match` on it must have a `_` arm, and a pattern on a struct variant
+/// must have `..`. A subsequent version can add variants and fields.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The server answered, and the answer was a failure.
+    /// The server sent a response, and the response was an error.
     ///
-    /// Boxed: a `YtError` carries a whole error tree with its attributes, and
-    /// leaving it inline would make every `Result` in the crate the size of the
-    /// largest failure it can report.
+    /// Boxed: a `YtError` contains a full error tree with its attributes. An
+    /// inline `YtError` makes each `Result` in the crate as large as the
+    /// largest error that the crate can report.
     #[error("{service}.{method} failed: {error}")]
     #[non_exhaustive]
     Response {
@@ -164,11 +167,11 @@ pub enum Error {
         error: Box<YtError>,
     },
 
-    /// The bytes on the connection were not a well-formed packet.
+    /// The bytes on the connection were not a packet with a correct structure.
     #[error("bus protocol error: {0}")]
     Packet(#[from] crate::bus::packet::PacketError),
 
-    /// The connection failed, or was never established.
+    /// The connection failed, or did not open.
     #[error("connection to {address} failed: {source}")]
     #[non_exhaustive]
     Connect {
@@ -177,16 +180,16 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    /// I/O on an established connection failed.
+    /// I/O on an open connection failed.
     #[error("connection lost: {0}")]
     Io(#[from] std::io::Error),
 
-    /// The peer sent something structurally valid but not what the protocol
-    /// allows here.
+    /// The peer sent data with a correct structure that the protocol does not
+    /// permit at this point.
     #[error("protocol violation: {0}")]
     Protocol(String),
 
-    /// A protobuf message did not parse.
+    /// The parser could not parse a protobuf message.
     #[error("could not decode {message}: {source}")]
     #[non_exhaustive]
     Decode {
@@ -195,7 +198,7 @@ pub enum Error {
         source: prost::DecodeError,
     },
 
-    /// The request did not complete inside its deadline.
+    /// The request was not complete before its deadline.
     #[error("{service}.{method} timed out after {timeout:?}")]
     #[non_exhaustive]
     Timeout {
@@ -204,18 +207,18 @@ pub enum Error {
         timeout: std::time::Duration,
     },
 
-    /// The connection was closed while this request was in flight.
+    /// The connection closed while this request was in progress.
     #[error("connection closed with request {request_id} in flight")]
     #[non_exhaustive]
     ConnectionClosed { request_id: Guid },
 
-    /// A rowset could not be decoded.
+    /// The decoder could not decode a rowset.
     #[error("row wire format: {0}")]
     Wire(#[from] crate::wire::WireError),
 }
 
 impl Error {
-    /// The server-reported error, if this failure came from the server.
+    /// The error that the server reported, if this error came from the server.
     pub fn yt_error(&self) -> Option<&YtError> {
         match self {
             Self::Response { error, .. } => Some(error),
@@ -223,7 +226,7 @@ impl Error {
         }
     }
 
-    /// Builds a response failure.
+    /// Makes a response error.
     pub(crate) fn response(service: &str, method: &str, error: YtError) -> Self {
         Self::Response {
             service: service.to_owned(),
@@ -232,14 +235,14 @@ impl Error {
         }
     }
 
-    /// Whether this failure carries the given YTsaurus error code anywhere in
-    /// its nesting.
+    /// True if this error contains the given YTsaurus error code at some level
+    /// of its nesting.
     pub fn has_code(&self, code: i32) -> bool {
         self.yt_error().is_some_and(|error| error.has_code(code))
     }
 }
 
-/// The crate's result type.
+/// The result type of the crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[cfg(test)]
@@ -247,8 +250,8 @@ mod tests {
     use super::*;
     use crate::proto;
 
-    /// Upstream's `yt/yt/client/tablet_client/public.h:64-65` at
-    /// ytsaurus/ytsaurus@b335ac7, and the same as the interface's.
+    /// `yt/yt/client/tablet_client/public.h:64-65` of upstream at
+    /// ytsaurus/ytsaurus@b335ac7, and the same as the codes of the interface.
     #[test]
     fn the_query_limit_codes_are_upstreams() {
         assert_eq!(codes::QUERY_INPUT_ROW_COUNT_LIMIT_EXCEEDED, 1709);

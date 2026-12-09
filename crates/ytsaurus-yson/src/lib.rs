@@ -1,27 +1,29 @@
 //! # ytsaurus-yson
 //!
-//! A Rust library for serializing and deserializing the YSON format.
+//! A Rust library that serializes values to the YSON format and deserializes
+//! values from it.
 
 #![warn(missing_docs)]
 
-// Internal modules hidden from the public API to reduce clutter
+// Internal modules. They are not in the public API, which keeps it small.
 pub(crate) mod access;
-/// Tools for working with YSON attributes and metadata.
+/// Tools for YSON attributes and metadata.
 pub mod attributes;
-/// Deserialization logic and types.
+/// Code and types that deserialize YSON.
 pub mod de;
-/// Error types and handling.
+/// The error types and their `serde` conversions.
 pub mod error;
 pub(crate) mod lexer;
-/// Abstract Syntax Tree (AST) representation of YSON values.
+/// The abstract syntax tree (AST) of YSON values.
 pub mod node;
 #[cfg(doctest)]
 mod non_exhaustive_variants;
-/// Locating record boundaries in a partially-read buffer.
+/// Finds the end of each record in a buffer that holds only a part of the
+/// input.
 pub mod scan;
-/// Serialization logic and types.
+/// Code and types that serialize values to YSON.
 pub mod ser;
-/// Reading a value as a tree, attributes apart from map keys.
+/// Reads a value as a tree and does not mix attributes with map keys.
 pub mod tree;
 pub(crate) mod varint;
 
@@ -39,14 +41,15 @@ use crate::de::Deserializer;
 use crate::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
-/// How many nodes deep a value may nest, the outermost and the innermost
-/// counted: 256 empty lists, or 255 around a scalar. Upstream's limit
-/// (`yt/yt/core/yson/public.h:72-75`), counted as its parser counts
-/// (`parser_detail.h:171-177`, ytsaurus/ytsaurus@b335ac7). An attribute value
-/// is one level below the node that carries it.
+/// The maximum number of node levels in a value. The count includes the
+/// outermost node and the innermost node: 256 empty lists, or 255 lists
+/// around a scalar. This is the limit of upstream
+/// (`yt/yt/core/yson/public.h:72-75`), and the count is the count of its
+/// parser (`parser_detail.h:171-177`, ytsaurus/ytsaurus@b335ac7). An
+/// attribute value is one level below the node that has the attribute.
 pub(crate) const MAX_DEPTH: usize = 256;
 
-/// Helper to determine if a format is binary.
+/// Returns `true` if the format is binary.
 fn is_binary(format: YsonFormat) -> bool {
     match format {
         YsonFormat::Binary => true,
@@ -54,7 +57,7 @@ fn is_binary(format: YsonFormat) -> bool {
     }
 }
 
-/// Deserializes an instance of type `T` from a byte slice in the specified YSON format.
+/// Deserializes an instance of `T` from a byte slice in the specified YSON format.
 ///
 /// # Examples
 ///
@@ -70,13 +73,14 @@ fn is_binary(format: YsonFormat) -> bool {
 ///
 /// # Errors
 ///
-/// Returns [`YsonError`] if:
-/// - The input data has invalid YSON syntax.
-/// - The input contains invalid UTF-8 sequences (when in text mode).
-/// - The data structure does not match the requirements of the target type `T`.
-/// - Anything but insignificant whitespace follows the value: `42 garbage`
-///   is an error, not `Ok(42)`, so a corrupt or concatenated document is not
-///   read as a healthy one. A sequence of values is [`StreamDeserializer`]'s job.
+/// Returns [`YsonError`] in these conditions:
+/// - The input data has YSON syntax that is not correct.
+/// - The input has UTF-8 sequences that are not correct (in text mode).
+/// - The data structure does not agree with the requirements of type `T`.
+/// - Bytes that are not whitespace come after the value. `42 garbage` is an
+///   error, not `Ok(42)`. Thus the function does not read a corrupt
+///   document, or two joined documents, as a correct document.
+///   [`StreamDeserializer`] reads a sequence of values.
 pub fn from_slice<'a, T>(bytes: &'a [u8], format: YsonFormat) -> Result<T, YsonError>
 where
     T: Deserialize<'a>,
@@ -87,7 +91,7 @@ where
     Ok(value)
 }
 
-/// Serializes the given value into a byte vector using the specified YSON format.
+/// Serializes the value into a byte vector in the specified YSON format.
 ///
 /// # Examples
 ///
@@ -101,16 +105,16 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`YsonError`] if serialization fails, which can occur due to:
-/// - Recursion depth limits being exceeded.
-/// - Custom serialization errors defined by the type `T`.
+/// Returns [`YsonError`] in these conditions:
+/// - The value has more levels than the recursion limit.
+/// - The type `T` gives a custom error when the serializer writes it.
 pub fn to_vec<T: Serialize>(value: &T, format: YsonFormat) -> Result<Vec<u8>, YsonError> {
     let mut ser = Serializer::new(is_binary(format));
     value.serialize(&mut ser)?;
     Ok(ser.output)
 }
 
-/// Serializes the given value into a YSON-formatted string.
+/// Serializes the value into a string in the YSON format.
 ///
 /// # Examples
 ///
@@ -124,10 +128,10 @@ pub fn to_vec<T: Serialize>(value: &T, format: YsonFormat) -> Result<Vec<u8>, Ys
 ///
 /// # Errors
 ///
-/// Returns an error if:
-/// - The format is [`YsonFormat::Binary`] (binary YSON cannot be represented as a UTF-8 string).
-/// - The serialization output contains invalid UTF-8 sequences.
-/// - Serialization fails due to internal structural constraints.
+/// Returns an error in these conditions:
+/// - The format is [`YsonFormat::Binary`] (a UTF-8 string cannot hold binary YSON).
+/// - The output of the serializer has UTF-8 sequences that are not correct.
+/// - The serializer returns an error because of a structural limit.
 pub fn to_string<T: Serialize>(value: &T, format: YsonFormat) -> Result<String, YsonError> {
     if matches!(format, YsonFormat::Binary) {
         return Err(YsonError::Custom(

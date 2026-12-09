@@ -1,29 +1,33 @@
-//! YTsaurus's CRC64, the checksum every bus packet header carries.
+//! The CRC64 of YTsaurus, the checksum that each bus packet header contains.
 //!
-//! This is **not** one of the named CRC-64 variants. YTsaurus computes it in
-//! `yt/yt/core/misc/checksum.cpp`, which dispatches to ISA-L; the Go SDK
-//! reimplements the same function in `yt/go/crc64/crc64.go` by embedding a
-//! 256-entry table and byte-swapping the result, so that Go's LSB-first
-//! `hash/crc64.Update` can be reused.
+//! This checksum is not one of the CRC-64 variants that have a name. YTsaurus
+//! calculates it in `yt/yt/core/misc/checksum.cpp`, which calls ISA-L. The Go
+//! SDK implements the same function again in `yt/go/crc64/crc64.go`. The Go
+//! SDK has a table of 256 entries in its source. It swaps the bytes of the
+//! result, so that it can use the LSB-first `hash/crc64.Update` of Go.
 //!
-//! Rather than copy 256 magic constants out of the Go source, the table here is
-//! derived at compile time from the single polynomial that generates it. That
-//! polynomial was recovered from the Go table and checked two ways: the
-//! generated table is identical to Go's entry for entry (`table_matches_the_go_sdk`
-//! pins four spread-out entries), and the checksums match all twelve canonical
-//! vectors in `yt/go/crc64/crc64_test.go` (`canonical_vectors`).
+//! This file does not copy 256 constants from the Go source. The compiler
+//! calculates the table from the one polynomial that gives it. The
+//! polynomial comes from the Go table, and two tests make sure that it is
+//! correct. The generated table is the same as the Go table for each entry
+//! (`table_matches_the_go_sdk` compares four entries that are far apart).
+//! The checksums agree with all twelve canonical vectors in
+//! `yt/go/crc64/crc64_test.go` (`canonical_vectors`).
 //!
-//! The shape is a normal (MSB-first) CRC-64 over `POLYNOMIAL`, with a zero
-//! initial value and no final xor, whose register is byte-swapped on the way
-//! out. Storing the table byte-swapped lets the hot loop stay LSB-first.
+//! The checksum is a normal (MSB-first) CRC-64 with `POLYNOMIAL`, an initial
+//! value of zero and no last xor. `finish` swaps the bytes of the register.
+//! Because `build_table` swaps the bytes of each table entry, the update
+//! loop stays LSB-first.
 
 /// The generator polynomial in normal (MSB-first) form.
 ///
-/// Recovered from `yt/go/crc64/crc64.go`: for an MSB-first table, entry 1 is
-/// the polynomial itself, and that entry byte-swapped is `0xe543279765927881`.
+/// The value comes from `yt/go/crc64/crc64.go`. In an MSB-first table, entry
+/// 1 is the polynomial. `build_table` swaps the bytes of each entry, thus
+/// `TABLE[1]` is `0x81789265972743e5`.
 const POLYNOMIAL: u64 = 0xe543_2797_6592_7881;
 
-/// MSB-first table, each entry byte-swapped so the update loop can be LSB-first.
+/// The MSB-first table. `build_table` swaps the bytes of each entry, so that
+/// the update loop can be LSB-first.
 const TABLE: [u64; 256] = build_table();
 
 const fn build_table() -> [u64; 256] {
@@ -46,7 +50,7 @@ const fn build_table() -> [u64; 256] {
     table
 }
 
-/// The checksum of a single contiguous buffer.
+/// The checksum of one contiguous buffer.
 pub fn checksum(bytes: &[u8]) -> u64 {
     Crc64::new().chain(bytes).finish()
 }
@@ -76,7 +80,7 @@ impl Crc64 {
         self
     }
 
-    /// The checksum as it is written on the wire.
+    /// The checksum in its wire form.
     pub const fn finish(&self) -> u64 {
         self.register.swap_bytes()
     }
@@ -86,9 +90,9 @@ impl Crc64 {
 mod tests {
     use super::*;
 
-    /// Every vector from `yt/go/crc64/crc64_test.go`, verbatim. Captured from
-    /// the reference implementation rather than computed here, which is the
-    /// whole point of them.
+    /// Each vector from `yt/go/crc64/crc64_test.go`, with no change. The
+    /// vectors come from the reference implementation. This file does not
+    /// calculate them, and that is their function.
     const CANONICAL: &[(u64, &str)] = &[
         (0x0000000000000000, ""),
         (0x74b42565ce6232d5, "a"),
@@ -118,9 +122,10 @@ mod tests {
         }
     }
 
-    /// The derived table must be Go's table. Four entries spread across it are
-    /// enough to catch a wrong polynomial or a lost byte swap, and they are the
-    /// only numbers in this file copied from the reference.
+    /// The calculated table must be the Go table. Four entries from different
+    /// parts of the table are sufficient to find an incorrect polynomial or a
+    /// byte swap that is not there. They are the only entries of the Go
+    /// table that are in this file.
     #[test]
     fn table_matches_the_go_sdk() {
         assert_eq!(TABLE[0], 0x0000000000000000);
@@ -129,8 +134,8 @@ mod tests {
         assert_eq!(TABLE[255], 0x0b0d194bb09f4fa4);
     }
 
-    /// Feeding the same bytes in several pieces must not change the answer —
-    /// the bus checksums a message part by part.
+    /// The same bytes in more than one piece must give the same checksum,
+    /// because the bus calculates the checksum of a message part by part.
     #[test]
     fn incremental_matches_one_shot() {
         let data: Vec<u8> = (0..=255u8).cycle().take(1000).collect();

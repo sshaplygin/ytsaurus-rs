@@ -1,9 +1,10 @@
-//! `cached_upload`: upload the worker once, launch as often as you like.
+//! `cached_upload`: one upload of the worker for many launches.
 //!
-//! The cluster has a file cache keyed by MD5: `upload_worker_cached` asks it
-//! first and uploads only on a miss. The example clears the worker's entry,
-//! uploads twice and checks that the second call is a quicker cache hit for
-//! the same file, then runs the cached binary as an identity map.
+//! The cluster has a file cache with MD5 as the key. `upload_worker_cached`
+//! asks the cache first and uploads only on a miss. The example removes the
+//! entry of the worker and uploads two times. It makes sure that the second
+//! call is a faster cache hit for the same file. Then it runs the cached
+//! binary as an identity map.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -11,15 +12,17 @@
 //! cargo run -p ytsaurus-client --example cached_upload
 //! ```
 //!
-//! Prints the time each call took. The first call must be a real miss, so the
-//! example uses a cache of its own that it may clear,
-//! `//tmp/ytsaurus_rs_cached_cache`. The shared default
-//! (`//tmp/yt_wrapper/file_storage/new_cache`, the Python wrapper's path) is
-//! read-only to an ordinary user on a managed installation.
+//! The example prints the time of each call. The first call must be a real
+//! miss, thus the example uses its own cache, which it can empty:
+//! `//tmp/ytsaurus_rs_cached_cache`. On a managed installation, an ordinary
+//! user can only read the shared default
+//! (`//tmp/yt_wrapper/file_storage/new_cache`, the path of the Python
+//! wrapper).
 //!
-//! `YT_FILE_CACHE` names another cache. If that cache refuses the upload, the
-//! client warns and uploads outside it; if it refuses to remove the entry, the
-//! first call is a hit. The example stops with an explanation in both cases.
+//! `YT_FILE_CACHE` names a different cache. If that cache does not accept
+//! the upload, the client gives a warning and uploads out of the cache. If
+//! the cache does not let the example remove the entry, the first call is a
+//! hit. In the two cases, the example stops and gives the cause.
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -27,19 +30,21 @@ use std::time::Instant;
 use serde::Serialize;
 use ytsaurus_client::{CachedFile, Client, ClientError, MapSpec};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_cached";
 
-/// The cache this example brings with it.
+/// The cache that this example supplies.
 ///
-/// Beside `BASE`, not inside it: `run` removes `BASE` whole, which would wipe
-/// the cache before the clearing step could exercise `remove`.
+/// It is adjacent to `BASE`, not in it. `run` removes all of `BASE`. Thus a
+/// cache in `BASE` is not there when the step that removes the entry calls
+/// `remove`.
 const CACHE: &str = "//tmp/ytsaurus_rs_cached_cache";
 
-/// The worker this launches, as produced by `scripts/build-worker.sh cat`.
+/// The worker that this example starts, as `scripts/build-worker.sh cat`
+/// makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/cat";
 
-/// A couple of rows, so the operation has something to copy.
+/// Two rows, thus the operation has data to copy.
 const SAMPLE: [Row; 2] = [Row { key: "a", count: 1 }, Row { key: "b", count: 2 }];
 
 fn main() -> ExitCode {
@@ -53,8 +58,8 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), ClientError> {
-    // `from_env` already applies `YT_FILE_CACHE`; it is read here as well to
-    // print which cache the numbers came from.
+    // `from_env` applies `YT_FILE_CACHE`. The code also reads the variable
+    // here, to print the cache that the numbers came from.
     let cache = std::env::var("YT_FILE_CACHE")
         .map(|named| named.trim().to_owned())
         .ok()
@@ -80,13 +85,13 @@ fn run() -> Result<(), ClientError> {
     done(&format!("{BASE}, worker is {} KiB", size / 1024));
     done(&format!("caching into {cache}"));
 
-    // A cache persists across runs; clearing this entry makes the first call a
-    // real upload.
+    // A cache keeps its entries between runs. When the example removes this
+    // entry, the first call is a real upload.
     step("Clearing this binary out of the cache, so the first call is a miss");
     let digest = md5_of(WORKER)?;
     if let Some(cached) = client.file_from_cache(&digest)? {
-        // An entry that stays makes the first call a hit, with no cold upload
-        // to time.
+        // An entry that stays makes the first call a hit, and there is no
+        // cold upload to measure.
         if let Err(refused) = client.remove(&cached) {
             return Err(nothing_to_clear(&cache, &cached, &refused));
         }
@@ -100,8 +105,9 @@ fn run() -> Result<(), ClientError> {
     describe(&first, cold);
     check("the first call uploaded it", first.uploaded)?;
 
-    // `upload_worker_cached` may succeed without the cache, when the cache
-    // refuses the upload. Then there is nothing to demonstrate.
+    // `upload_worker_cached` can return without an error and without the
+    // cache, when the cache does not accept the upload. Then there is
+    // nothing to show.
     if !first.cached {
         return Err(nothing_to_demonstrate(&first));
     }
@@ -123,8 +129,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Running the cached binary");
-    // The cached node is named after the hash, so the sandbox name has to be
-    // given explicitly or `./cat` would find nothing to run.
+    // The name of the cached node is the hash. Thus it is necessary to give
+    // the sandbox name explicitly. If not, `./cat` finds nothing to run.
     let spec = MapSpec::new(
         "./cat",
         [format!("{BASE}/input")],
@@ -169,11 +175,11 @@ fn describe(file: &CachedFile, took: std::time::Duration) {
     );
 }
 
-/// Why this example stops when the cache would not take the worker.
+/// Tells why this example stops when the cache does not accept the worker.
 ///
-/// The client has already warned on stderr, naming the cache and quoting the
-/// cluster's refusal, and uploaded outside the cache, so the second call would
-/// miss too.
+/// Before this call, the client gave a warning on stderr with the name of the
+/// cache and the text of the cluster error. The client then uploaded out of
+/// the cache. Thus the second call is also a miss.
 fn nothing_to_demonstrate(first: &CachedFile) -> ClientError {
     eprintln!("   FAIL nothing went into the cache, so there is no hit to demonstrate");
     eprintln!("        the worker went to {} instead", first.path);
@@ -188,12 +194,14 @@ fn nothing_to_demonstrate(first: &CachedFile) -> ClientError {
     )
 }
 
-/// Why this example stops when the cache holds the worker and will not let go.
+/// Tells why this example stops when the cache has the worker and does not
+/// let the example remove it.
 ///
-/// Reached when `YT_FILE_CACHE` names a cache somebody else owns: `remove` is
-/// refused (`Access denied … "remove" permission … is not allowed by any
-/// matching ACE`, code 901), so the first call would be a hit and the timing
-/// would compare two warm uploads.
+/// This occurs when `YT_FILE_CACHE` names a cache that a different user
+/// owns. The cluster gives an error for `remove`
+/// (`Access denied … "remove" permission … is not allowed by any
+/// matching ACE`, code 901). Thus the first call is a hit, and the times
+/// compare two warm uploads.
 fn nothing_to_clear(cache: &str, entry: &str, refused: &ClientError) -> ClientError {
     eprintln!("   FAIL {entry} is in the cache and this installation will not remove it");
     eprintln!("        {refused}");
@@ -206,14 +214,15 @@ fn nothing_to_clear(cache: &str, entry: &str, refused: &ClientError) -> ClientEr
     ))
 }
 
-/// The same digest the client computes, so the example can clear the entry.
+/// The same digest that the client calculates, thus the example can remove
+/// the entry.
 fn md5_of(path: &str) -> Result<String, ClientError> {
     let bytes = std::fs::read(path).map_err(|source| ClientError::io(path, source))?;
     Ok(format!("{:x}", md5::compute(&bytes)))
 }
 
-/// A row of the input table. `write_table_rows` serialises these, so the
-/// example never spells out a row's bytes.
+/// A row of the input table. `write_table_rows` serializes the rows, thus the
+/// example does not write the bytes of a row.
 #[derive(Serialize)]
 struct Row {
     key: &'static str,

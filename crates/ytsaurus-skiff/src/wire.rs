@@ -1,13 +1,14 @@
-//! Bounded encoding and decoding of schema-described Skiff values.
+//! Encoding and decoding, with limits, of Skiff values that have a schema.
 //!
-//! [`Encoder`] deliberately follows the Go SDK's `NewEncoder`: it writes a
-//! `Variant16` tag of zero followed by the one table schema it was given.
-//! [`Decoder`] is the complementary job-input form: it receives a [`Format`]
-//! and uses the leading `Variant16` tag to select an input table schema.
+//! [`Encoder`] does the same as `NewEncoder` of the Go SDK by design. For
+//! each row, it writes a `Variant16` tag of zero and then encodes the row
+//! with the one table schema that it got. [`Decoder`] is the opposite form,
+//! for job input. It gets a [`Format`] and uses the `Variant16` tag at the
+//! start of each row to select an input table schema.
 //!
-//! The dynamic [`Value`] form is the codec's compatibility layer. Typed
-//! `SkiffRow` support will build on it without making the framing or limit
-//! checks depend on Serde internals.
+//! The dynamic [`Value`] form is the compatibility layer of the codec. Typed
+//! `SkiffRow` rows will use this layer. The framing and the limit checks
+//! will not use the internals of Serde.
 
 use std::io::{ErrorKind, Read, Write};
 
@@ -15,30 +16,36 @@ use thiserror::Error;
 
 use crate::{Format, Schema, WireType};
 
-/// The largest `string32` or `yson32` payload accepted by default.
+/// The largest `string32` or `yson32` payload that the codec accepts by
+/// default.
 ///
-/// This is YTsaurus's documented maximum row size and the same bound used by
-/// the Go SDK reader. It protects a decoder from turning an untrusted `u32`
-/// length prefix into an unbounded allocation.
+/// This value is the maximum row size in the YTsaurus documentation, and the
+/// reader of the Go SDK uses the same limit. With the limit, a decoder does
+/// not make an allocation of unlimited size from a `u32` length prefix that
+/// is not trusted.
 pub const DEFAULT_MAX_BLOB_BYTES: usize = 128 * 1024 * 1024;
 
-/// The largest decoded footprint accepted for one row by default.
+/// The largest decoded footprint that the codec accepts for one row by
+/// default.
 ///
-/// Bounding blobs does not bound a row. Skiff is compact and positional: one
-/// `repeated_variant8` item can cost a single tag byte on the wire and tens of
-/// bytes of decoded [`Value`], and the item loop runs until the end tag or the
-/// end of the stream. Without this limit a few hundred megabytes of hostile or
-/// corrupt stream decode into a multi-gigabyte value and the process is
-/// OOM-killed rather than given an error.
+/// A limit on blobs is not a limit on a row. Skiff is compact and positional.
+/// One `repeated_variant8` item can be one tag byte on the wire and tens of
+/// bytes of decoded [`Value`]. The item loop runs until the end tag or the
+/// end of the stream. Without this limit, some hundreds of megabytes of a
+/// hostile or corrupt stream decode into a value of many gigabytes. Then an
+/// out-of-memory kill stops the process, and the caller gets no error.
 ///
-/// This is the same ceiling `ytsaurus-job`'s YSON `JobReader` puts on one
-/// record.
+/// `JobReader`, the YSON reader of `ytsaurus-job`, has the same limit for
+/// one record.
 pub const DEFAULT_MAX_ROW_BYTES: usize = 256 * 1024 * 1024;
 
-/// A dynamically decoded Skiff value.
+/// A Skiff value that the codec decodes dynamically.
 ///
-/// Every variant maps directly to one [`WireType`]. Compound values retain
-/// tags and wire order so they can be re-encoded without a lossy conversion.
+/// Each variant has a direct relation to one [`WireType`], with two
+/// exceptions. `Variant` is for `variant8` and `variant16`.
+/// `RepeatedVariants` is for `repeated_variant8` and `repeated_variant16`.
+/// Compound values keep their tags and their wire sequence. Thus it is
+/// possible to encode them again with no loss of data.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
@@ -56,7 +63,7 @@ pub enum Value {
     Int64(i64),
     /// `int128`.
     Int128(i128),
-    /// `int256`, kept as its little-endian two's-complement bytes.
+    /// `int256`, as its little-endian two's-complement bytes.
     Int256([u8; 32]),
     /// `uint8`.
     Uint8(u8),
@@ -68,34 +75,35 @@ pub enum Value {
     Uint64(u64),
     /// `double`.
     Double(f64),
-    /// `string32`, which may contain non-UTF-8 bytes.
+    /// `string32`, which can contain bytes that are not UTF-8.
     Bytes(Vec<u8>),
-    /// `yson32`, kept as one binary-YSON payload.
+    /// `yson32`, as one binary-YSON payload.
     Yson(Vec<u8>),
-    /// A `variant8` or `variant16` child selected by `tag`.
+    /// A `variant8` or `variant16` child that `tag` selects.
     Variant {
-        /// The selected child index.
+        /// The index of the selected child.
         tag: u16,
-        /// The selected child's value.
+        /// The value of the selected child.
         value: Box<Value>,
     },
     /// A `repeated_variant8` or `repeated_variant16` sequence.
     RepeatedVariants(Vec<Variant>),
-    /// A tuple, in schema-child order.
+    /// A tuple, in the sequence of the schema children.
     Tuple(Vec<Value>),
 }
 
-/// One non-terminal element of [`Value::RepeatedVariants`].
+/// One element of [`Value::RepeatedVariants`] that is not the end tag.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Variant {
-    /// The selected child index.
+    /// The index of the selected child.
     pub tag: u16,
-    /// The selected child's value.
+    /// The value of the selected child.
     pub value: Value,
 }
 
 impl Value {
-    /// A stable description used when a value does not fit its schema node.
+    /// A stable description for a value that does not agree with its schema
+    /// node.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -123,9 +131,9 @@ impl Value {
 
 /// An encoder for one Skiff table stream.
 ///
-/// Each row is prefixed with `0_u16`, exactly as Go's `skiff.NewEncoder`
-/// does. A job with several output descriptors creates one encoder per output
-/// table; it does not multiplex table indexes into one descriptor.
+/// Each row has the prefix `0_u16`, the same as in `skiff.NewEncoder` of Go.
+/// A job with more than one output descriptor makes one encoder for each
+/// output table. It does not multiplex table indexes into one descriptor.
 #[derive(Debug)]
 pub struct Encoder<W> {
     output: W,
@@ -134,13 +142,13 @@ pub struct Encoder<W> {
 }
 
 impl<W: Write> Encoder<W> {
-    /// Creates an encoder for a single table schema.
+    /// Makes an encoder for one table schema.
     ///
-    /// The schema must satisfy the YTsaurus table-format contract in full: a
-    /// tuple root whose every child is named. These are the rules
-    /// [`Format::new`] applies, and they are applied here so that a schema
-    /// which can be encoded is always one that can also be declared to the
-    /// cluster and read back by the matching [`Decoder`].
+    /// The schema must obey the full contract of the YTsaurus table format: a
+    /// tuple root in which each child has a name. [`Format::new`] applies
+    /// these rules, and this function also applies them. Thus a schema that
+    /// the encoder accepts is always a schema that a client can declare to
+    /// the cluster. The applicable [`Decoder`] can also read it.
     pub fn new(output: W, schema: Schema) -> Result<Self, CodecError> {
         schema.validate().map_err(CodecError::InvalidSchema)?;
         if schema.wire_type != WireType::Tuple {
@@ -156,32 +164,33 @@ impl<W: Write> Encoder<W> {
         })
     }
 
-    /// Changes the maximum `string32` or `yson32` payload this encoder accepts.
+    /// Changes the maximum `string32` or `yson32` payload that this encoder
+    /// accepts.
     #[must_use]
     pub fn with_max_blob_bytes(mut self, bytes: usize) -> Self {
         self.max_blob_bytes = bytes;
         self
     }
 
-    /// Writes one row with the single-table `Variant16` tag.
+    /// Writes one row with the `Variant16` tag of a stream with one table.
     pub fn write(&mut self, row: &Value) -> Result<(), CodecError> {
         write_all(&mut self.output, &0_u16.to_le_bytes())?;
         encode_value(&mut self.output, &self.schema, row, self.max_blob_bytes)
     }
 
-    /// Flushes bytes held by the caller's writer.
+    /// Flushes the bytes that the writer of the caller holds.
     pub fn flush(&mut self) -> Result<(), CodecError> {
         self.output.flush().map_err(CodecError::Write)
     }
 
-    /// Returns the output writer after flushing it.
+    /// Flushes the output writer and returns it.
     pub fn into_inner(mut self) -> Result<W, CodecError> {
         self.flush()?;
         Ok(self.output)
     }
 }
 
-/// A decoder for a multiplexed YTsaurus Skiff input stream.
+/// A decoder for a YTsaurus Skiff input stream that is multiplexed.
 #[derive(Debug)]
 pub struct Decoder<R> {
     input: R,
@@ -191,7 +200,7 @@ pub struct Decoder<R> {
 }
 
 impl<R: Read> Decoder<R> {
-    /// Creates a decoder for rows described by `format`.
+    /// Makes a decoder for rows that have the format `format`.
     #[must_use]
     pub fn new(input: R, format: Format) -> Self {
         Self {
@@ -202,26 +211,30 @@ impl<R: Read> Decoder<R> {
         }
     }
 
-    /// Changes the maximum `string32` or `yson32` payload this decoder accepts.
+    /// Changes the maximum `string32` or `yson32` payload that this decoder
+    /// accepts.
     #[must_use]
     pub fn with_max_blob_bytes(mut self, bytes: usize) -> Self {
         self.max_blob_bytes = bytes;
         self
     }
 
-    /// Changes the maximum decoded footprint this decoder accepts per row.
+    /// Changes the maximum decoded footprint that this decoder accepts for
+    /// each row.
     ///
-    /// See [`DEFAULT_MAX_ROW_BYTES`] for why a blob limit alone is not enough.
+    /// [`DEFAULT_MAX_ROW_BYTES`] tells why a blob limit alone is not
+    /// sufficient.
     #[must_use]
     pub fn with_max_row_bytes(mut self, bytes: usize) -> Self {
         self.max_row_bytes = bytes;
         self
     }
 
-    /// Decodes the next table-indexed row, or `None` at a clean end of stream.
+    /// Decodes the next row with its table index, or returns `None` at a
+    /// clean end of stream.
     ///
-    /// An end of stream after any part of a row is [`CodecError::Truncated`],
-    /// never a successful short read.
+    /// An end of stream after a part of a row is [`CodecError::Truncated`].
+    /// It is not a short read without an error.
     pub fn next_row(&mut self) -> Result<Option<(usize, Value)>, CodecError> {
         let Some(first) = read_first_byte(&mut self.input)? else {
             return Ok(None);
@@ -238,16 +251,16 @@ impl<R: Read> Decoder<R> {
         Ok(Some((index, row)))
     }
 
-    /// Advances past the next row without building it, returning its table
-    /// index, or `None` at a clean end of stream.
+    /// Reads through the next row and does not make its value. Returns the
+    /// table index of the row, or `None` at a clean end of stream.
     ///
-    /// Framing, schema and limit checks are the ones [`Self::next_row`]
-    /// applies, so a stream this accepts is exactly a stream that decodes.
-    /// What it does not do is allocate: no `Vec` per blob, no `Box` per
-    /// variant, no `Value` tree to throw away. That is the difference between
-    /// asking whether a stream is a whole number of rows and decoding it to
-    /// find out — the first question is the one a caller validating a table
-    /// write is asking.
+    /// The framing, schema and limit checks are those of [`Self::next_row`].
+    /// Thus a stream that this method accepts is a stream that decodes, and
+    /// the opposite is also true. This method does not allocate: no `Vec` for
+    /// each blob, no `Box` for each variant, and no `Value` tree to discard.
+    /// That is the difference between two questions: if a stream is a full
+    /// number of rows, and what the decoded stream is. A caller that
+    /// validates a table write asks the first question.
     pub fn skip_row(&mut self) -> Result<Option<usize>, CodecError> {
         let Some(first) = read_first_byte(&mut self.input)? else {
             return Ok(None);
@@ -271,64 +284,66 @@ impl<R: Read> Decoder<R> {
     }
 }
 
-/// A wire or I/O failure while encoding or decoding Skiff.
+/// A wire or I/O error during the encoding or decoding of Skiff.
 ///
-/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
-/// `..`: variants and fields may be added.
+/// A `match` on it must have a `_` arm, and a pattern on a struct variant
+/// must have `..`. A subsequent version can add variants and fields.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum CodecError {
-    /// A schema was invalid before a stream was touched.
+    /// A schema was not correct. The codec found this before it used a
+    /// stream.
     #[error("invalid Skiff schema: {0}")]
     InvalidSchema(#[source] crate::SchemaError),
     /// A table format schema did not have the required tuple root.
     #[error("Skiff table schema root must be tuple, got {found}")]
     #[non_exhaustive]
     TableSchemaMustBeTuple {
-        /// The root wire type that was supplied.
+        /// The root wire type that the caller gave.
         found: WireType,
     },
-    /// The stream ended after a row had started.
+    /// The stream ended after a row started.
     #[error("Skiff stream ended while reading {context}")]
     #[non_exhaustive]
     Truncated {
-        /// The incomplete portion of the stream.
+        /// The part of the stream that is not complete.
         context: &'static str,
     },
-    /// One row would decode into more memory than the configured limit.
+    /// One row decodes into more memory than the configured limit.
     #[error("Skiff row does not fit in the {limit}-byte decode limit")]
     #[non_exhaustive]
     RowTooLarge {
-        /// The configured maximum decoded footprint of one row.
+        /// The configured maximum of the decoded footprint of one row.
         limit: usize,
     },
-    /// A declared blob size would exceed the configured resource limit.
+    /// A declared blob size is more than the configured resource limit.
     #[error("Skiff {wire_type} payload is {length} bytes, exceeding the {limit}-byte limit")]
     #[non_exhaustive]
     BlobTooLarge {
-        /// The schema type that carried the length.
+        /// The schema type that had the length.
         wire_type: WireType,
-        /// The decoded or supplied payload size.
+        /// The payload size that the decoder read or the caller gave.
         length: usize,
         /// The configured maximum.
         limit: usize,
     },
-    /// An encoded value did not match its schema node.
+    /// A value to encode did not agree with its schema node.
     #[error("Skiff {expected} node cannot encode {actual}")]
     #[non_exhaustive]
     ValueDoesNotMatchSchema {
-        /// The schema's requested wire type.
+        /// The wire type that the schema asks for.
         expected: WireType,
-        /// The supplied value's stable kind.
+        /// The `kind` text of the value that the caller gave.
         actual: &'static str,
     },
-    /// A tuple carried a different number of values than its schema children.
+    /// The count of values in a tuple was different from the count of its
+    /// schema children.
     #[error("Skiff tuple has {actual} values, but its schema has {expected}")]
     #[non_exhaustive]
     TupleLength {
-        /// The schema child count.
+        /// The number of schema children.
         expected: usize,
-        /// The supplied value count.
+        /// The number of values that the caller gave.
         actual: usize,
     },
     /// A variant tag did not select a child in its schema.
@@ -337,12 +352,12 @@ pub enum CodecError {
     InvalidVariantTag {
         /// The variant wire type.
         wire_type: WireType,
-        /// The invalid tag.
+        /// The tag that is not correct.
         tag: u16,
-        /// The schema child count.
+        /// The number of schema children.
         children: usize,
     },
-    /// A repeated-variant value carried a tag wider than the variant supports.
+    /// A repeated-variant value had a tag that is too wide for the variant.
     #[error("Skiff {wire_type} tag {tag} cannot fit in its tag width")]
     #[non_exhaustive]
     VariantTagTooWide {
@@ -351,19 +366,19 @@ pub enum CodecError {
         /// The tag that did not fit.
         tag: u16,
     },
-    /// A caller supplied a payload that cannot fit into its `u32` length prefix.
+    /// A caller gave a payload that is too long for its `u32` length prefix.
     #[error("Skiff {wire_type} payload is {length} bytes, which cannot fit in u32")]
     #[non_exhaustive]
     BlobLengthOverflowsU32 {
-        /// The affected wire type.
+        /// The wire type of the payload.
         wire_type: WireType,
-        /// The supplied payload length.
+        /// The length of the payload that the caller gave.
         length: usize,
     },
-    /// The underlying writer failed.
+    /// The writer of the caller returned an error.
     #[error("writing Skiff stream: {0}")]
     Write(#[source] std::io::Error),
-    /// The underlying reader failed for a reason other than end of stream.
+    /// The reader returned an error that is not an end of stream.
     #[error("reading Skiff stream: {0}")]
     Read(#[source] std::io::Error),
 }
@@ -426,14 +441,15 @@ fn encode_value<W: Write>(
     }
 }
 
-/// How much decoded row one call to [`Decoder::next_row`] may still produce.
+/// The quantity of decoded row that one call to [`Decoder::next_row`] can
+/// make from this point.
 ///
-/// The charge is an estimate of the decoded footprint — one [`Value`] per
-/// decoded node, plus each blob payload — rather than an exact allocation
-/// count. That is deliberate: the bound has to be proportional to what a row
-/// costs in memory, and for repeated variants that differs from what it costs
-/// on the wire by more than an order of magnitude. The blob limit rides along
-/// because both bounds are consumed at the same points.
+/// The charge is an estimate of the decoded footprint: one [`Value`] for each
+/// decoded node, plus each blob payload. It is not an accurate count of
+/// allocations. This is by design. The limit must be in proportion to the
+/// memory cost of a row. For repeated variants, the memory cost and the wire
+/// cost are different by a factor of more than ten. The blob limit is in the
+/// same struct because the code uses the two limits at the same points.
 struct RowBudget {
     max_blob_bytes: usize,
     limit: usize,
@@ -449,7 +465,7 @@ impl RowBudget {
         }
     }
 
-    /// Charges `bytes` against the row, before the memory is committed.
+    /// Charges `bytes` to the row before the code commits the memory.
     fn charge(&mut self, bytes: usize) -> Result<(), CodecError> {
         self.remaining = self
             .remaining
@@ -464,10 +480,11 @@ fn decode_value<R: Read>(
     schema: &Schema,
     budget: &mut RowBudget,
 ) -> Result<Value, CodecError> {
-    // Every decoded node lands in a Box, a Vec or the row itself, so it costs
-    // at least one Value. Charging here also bounds the repeated-variant loop
-    // below: each item costs a Value, so the item count cannot outrun the
-    // budget however few wire bytes an item takes.
+    // Each decoded node goes into a Box, a Vec or the row itself, thus its
+    // cost is a minimum of one Value. The charge here is also a limit on the
+    // repeated-variant loop below. Each item costs a Value. Thus the item
+    // count stays in the budget, also when an item has a small number of
+    // wire bytes.
     budget.charge(size_of::<Value>())?;
     match schema.wire_type {
         WireType::Nothing => Ok(Value::Nothing),
@@ -538,8 +555,8 @@ fn decode_value<R: Read>(
 
 /// The wire width and truncation context of a fixed-size type.
 ///
-/// The contexts match [`decode_value`]'s, so a truncated stream reports the
-/// same field whichever way it was read.
+/// The contexts are the same as those of [`decode_value`]. Thus a truncated
+/// stream reports the same field in each of the two read methods.
 const fn fixed_width(wire_type: WireType) -> Option<(u64, &'static str)> {
     match wire_type {
         WireType::Boolean => Some((1, "boolean")),
@@ -563,9 +580,9 @@ fn skip_value<R: Read>(
     schema: &Schema,
     budget: &mut RowBudget,
 ) -> Result<(), CodecError> {
-    // Charged as decode_value charges, so the two accept the same rows. A
-    // stream that skips is a stream the decoder can read, which is the whole
-    // value of asking the cheap question.
+    // The charge is the same as in decode_value, thus the two accept the same
+    // rows. A stream that `skip_value` accepts is a stream that the decoder
+    // can read. That is the full value of the low-cost question.
     budget.charge(size_of::<Value>())?;
     if let Some((width, context)) = fixed_width(schema.wire_type) {
         return skip_exact(input, width, context);
@@ -593,7 +610,8 @@ fn skip_value<R: Read>(
             }
             Ok(())
         }
-        // Every fixed-width type is answered above.
+        // The code before this `match` gives an answer for each fixed-width
+        // type.
         _ => unreachable!("fixed_width covers the remaining wire types"),
     }
 }

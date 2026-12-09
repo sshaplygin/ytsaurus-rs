@@ -1,20 +1,22 @@
 # Changelog
 
-All notable changes to `ytsaurus-api` are recorded here.
+This file records each important change to `ytsaurus-api`.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
-this crate follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+From 0.4.0, the subsections of a release section are `### Breaking changes`
+and `### Other changes` ([AGENTS.md](../../AGENTS.md#writing), rule 8). The
+sections before 0.4.0 have no subsections. This crate obeys
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-This crate is **pre-release**: the interface both transports implement has not
-settled, the version is 0.x, and the API may change in a patch release.
+This crate is **pre-release**. The interface that the two transports implement
+is not stable, the version is 0.x, and the API can change in a patch release.
 
 ## Unreleased
 
 ### Other changes
 
 - `Error::with_source` is new. It sets the source of an error and does not
-  change the message. Use it with a constructor that gets a message, when the
-  text of the source starts with the operation name.
+  change the message. It is for use with a constructor that gets a message,
+  when the text of the source starts with the operation name.
 
 ## 0.4.0 - 2026-12-07
 
@@ -70,18 +72,20 @@ settled, the version is 0.x, and the API may change in a patch release.
 
 ## 0.3.1 - 2026-08-16
 
-No changes to this crate beyond the version, which tracks the workspace.
+This crate has no changes of its own. Its version is the version of the
+workspace.
 
 ## 0.3.0 - 2026-08-16
 
-First release, as pre-release: the transport-independent YTsaurus client
-interface. Published so that `ytsaurus-rpc` and `ytsaurus-client`'s
-`create_client` / `create_rpc_client`, which return its `TableClient`, could be.
+This is the first release, and it is a pre-release. The crate is the
+transport-independent interface of a YTsaurus client. It is on crates.io because
+`ytsaurus-rpc` and `ytsaurus-client` cannot be there without it: `create_client`
+and `create_rpc_client` of `ytsaurus-client` return its `TableClient`.
 
-- Added `TableClient`, the interface the HTTP and RPC clients both implement,
-  mirroring `yt/yt/client/api` in the C++ client.
-- Added the row model the two transports share: values, rows and the
-  unversioned row representation.
-- Added the error type the interface returns, including `Unsupported`: a
-  capability the API has and a transport does not, such as tablet transactions
-  over HTTP.
+- `TableClient` is new. It is the interface that the HTTP client and the RPC
+  client implement. Its model is `yt/yt/client/api` in the C++ client.
+- The row model that the two transports share is new: values, rows and the
+  representation of an unversioned row.
+- The error type that the interface returns is new. It has `Unsupported`, for
+  something that the API can do and a transport cannot do. An example is tablet
+  transactions through HTTP.

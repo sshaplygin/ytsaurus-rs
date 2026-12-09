@@ -1,21 +1,22 @@
-//! What the derive actually produces.
+//! What the derive gives as its output.
 //!
-//! The macro's own tests check the type mapping in isolation; these check the
-//! whole expansion — that it compiles, implements the trait, and renders the
-//! YSON a cluster is given. `tests/cluster.rs` then checks that a cluster
-//! takes it.
+//! The tests of the macro itself examine only the type mapping. These tests
+//! examine the full expansion: that it compiles, that it implements the
+//! trait, and that it renders the YSON that a cluster gets.
+//! `tests/cluster.rs` then makes sure that a cluster accepts it.
 
 use std::borrow::Cow;
 
 use ytsaurus_client::{ColumnType, SortOrder, TableRow, TableSchema};
-// The macro under this crate's own name, the trait under the client's.
+// The macro has the name of this crate, and the trait has the name of the
+// client.
 //
-// They are separate namespaces, so both can be called `TableRow` — until
-// `ytsaurus-client`'s `derive` feature is on, when the client re-exports this
-// very macro as `TableRow` too and the two collide in the macro namespace. The
-// feature is off in this crate's dev-dependency but on under `--all-features`,
-// where cargo unifies it across the workspace. The alias is about that
-// unification and nothing else.
+// The macro and the trait are in different namespaces, thus the two can have
+// the name `TableRow`. When the `derive` feature of `ytsaurus-client` is on,
+// the client also re-exports this same macro as `TableRow`. Then the two
+// names collide in the macro namespace. The feature is off in the
+// dev-dependency of this crate and on with `--all-features`, where cargo
+// unifies it across the workspace. The alias is only for that unification.
 use ytsaurus_helpers::TableRow as DeriveTableRow;
 use ytsaurus_yson::{YsonFormat, YsonValue, to_string};
 
@@ -49,7 +50,7 @@ fn a_struct_becomes_the_schema_its_fields_describe() {
     assert!(columns[1].is_required());
     assert_eq!(columns[1].sort_order(), None);
 
-    // The Rust type is the only thing that says a column is optional.
+    // Only the Rust type tells that a column is optional.
     assert_eq!(columns[2].name(), "referrer");
     assert!(!columns[2].is_required());
 
@@ -160,8 +161,8 @@ fn every_supported_rust_type_maps_to_a_column() {
     assert_eq!(by_name("cow_text").column_type(), ColumnType::Utf8);
     assert_eq!(by_name("anything").column_type(), ColumnType::Any);
 
-    // The cluster refuses a required `any` column, so the derive never
-    // produces one.
+    // The cluster does not accept a required `any` column, thus the derive
+    // does not make one.
     assert!(
         !by_name("anything").is_required(),
         "an any column cannot be required"
@@ -189,7 +190,7 @@ fn the_escape_hatch_names_a_type_the_derive_would_not_guess() {
     schema.validate().expect("valid");
 }
 
-/// A struct whose every field is skipped still has to compile: the generated
+/// A struct in which each field is skipped must also compile. The generated
 /// `TableSchema::new([])` must infer its element type from nothing.
 #[derive(DeriveTableRow)]
 #[expect(dead_code)]
@@ -207,7 +208,7 @@ fn a_schema_with_no_columns_is_still_a_schema() {
     schema.validate().expect("an empty schema is valid");
 }
 
-/// Generics and where clauses have to survive the impl.
+/// The impl must keep generics and where clauses.
 #[derive(DeriveTableRow)]
 #[expect(dead_code)]
 struct Generic<'a, T>
@@ -228,8 +229,8 @@ fn a_generic_struct_gets_a_generic_impl() {
     schema.validate().expect("valid");
 }
 
-/// A skipped field between two key fields must not break the key prefix: it is
-/// not a column, so it cannot come between two of them.
+/// A skipped field between two key fields must not break the key prefix. The
+/// skipped field is not a column, thus it is not between two columns.
 #[derive(DeriveTableRow)]
 #[expect(dead_code)]
 struct SkipBetweenKeys {

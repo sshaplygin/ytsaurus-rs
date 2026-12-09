@@ -1,8 +1,9 @@
-//! YTsaurus [Skiff] schema and format support.
+//! YTsaurus [Skiff] schemas and formats.
 //!
-//! Skiff is schema-driven: a byte stream cannot be decoded without its table
-//! schemas. This crate validates that contract and provides a bounded dynamic
-//! codec; typed rows and job-runtime integration build on those layers.
+//! A schema controls Skiff: it is not possible to decode a byte stream
+//! without its table schemas. This crate validates that contract and gives a
+//! dynamic codec with limits. Typed rows and the integration with the job
+//! runtime use those layers.
 //!
 //! [Skiff]: https://ytsaurus.tech/docs/en/user-guide/storage/skiff
 
@@ -12,7 +13,7 @@
 mod non_exhaustive_variants;
 /// Skiff schema and format types.
 pub mod schema;
-/// Bounded Skiff stream encoding and decoding.
+/// Encoding and decoding of Skiff streams, with limits.
 pub mod wire;
 
 pub use crate::schema::{Format, Schema, SchemaError, SchemaRef, WireType};

@@ -1,10 +1,10 @@
-//! Streaming Skiff job input.
+//! The streaming read of Skiff job input.
 //!
-//! A Skiff input row starts with its `Variant16` table index. Unlike YSON,
-//! control information is represented by named tuple fields at the beginning
-//! of the table schema: `$key_switch`, `$row_index`, and `$range_index`.
-//! [`SkiffJobReader`] removes those fields from the returned row and exposes
-//! their current values directly.
+//! A Skiff input row starts with its `Variant16` table index. Skiff is
+//! different from YSON: named tuple fields at the start of the table schema
+//! give the control information. These fields are `$key_switch`,
+//! `$row_index` and `$range_index`. [`SkiffJobReader`] removes those fields
+//! from the returned row and gives their current values directly.
 
 use std::io::Read;
 
@@ -15,39 +15,40 @@ use crate::{JobError, Result};
 /// One Skiff input row with its job-control values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SkiffRow {
-    /// Index of the input table that supplied this row.
+    /// The index of the input table that supplied this row.
     pub table_index: usize,
-    /// Index of this row in its table, from `$row_index`.
+    /// The index of this row in its table, from `$row_index`.
     ///
-    /// `None` when the table's schema has no `$row_index`, or the stream has
-    /// not sent a value for this table yet. After a `nothing`, this table's
-    /// last value plus one.
+    /// The value is `None` when the schema of the table has no `$row_index`,
+    /// or when the stream did not send a value for this table. After a
+    /// `nothing`, the value is the last value of this table plus one.
     pub row_index: Option<i64>,
-    /// Index of the requested input range, from `$range_index`.
+    /// The index of the requested input range, from `$range_index`.
     ///
-    /// `None` when the table's schema has no `$range_index`; `Some(0)` until
-    /// the stream names a range.
+    /// The value is `None` when the schema of the table has no
+    /// `$range_index`. The value is `Some(0)` until the stream gives a range.
     pub range_index: Option<i64>,
-    /// Whether this row starts a new reduce key group.
+    /// `true` if this row starts a new group of a reduce key.
     pub key_switch: bool,
     value: Value,
 }
 
 impl SkiffRow {
-    /// The data tuple after Skiff system columns have been removed.
+    /// The data tuple, without the Skiff system columns.
     #[must_use]
     pub fn value(&self) -> &Value {
         &self.value
     }
 
-    /// Takes ownership of the data tuple after system columns are removed.
+    /// Gives ownership of the data tuple, without the system columns, to the
+    /// caller.
     #[must_use]
     pub fn into_value(self) -> Value {
         self.value
     }
 }
 
-/// Reads a schema-described Skiff input stream from a YTsaurus job.
+/// Reads a Skiff input stream with a schema, from a YTsaurus job.
 #[derive(Debug)]
 pub struct SkiffJobReader<R> {
     decoder: Decoder<R>,
@@ -55,18 +56,19 @@ pub struct SkiffJobReader<R> {
     state: Vec<ControlState>,
 }
 
-/// The stdin buffer a Skiff job reads through.
+/// The size of the stdin buffer through which a Skiff job reads.
 ///
-/// The same 1 MiB `JobReader` fills for YSON, and for a stronger reason: the
-/// Skiff decoder reads a field at a time, and `Read for Stdin` takes the global
-/// stdin lock on every call. Unbuffered, a twelve-column row costs a dozen
-/// lock/unlock round trips. At this capacity a reader asking for a whole buffer
-/// bypasses the copy, so nothing downstream pays for the buffer it does not
-/// need.
+/// It is the same 1 MiB that `JobReader` fills for YSON, and Skiff has a
+/// stronger cause for it. The Skiff decoder reads one field at a time, and
+/// `Read for Stdin` gets the global stdin lock on each call. Without a buffer,
+/// a row of twelve columns costs twelve lock and unlock round trips. With this
+/// capacity, a reader that asks for a full buffer does not go through the
+/// copy. Thus no code after the buffer pays for a buffer that it does not use.
 pub(crate) const STDIN_BUFFER_BYTES: usize = 1024 * 1024;
 
 impl SkiffJobReader<std::io::BufReader<std::io::Stdin>> {
-    /// Reads Skiff input from fd 0 using the operation's input format.
+    /// Reads Skiff input from file descriptor 0 with the input format of the
+    /// operation.
     pub fn from_stdin(format: Format) -> Result<Self> {
         Self::new(
             std::io::BufReader::with_capacity(STDIN_BUFFER_BYTES, std::io::stdin()),
@@ -76,10 +78,10 @@ impl SkiffJobReader<std::io::BufReader<std::io::Stdin>> {
 }
 
 impl<R: Read> SkiffJobReader<R> {
-    /// Creates a reader for the supplied Skiff input format.
+    /// Makes a reader for the supplied Skiff input format.
     ///
-    /// The format must have one named-field tuple schema per input table. Job
-    /// system fields may be present only as a contiguous prefix.
+    /// The format must have one tuple schema with named fields for each input
+    /// table. Job system fields are permitted only as a contiguous prefix.
     pub fn new(input: R, format: Format) -> Result<Self> {
         let mut layouts = Vec::with_capacity(format.table_schemas().len());
         for index in 0..format.table_schemas().len() {
@@ -96,25 +98,27 @@ impl<R: Read> SkiffJobReader<R> {
         })
     }
 
-    /// Changes the maximum `string32` or `yson32` payload accepted per field.
+    /// Changes the maximum `string32` or `yson32` payload that the reader
+    /// accepts for each field.
     #[must_use]
     pub fn with_max_blob_bytes(mut self, bytes: usize) -> Self {
         self.decoder = self.decoder.with_max_blob_bytes(bytes);
         self
     }
 
-    /// Changes the maximum decoded footprint accepted per row.
+    /// Changes the maximum decoded size that the reader accepts for each row.
     ///
-    /// This is the Skiff counterpart of [`crate::JobReader::with_max_record_bytes`]:
-    /// a field limit alone does not stop a repeated variant from decoding a
-    /// small stream into a very large row.
+    /// This method is the Skiff equivalent of
+    /// [`crate::JobReader::with_max_record_bytes`]. A field limit only does
+    /// not prevent a very large row that a repeated variant decodes from a
+    /// small stream.
     #[must_use]
     pub fn with_max_row_bytes(mut self, bytes: usize) -> Self {
         self.decoder = self.decoder.with_max_row_bytes(bytes);
         self
     }
 
-    /// Returns the next input row, or `None` at a clean end of stream.
+    /// Returns the next input row, or `None` at a clean end of the stream.
     pub fn next_row(&mut self) -> Result<Option<SkiffRow>> {
         let Some((table_index, row)) = self.decoder.next_row().map_err(JobError::Skiff)? else {
             return Ok(None);
@@ -281,8 +285,8 @@ fn optional_int64(schema: &Schema) -> bool {
     )
 }
 
-/// The indexes of one input table. `row_index` is unset until the stream sends
-/// one for that table.
+/// The indexes of one input table. `row_index` has no value until the stream
+/// sends one for that table.
 #[derive(Debug, Clone, Copy)]
 struct ControlState {
     row_index: Option<i64>,

@@ -1,125 +1,149 @@
-//! Repeating a request that failed for a reason that will pass.
+//! Retries of a request that gave an error with a temporary cause.
 //!
-//! The rules come from the
+//! The rules are in the
 //! [HTTP command reference](https://ytsaurus.tech/docs/en/api/commands#retry):
 //!
-//! - a **non-mutating light** command can simply be repeated;
-//! - a **mutating light** command must carry a `mutation_id` — a GUID — in both
-//!   the original request and the retries, with `retry=%false` on the first and
-//!   `retry=%true` afterwards. The cluster keeps the first response for five to
-//!   ten minutes and hands it back instead of applying the change twice;
-//! - a **heavy** command cannot be retried at all. The documented way to make
-//!   one atomic is a transaction.
+//! - The client can send a light command that does not mutate again with no
+//!   change.
+//! - A mutating light command must have a `mutation_id` (a GUID) in the
+//!   initial request and in each retry. The first request has `retry=%false`,
+//!   and each retry has `retry=%true`. The cluster keeps the first response
+//!   for five to ten minutes. It returns that response and does not apply the
+//!   change a second time.
+//! - A retry of a heavy command is not possible. The documented procedure to
+//!   make a heavy command atomic is a transaction.
 //!
-//! Which failures are worth repeating follows the Python client's HTTP retry
-//! list (`get_retriable_errors` in `yt/python/yt/wrapper/http_helpers.py`):
-//! transport failures, request timeouts, an unavailable or overloaded proxy,
-//! and a banned one. The exception is a transport failure that is the TLS
-//! layer rejecting the certificate for a reason this client's configuration
-//! decided ([`SETTLED_REJECTIONS`]): that is reported at the first attempt.
+//! The errors that get a retry are those of the HTTP retry list of the Python
+//! client (`get_retriable_errors` in `yt/python/yt/wrapper/http_helpers.py`):
+//!
+//! - Transport errors.
+//! - Request timeouts.
+//! - A proxy that is not available or is overloaded.
+//! - A banned proxy.
+//!
+//! The exception is a transport error in which the TLS layer rejects the
+//! certificate for a cause that the configuration of this client decided
+//! ([`SETTLED_REJECTIONS`]). The client reports that error at the first
+//! attempt.
 
 use std::time::Duration;
 
 use crate::error::{ClientError, Result};
 
-/// How a command may be repeated — and, for a heavy one, where it goes.
+/// How the client can send a command again, and where a heavy command goes.
 ///
-/// The classification follows the two bits each command declares in the
-/// cluster's registry: whether it mutates and whether it is heavy. Modelled
-/// commands carry theirs; [`Client::raw_command_with`](crate::Client::raw_command_with)
-/// takes one for a command this crate does not model.
+/// The classes are from the two bits that each command declares in the
+/// registry of the cluster: if it mutates and if it is heavy. The commands
+/// that this crate models have their class.
+/// [`Client::raw_command_with`](crate::Client::raw_command_with) has a class
+/// parameter for a command that this crate does not model.
 ///
 /// **[`Repeatable::Never`] is the safe answer and the default there.** A retry
-/// of a mutating command applies it twice unless the master's mutation cache
-/// covers it, and the cache does not cover the scheduler: that is why
-/// [`Client::abort_operation`](crate::Client::abort_operation) is `Never`
-/// though light and mutating.
+/// of a mutating command applies the command two times unless the mutation
+/// cache of the master includes it. The cache does not include the scheduler.
+/// For this cause [`Client::abort_operation`](crate::Client::abort_operation)
+/// is `Never`, although it is light and mutating.
 ///
-/// `#[non_exhaustive]`, so that more of the registry's shapes can be added.
+/// The enum is `#[non_exhaustive]`, and thus a release can add more of the
+/// shapes of the registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Repeatable {
-    /// Safe to repeat unchanged, with no mutation ID to deduplicate by.
+    /// Safe to send again with no change, and with no mutation ID to remove
+    /// duplicates.
     ///
-    /// A non-mutating light command, or a mutating one the cluster answers the
-    /// same way however often it arrives:
+    /// A light command that does not mutate is in this class. A mutating
+    /// command is in this class when the cluster gives the same answer each
+    /// time that the command arrives:
     /// [`Client::suspend_operation`](crate::Client::suspend_operation) and
     /// [`Client::update_operation_parameters`](crate::Client::update_operation_parameters).
     ///
-    /// **Idempotent is not consequence-free.** A retry sent after the scheduler
-    /// has let the operation go is answered `No such operation`, so an applied
-    /// change can still be reported as an error.
+    /// **An idempotent command can have a retry with an effect.** The
+    /// scheduler can release the operation before a retry arrives. The answer
+    /// to that retry is `No such operation`, and thus the client can report an
+    /// applied change as an error.
     Freely,
-    /// Mutating and light: repeat it tagged with a `mutation_id`.
+    /// Mutating and light: each request has a `mutation_id`.
     ///
-    /// The cluster keeps the first response for five to ten minutes and hands
-    /// it back rather than applying the change twice. See [`MutationId`].
+    /// The cluster keeps the first response for five to ten minutes. It
+    /// returns that response and does not apply the change a second time
+    /// (refer to [`MutationId`]).
     WithMutationId,
-    /// Mutating outside the master's mutation cache. Sent once, whatever the
-    /// policy says: nothing would deduplicate a second send.
+    /// Mutating, and not in the mutation cache of the master. The client
+    /// sends it one time with each policy: no component removes the duplicate
+    /// of a second request.
     Never,
-    /// **Heavy**: table, file and dynamic-table row data, in either direction.
+    /// Heavy: table data, file data and row data of dynamic tables, in the
+    /// two directions.
     ///
-    /// Sent once, like [`Repeatable::Never`]: the documented way to make a
-    /// heavy command atomic is a transaction.
+    /// The client sends it one time, as with [`Repeatable::Never`]. The
+    /// documented procedure to make a heavy command atomic is a transaction.
     ///
-    /// It also decides where the command goes. An installation with proxy roles
-    /// refuses heavy requests on a control proxy, so the client asks `/hosts`
-    /// for a pool of proxies when a heavy command needs one, and again when the
-    /// answer outlives its refresh interval. Discovered hosts must be in the
-    /// configured address's domain; see
-    /// [`Client::with_heavy_proxies_anywhere`](crate::Client::with_heavy_proxies_anywhere)
-    /// and [where a heavy command goes](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#where-a-heavy-command-goes).
+    /// This class also sets where the command goes. An installation with
+    /// proxy roles refuses heavy requests on a control proxy. Thus the client
+    /// asks `/hosts` for a pool of proxies when a heavy command must have one.
+    /// It asks again when the age of the answer is more than the refresh
+    /// interval. The discovered hosts must be in the domain of the configured
+    /// address (refer
+    /// to [`Client::with_heavy_proxies_anywhere`](crate::Client::with_heavy_proxies_anywhere)
+    /// and [where a heavy command goes](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#where-a-heavy-command-goes)).
     ///
-    /// The modelled heavy commands are `write_table`, `read_table`,
+    /// The modeled heavy commands are `write_table`, `read_table`,
     /// `write_file`, `read_file`, `get_job_input`, `get_job_stderr`,
-    /// `lookup_rows`, `select_rows`, `insert_rows` and `delete_rows`, each
-    /// `isHeavy` in the cluster's
-    /// [driver registry](https://github.com/ytsaurus/ytsaurus/blob/main/yt/yt/client/driver/driver.cpp).
-    /// A raw command that streams in either direction is sent this way whatever
-    /// the caller says.
+    /// `lookup_rows`, `select_rows`, `insert_rows` and `delete_rows`. Each is
+    /// `isHeavy` in the
+    /// [driver registry](https://github.com/ytsaurus/ytsaurus/blob/main/yt/yt/client/driver/driver.cpp)
+    /// of the cluster. A raw command with a data stream in one of the two
+    /// directions also goes in this class, for each value from the caller.
     Heavy,
 }
 
-/// YTsaurus error codes worth a second attempt.
+/// YTsaurus error codes for which a second attempt can help.
 ///
-/// Codes that mean "your request was wrong", such as 500 (resolve error) or
-/// 501 (node exists), do not belong here: a retry only delays the report.
+/// A code that shows an incorrect request, for example 500 (resolve error) or
+/// 501 (node exists), is not in this list: a retry only delays the report.
 const RETRIABLE_CODES: &[i64] = &[
     3,    // request timed out
     100,  // transport error
-    105,  // RPC unavailable — the scheduler could not reach the master
+    105,  // RPC unavailable: the scheduler cannot connect to the master
     108,  // request queue size limit exceeded
     904,  // request rate limit exceeded
     2100, // proxy banned
 ];
 
-/// HTTP statuses worth a second attempt, when the cluster sent no error
-/// document to judge by.
+/// HTTP statuses for which a second attempt can help, when the cluster sent
+/// no error document to examine.
 const RETRIABLE_STATUSES: &[u16] = &[429, 500, 502, 503, 504];
 
-/// How `rustls` 0.23 introduces a verdict on the peer's certificate.
+/// The text with which `rustls` 0.23 starts a decision about the certificate
+/// of the peer.
 ///
-/// From its `Display for Error`: `InvalidCertificate(reason)` renders as this
-/// prefix followed by the reason, which [`SETTLED_REJECTIONS`] reads.
+/// From its `Display for Error`: `InvalidCertificate(reason)` is rendered as
+/// this prefix and then `reason`, which [`SETTLED_REJECTIONS`] reads.
 const CERTIFICATE_VERDICT: &str = "invalid peer certificate: ";
 
-/// The certificate verdicts a second attempt cannot change.
+/// The certificate decisions that a second attempt cannot change.
 ///
-/// Both depend only on this client's configuration:
+/// The two decisions change only with the configuration of this client:
 ///
 /// - `UnknownIssuer`: the chain does not end in a trusted root. Only
 ///   `YT_CA_BUNDLE` or the `platform-verifier` feature changes the roots.
-/// - `NotValidForName`, and `certificate not valid for name `, the same
-///   verdict as `Display for CertificateError` actually renders it: the webpki
-///   verifier builds only `NotValidForNameContext`, so the variant name alone
-///   matches nothing in the default build.
+/// - `NotValidForName`, and `certificate not valid for name `, which is the
+///   same decision in the text that `Display for CertificateError` renders.
+///   The webpki verifier makes only `NotValidForNameContext`. Thus the variant
+///   name alone matches nothing in the default build.
 ///
-/// Everything else stays retriable, because the next answer may differ:
-/// `Other(..)` is how `rustls-platform-verifier` reports a failed revocation
-/// lookup or an unreadable trust store; `Expired` and `NotValidYet` belong to
-/// one proxy of a fleet that may be mid-rotation; `invalid certificate
-/// revocation list` and `peer sent no certificates` are transient. See the
+/// A retry is possible for all other decisions, because the next answer can
+/// be different:
+///
+/// - `Other(..)`: `rustls-platform-verifier` reports in this form a
+///   revocation lookup with an error, or a trust store that it cannot read.
+/// - `Expired` and `NotValidYet`: they apply to one proxy of a fleet, and a
+///   rotation is possibly in progress.
+/// - `invalid certificate revocation list` and `peer sent no certificates`:
+///   they are temporary.
+///
+/// More data is in the
 /// [protocol reference](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#tls).
 const SETTLED_REJECTIONS: &[&str] = &[
     "UnknownIssuer",
@@ -127,17 +151,18 @@ const SETTLED_REJECTIONS: &[&str] = &[
     "certificate not valid for name ",
 ];
 
-/// How often, and how patiently, a failed request is repeated.
+/// The number of attempts for a request, and the delays between them.
 ///
-/// The default is five attempts with a doubling delay from one second, capped
-/// at ten: about fifteen seconds, enough for a proxy restart or a scheduler
-/// reconnect.
+/// The default is five attempts. The delay starts at one second, doubles
+/// after each attempt, and has a maximum of ten seconds. The total is
+/// approximately fifteen seconds. That is sufficient for a proxy to start
+/// again or for a scheduler to connect again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     attempts: u32,
     initial_backoff: Duration,
     max_backoff: Duration,
-    /// Whether a retry is announced. See [`RetryPolicy::quiet`].
+    /// Tells if the policy reports a retry (refer to [`RetryPolicy::quiet`]).
     report: bool,
 }
 
@@ -153,10 +178,10 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// `attempts` tries in total, waiting `initial_backoff` after the first
-    /// failure and doubling up to `max_backoff`.
+    /// A policy of `attempts` attempts in total. The wait is `initial_backoff`
+    /// after the first error, and doubles to a maximum of `max_backoff`.
     ///
-    /// `attempts` is clamped to at least one.
+    /// An `attempts` of zero becomes one.
     #[must_use]
     pub fn new(attempts: u32, initial_backoff: Duration, max_backoff: Duration) -> Self {
         Self {
@@ -167,18 +192,19 @@ impl RetryPolicy {
         }
     }
 
-    /// Send once, report whatever comes back.
+    /// A policy that sends one time and reports the result.
     #[must_use]
     pub fn none() -> Self {
         Self::new(1, Duration::ZERO, Duration::ZERO)
     }
 
-    /// The same policy, retrying without saying so.
+    /// The same policy, with retries that the client does not report.
     ///
-    /// A retry is normally announced on stderr, or as a `WARN` event with the
-    /// `tracing` feature; this mutes both. Inside a job, stderr is the
-    /// cluster's bounded diagnostic buffer, so a [`Client`](crate::Client)
-    /// built there is quiet already. [`RetryPolicy::loud`] undoes it.
+    /// The client usually reports a retry on stderr, or as a `WARN` event
+    /// with the `tracing` feature. This policy stops the two. In a job,
+    /// stderr is the diagnostic buffer of the cluster, which has a limit.
+    /// Thus a [`Client`](crate::Client) made there is quiet from the start.
+    /// [`RetryPolicy::loud`] reverses this.
     ///
     /// ```
     /// use ytsaurus_client::{Client, RetryPolicy};
@@ -192,23 +218,24 @@ impl RetryPolicy {
         self
     }
 
-    /// The same policy, announcing each retry.
+    /// The same policy, with a report of each retry.
     ///
-    /// The default outside a job; inside one, it puts the messages back.
+    /// This is the default for a client that is not in a job. In a job, it
+    /// puts the messages back.
     #[must_use]
     pub fn loud(mut self) -> Self {
         self.report = true;
         self
     }
 
-    /// Whether this policy says anything out loud at all.
+    /// Tells if this policy reports its retries.
     ///
-    /// Also mutes [`crate::observe::declined`], for the same reason.
+    /// `false` also stops [`crate::observe::declined`], for the same cause.
     pub(crate) fn reports(self) -> bool {
         self.report
     }
 
-    /// How long to wait after the `attempt`-th failure, counting from one.
+    /// The wait after error number `attempt`, where the first error is one.
     fn backoff(self, attempt: u32) -> Duration {
         let doubled = self
             .initial_backoff
@@ -218,15 +245,16 @@ impl RetryPolicy {
     }
 }
 
-/// A GUID the cluster deduplicates a repeated mutation by.
+/// A GUID by which the cluster removes the duplicates of a mutation.
 ///
-/// The client generates one for every mutating command it may repeat. Persist
-/// your own to survive a crash: replaying the command returns the original
-/// result rather than starting a second operation. See
-/// [`Client::start_operation_with`](crate::Client::start_operation_with).
+/// The client makes one for each mutating command that it can send again. A
+/// caller that saves its own ID can continue after a crash. A replay of the
+/// command returns the initial result and does not start a second operation
+/// (refer to [`Client::start_operation_with`](crate::Client::start_operation_with)).
 ///
-/// **A replay must say that it is one.** Without the retry flag a known ID is
-/// refused with `Duplicate request is not marked as "retry"`.
+/// **A replay must say that it is a replay.** Without the retry flag, the
+/// cluster refuses a known ID with
+/// `Duplicate request is not marked as "retry"`.
 ///
 /// ```
 /// use ytsaurus_client::MutationId;
@@ -244,7 +272,7 @@ pub struct MutationId {
 }
 
 impl MutationId {
-    /// A fresh ID, for an original request.
+    /// A new ID, for an initial request.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -253,9 +281,11 @@ impl MutationId {
         }
     }
 
-    /// The same ID, marked as a replay of a request already sent.
+    /// The same ID, marked as a replay of a request that the client sent
+    /// before.
     ///
-    /// The cluster then returns the first response instead of refusing it.
+    /// The cluster then returns the first response and does not refuse the
+    /// request.
     #[must_use]
     pub fn as_retry(&self) -> Self {
         Self {
@@ -264,13 +294,13 @@ impl MutationId {
         }
     }
 
-    /// The ID, as YTsaurus spells a GUID.
+    /// The ID, in the form in which YTsaurus writes a GUID.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.id
     }
 
-    /// Whether this send is a replay.
+    /// Tells if this request is a replay.
     #[must_use]
     pub fn is_retry(&self) -> bool {
         self.retry
@@ -289,9 +319,9 @@ impl std::fmt::Display for MutationId {
     }
 }
 
-/// Builds a GUID as the cluster prints one: four 32-bit numbers in hex, no
-/// leading zeros, `b4ef546-e730447d-103e8-20cfe65`. The bits come from
-/// [`crate::unique::word`].
+/// Makes a GUID in the form that the cluster prints: four 32-bit numbers in
+/// hex, with no leading zeros, for example `b4ef546-e730447d-103e8-20cfe65`.
+/// The bits come from [`crate::unique::word`].
 fn generate() -> String {
     let mut parts = [0_u32; 4];
     for (i, pair) in parts.chunks_mut(2).enumerate() {
@@ -306,15 +336,15 @@ fn generate() -> String {
     )
 }
 
-/// Whether waiting and sending the same request again could plausibly
-/// succeed.
+/// Tells if the same request can possibly get an answer with no error after
+/// a wait.
 ///
-/// The retry loop's question. Whether asking somewhere else would help is
-/// [`worth_asking_again`].
+/// This is the question of the retry loop. [`worth_asking_again`] tells if a
+/// request to a different place can help.
 pub(crate) fn is_retriable(error: &ClientError) -> bool {
     match error {
-        // No answer at all, which says nothing against the command, unless
-        // the certificate was refused.
+        // No answer, which tells nothing against the command, unless the TLS
+        // layer refused the certificate.
         ClientError::Transport { source, .. } => !rejected_the_certificate(source),
         ClientError::Http { status, .. } => RETRIABLE_STATUSES.contains(status),
         ClientError::Cluster { code, raw, .. } => {
@@ -324,24 +354,32 @@ pub(crate) fn is_retriable(error: &ClientError) -> bool {
     }
 }
 
-/// Whether the TLS layer refused the cluster's certificate.
+/// Tells if the TLS layer refused the certificate of the cluster.
 ///
-/// Only for a settled verdict: see [`settled_certificate_verdict`].
+/// Only for a decision in [`SETTLED_REJECTIONS`] (refer to
+/// [`settled_certificate_verdict`]).
 fn rejected_the_certificate(error: &ureq::Error) -> bool {
     settled_certificate_verdict(error).is_some()
 }
 
-/// Which settled verdict the TLS layer returned, if it returned one.
+/// Returns the decision of [`SETTLED_REJECTIONS`] that the TLS layer
+/// returned, if there is one.
 ///
-/// `rustls` wraps its error in an `io::Error` of kind `InvalidData`
-/// (`ConnectionCommon::complete_io`), which `ureq` passes through as
-/// `ureq::Error::Io`; neither `ureq` nor `ureq-proto` produces that kind
-/// itself. This crate does not depend on `rustls`, so the rendered text is
-/// matched, narrowed three ways: the kind (the TLS layer), the
-/// [`CERTIFICATE_VERDICT`] prefix (the certificate, not the handshake), and
-/// [`SETTLED_REJECTIONS`]. It answers which verdict because
-/// `error::certificate_advice` treats `UnknownIssuer` and `NotValidForName`
-/// differently; that caller shares this match rather than writing its own.
+/// `rustls` wraps its error in an `io::Error` with `ErrorKind::InvalidData`
+/// (`ConnectionCommon::complete_io`), and `ureq` passes it through as
+/// `ureq::Error::Io`. `ureq` and `ureq-proto` do not make an error with that
+/// `ErrorKind` themselves. This crate has no dependency on `rustls`, and thus
+/// the function compares the rendered text. Three conditions make the
+/// comparison narrow:
+///
+/// - The `ErrorKind` (the TLS layer).
+/// - The [`CERTIFICATE_VERDICT`] prefix (the certificate, not the handshake).
+/// - [`SETTLED_REJECTIONS`].
+///
+/// The function returns the decision itself because
+/// `error::certificate_advice` has different advice for `UnknownIssuer` and
+/// `NotValidForName`. That caller uses this function and does not write its
+/// own comparison.
 pub(crate) fn settled_certificate_verdict(error: &ureq::Error) -> Option<&'static str> {
     let ureq::Error::Io(io) = error else {
         return None;
@@ -354,19 +392,20 @@ pub(crate) fn settled_certificate_verdict(error: &ureq::Error) -> Option<&'stati
     let message = io.to_string();
     let (_, reason) = message.split_once(CERTIFICATE_VERDICT)?;
 
-    // `starts_with`: an `Other(..)` message quoting `UnknownIssuer` is not
-    // that verdict.
+    // `starts_with`: an `Other(..)` message that quotes `UnknownIssuer` is
+    // not that decision.
     SETTLED_REJECTIONS
         .iter()
         .find(|settled| reason.starts_with(*settled))
         .copied()
 }
 
-/// Looks for one of `wanted` anywhere in an error document.
+/// Looks for one of `wanted` in all levels of an error document.
 ///
-/// The outer code is often a wrapper (`Request retries failed`, `Error
-/// resolving path`), and the deciding code sits in `inner_errors`. A document
-/// that is not JSON answers `false`: the outer code was already consulted.
+/// The outer code is frequently a wrapper (`Request retries failed`, `Error
+/// resolving path`), and the code that decides is in `inner_errors`. For a
+/// document that is not JSON the answer is `false`, because the caller
+/// examined the outer code before this call.
 pub(crate) fn raw_contains_code(raw: &str, wanted: &[i64]) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         return false;
@@ -374,7 +413,7 @@ pub(crate) fn raw_contains_code(raw: &str, wanted: &[i64]) -> bool {
     contains_code(&value, wanted)
 }
 
-/// The walk itself: this error's own code, then every error nested under it.
+/// The search: the code of this error, then each error that is nested in it.
 fn contains_code(value: &serde_json::Value, wanted: &[i64]) -> bool {
     if let Some(code) = value.get("code").and_then(serde_json::Value::as_i64)
         && wanted.contains(&code)
@@ -388,12 +427,12 @@ fn contains_code(value: &serde_json::Value, wanted: &[i64]) -> bool {
         .is_some_and(|inner| inner.iter().any(|error| contains_code(error, wanted)))
 }
 
-/// Every code in an error document, outermost first, depth first: the order
-/// [`raw_contains_code`] searches in.
+/// Each code in an error document, from the outer level first, depth first.
+/// This is the sequence in which [`raw_contains_code`] searches.
 ///
-/// A code that does not fit in `i32`, the width both transports share, is
-/// left out. A document that is not JSON gives no codes; the caller falls
-/// back to the outer code it already has.
+/// The list omits a code that is too large for `i32`, the width that the two
+/// transports use. A document that is not JSON gives no codes, and the caller
+/// uses the outer code that it has.
 pub(crate) fn raw_codes(raw: &str) -> Vec<i32> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         return Vec::new();
@@ -421,45 +460,50 @@ fn collect_codes(value: &serde_json::Value, codes: &mut Vec<i32>) {
     }
 }
 
-/// Whether putting the question to the cluster again could plausibly get a
-/// different answer.
+/// Tells if the same question to the cluster can possibly get a different
+/// answer.
 ///
-/// [`is_retriable`] asks whether waiting would help; this asks whether asking
-/// again ever would. Its caller is `Transport::base_for`, judging a failed
-/// `/hosts` lookup or refresh: ask again soon, or an interval from now.
+/// [`is_retriable`] tells if a wait can help. This function tells if a second
+/// question can help at some time. Its caller is `Transport::base_for`, for a
+/// `/hosts` lookup or refresh that gave an error. The caller then asks again
+/// soon, or after one interval.
 ///
-/// It is `is_retriable` plus two cases where the addressee, not the moment, was
-/// wrong: a proxy refusing heavy work for its role, and a
-/// [`ClientError::Redirected`] (a balancer's routing may differ next time;
-/// following the redirect is what must not happen). A rejected certificate
-/// stays `false`: asking twice does not make a host trusted.
+/// The result is `is_retriable` plus two cases in which the receiver of the
+/// request, not the time, was incorrect. One case is a proxy that refuses
+/// heavy work because of its role. The other case is a
+/// [`ClientError::Redirected`]: the routing of a balancer can be different
+/// the next time, and only the redirect itself is not permitted. For a
+/// rejected certificate the result stays `false`, because a second question
+/// does not make a host trusted.
 pub(crate) fn worth_asking_again(error: &ClientError) -> bool {
     is_retriable(error)
         || refused_for_being_the_wrong_proxy(error)
         || matches!(error, ClientError::Redirected { .. })
 }
 
-/// Whether a heavy command's failure is plausibly about the host it went
-/// to rather than about the request itself.
+/// Tells if the cause of the error of a heavy command is possibly the host
+/// that got the command, and not the request.
 ///
-/// Asked by `Transport::after_heavy`, deciding whether to drop a discovered
-/// proxy from the pool. It is [`worth_asking_again`] plus every settled
-/// certificate rejection: `NotValidForName` is about one host's name, and other
-/// proxies may present good certificates. Dropping on `UnknownIssuer` too is
-/// safe: a fleet-wide one costs one host per command until the pool is empty,
-/// and then fallback and re-asking take over. A request's own fault (a resolve
-/// error, a schema mismatch) keeps the host.
+/// `Transport::after_heavy` asks this to decide if it removes a discovered
+/// proxy from the pool. The result is [`worth_asking_again`] plus each
+/// certificate rejection of [`SETTLED_REJECTIONS`]. `NotValidForName` applies
+/// to the name of one host, and other proxies can have good certificates.
+///
+/// The removal on `UnknownIssuer` is also safe. When all hosts of the fleet
+/// have it, each command removes one host until the pool is empty. Then the
+/// fallback and a new `/hosts` request do the work. An error that the request
+/// caused (a resolve error, a schema mismatch) keeps the host.
 pub(crate) fn attributable_to_the_host(error: &ClientError) -> bool {
     matches!(error, ClientError::Transport { source, .. } if rejected_the_certificate(source))
         || worth_asking_again(error)
 }
 
-/// Whether the proxy refused this because of the role it has.
+/// Tells if the proxy refused the request because of its role.
 ///
 /// `Control proxy may not serve heavy requests with input data` is a cluster
-/// error with code 1: hopeless to resend to the same proxy, which
-/// [`is_retriable`] answers, but fixed by asking `/hosts` again (an operator
-/// can change `default_role_filter` so that it lists control proxies).
+/// error with code 1. A second request to the same proxy cannot help, which
+/// is the answer of [`is_retriable`]. A new `/hosts` request corrects it (an
+/// operator can change `default_role_filter` to include control proxies).
 fn refused_for_being_the_wrong_proxy(error: &ClientError) -> bool {
     matches!(
         error,
@@ -467,25 +511,27 @@ fn refused_for_being_the_wrong_proxy(error: &ClientError) -> bool {
     )
 }
 
-/// Whether a fresh client should announce its retries.
+/// Tells if a new client reports its retries by default.
 ///
-/// Not inside a job (`YT_JOB_ID` set), whose stderr is the cluster's bounded
-/// diagnostic buffer. [`RetryPolicy::loud`] puts the messages back.
+/// A client in a job (`YT_JOB_ID` set) does not. The stderr of a job is the
+/// diagnostic buffer of the cluster, which has a limit. [`RetryPolicy::loud`]
+/// puts the messages back.
 pub(crate) fn report_by_default() -> bool {
     !inside_job(std::env::var_os("YT_JOB_ID"))
 }
 
-/// Split out so a test need not write the process environment.
+/// A function of its own, and thus a test does not write the process
+/// environment.
 fn inside_job(job_id: Option<std::ffi::OsString>) -> bool {
     job_id.is_some_and(|id| !id.is_empty())
 }
 
-/// Runs `action` until it succeeds, gives up, or fails for a reason a retry
-/// cannot fix.
+/// Runs `action` until it returns no error, until no attempts stay, or until
+/// it returns an error that a retry cannot correct.
 ///
-/// `action` is told whether this is a retry, for a mutating command's `retry`
-/// parameter. Each attempt runs in `observe::attempt`; retries are announced
-/// unless the policy is [`RetryPolicy::quiet`].
+/// `action` gets a flag that tells if the call is a retry, for the `retry`
+/// parameter of a mutating command. Each attempt runs in `observe::attempt`.
+/// The function reports retries unless the policy is [`RetryPolicy::quiet`].
 pub(crate) fn run<T>(
     policy: RetryPolicy,
     repeatable: Repeatable,
@@ -508,8 +554,8 @@ pub(crate) fn run<T>(
 
                 let wait = policy.backoff(attempt);
                 if policy.report {
-                    // Counts attempts, as the span does, so `attempt == of`
-                    // means the last try.
+                    // The count is of attempts, as in the span. Thus
+                    // `attempt == of` is the last attempt.
                     crate::observe::retrying(command, &error, wait, attempt, allowed);
                 }
                 std::thread::sleep(wait);
@@ -524,7 +570,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    /// Zero backoff, so the tests do not sleep.
+    /// Zero backoff, and thus the tests do not sleep.
     fn instant(attempts: u32) -> RetryPolicy {
         RetryPolicy::new(attempts, Duration::ZERO, Duration::ZERO)
     }
@@ -540,14 +586,14 @@ mod tests {
 
     #[test]
     fn an_unavailable_cluster_is_worth_retrying() {
-        // Exactly what a local cluster answered while its scheduler was
-        // reconnecting to the master.
+        // This is the answer of a local cluster while its scheduler connected
+        // to the master again.
         assert!(is_retriable(&cluster_error(105, r#"{"code":105}"#)));
     }
 
     #[test]
     fn a_wrapper_error_is_judged_by_what_is_inside_it() {
-        // "Request retries failed" is a wrapper; the reason is one level down.
+        // "Request retries failed" is a wrapper. The cause is one level in.
         let raw = r#"{"code":1,"message":"Request retries failed",
                       "inner_errors":[{"code":105,"message":"Master is not connected"}]}"#;
         assert!(is_retriable(&cluster_error(1, raw)));
@@ -555,8 +601,8 @@ mod tests {
 
     #[test]
     fn a_mistake_is_not_retried() {
-        // 500 is a resolve error and 501 an already-existing node: repeating
-        // either just delays the report.
+        // 500 is a resolve error, and 501 is a node that is there before the
+        // request. A retry of one of them only delays the report.
         assert!(!is_retriable(&cluster_error(500, r#"{"code":500}"#)));
         assert!(!is_retriable(&cluster_error(501, r#"{"code":501}"#)));
         assert!(!is_retriable(&cluster_error(1, r#"{"code":1}"#)));
@@ -581,7 +627,7 @@ mod tests {
         assert!(!is_retriable(&http(401)));
     }
 
-    /// A transport failure carrying the `io::Error` `ureq` would have carried.
+    /// A transport error that has the `io::Error` that `ureq` gives.
     fn transport_error(kind: std::io::ErrorKind, message: &str) -> ClientError {
         ClientError::Transport {
             command: "get".to_owned(),
@@ -591,11 +637,12 @@ mod tests {
 
     #[test]
     fn a_rejected_certificate_is_not_retried() {
-        // Exactly what a cluster behind a corporate CA answered with, before
-        // there was any way to name that CA: `rustls` wraps its own error in an
-        // `io::Error` of kind `InvalidData`, and `ureq` hands it through. Five
-        // attempts of this is fifteen seconds spent proving that the same roots
-        // still do not contain the same issuer.
+        // This is the answer of a cluster with a corporate CA, when no
+        // configuration names that CA. `rustls` wraps its own error in an
+        // `io::Error` with `ErrorKind::InvalidData`, and `ureq` passes it
+        // through.
+        // Five attempts use fifteen seconds to show again that the same roots
+        // do not contain the same issuer.
         assert!(!is_retriable(&transport_error(
             std::io::ErrorKind::InvalidData,
             "invalid peer certificate: UnknownIssuer"
@@ -603,13 +650,13 @@ mod tests {
 
         for rejection in [
             "invalid peer certificate: NotValidForName",
-            // The form this verdict actually arrives in, and the one that
-            // matters: `rustls` renders `InvalidCertificate` with `Display`,
-            // and `Display for CertificateError` writes prose for the
-            // context-carrying variants rather than their variant name. The
-            // webpki verifier builds *only* `NotValidForNameContext` for a
-            // hostname mismatch, so this string — not the one above — is what
-            // a cluster whose certificate names another host produces.
+            // The form in which this decision arrives, and the important one.
+            // `rustls` renders `InvalidCertificate` with `Display`. For the
+            // variants that have a context, `Display for CertificateError`
+            // writes a text and not the variant name. The webpki verifier
+            // makes only `NotValidForNameContext` for a hostname mismatch.
+            // Thus a cluster with a certificate for a different host gives
+            // this string, not the string before it.
             "invalid peer certificate: certificate not valid for name \
              \"cluster.example.net\"; certificate is only valid for \
              DnsName(\"other.example.net\")",
@@ -623,18 +670,18 @@ mod tests {
 
     #[test]
     fn a_platform_verifier_that_had_a_bad_afternoon_is_retried() {
-        // `rustls-platform-verifier` — which is what the `platform-verifier`
-        // feature turns on — maps every failure of the operating system's own
-        // machinery to `CertificateError::Other`, and that renders under the
-        // same `invalid peer certificate:` prefix as a verdict. A revocation
-        // lookup that timed out or a trust store that was momentarily
-        // unreadable is a condition, not a judgement, and reading it as one
-        // would make enabling the feature a way of turning the OS's bad
-        // afternoon into a permanent failure.
+        // `rustls-platform-verifier`, which the `platform-verifier` feature
+        // enables, maps each error of the functions of the operating system
+        // to `CertificateError::Other`. `rustls` renders that with the same
+        // `invalid peer certificate:` prefix as a decision. A revocation
+        // lookup with a timeout is a condition and not a decision. So is a
+        // trust store that the verifier cannot read for a moment. If the
+        // client reads it as a decision, the feature changes a temporary
+        // problem of the OS into a permanent error.
         for message in [
             "invalid peer certificate: Other(OtherError(TrustStoreUnavailable))",
             "invalid peer certificate: Other(OtherError(RevocationLookupTimedOut))",
-            // Nor does quoting a settled reason inside one make it settled.
+            // A message that quotes a settled decision is not that decision.
             "invalid peer certificate: Other(OtherError(\"UnknownIssuer lookup failed\"))",
         ] {
             assert!(
@@ -646,17 +693,17 @@ mod tests {
 
     #[test]
     fn a_certificate_that_may_be_one_proxy_out_of_several_is_retried() {
-        // A fleet answers round-robin, so these are properties of the member
-        // that happened to answer rather than of the installation. Mid-rotation
-        // some members are renewed and some are not; the next connection may
-        // reach a renewed one, and fifteen seconds is a cheap price for that
-        // against reporting a working cluster as broken.
+        // A fleet answers round-robin. Thus these are properties of the member
+        // that answered, not of the installation. During a rotation some
+        // members have a new certificate and some do not. The next connection
+        // can get a member with a new certificate. Fifteen seconds is a small
+        // cost compared with a report that a good cluster is broken.
         for message in [
             "invalid peer certificate: Expired",
             "invalid peer certificate: NotValidYet",
             "invalid peer certificate: Revoked",
-            // A revocation list that could not be fetched or parsed is the
-            // same transient class.
+            // A revocation list that the verifier cannot fetch or parse is in
+            // the same temporary class.
             "invalid certificate revocation list: ParseError",
             "peer sent no certificates",
         ] {
@@ -669,9 +716,9 @@ mod tests {
 
     #[test]
     fn every_other_transport_failure_is_still_retried() {
-        // The narrowness is the point. A reset connection is the ordinary case
-        // this whole module exists for, and a TLS error that is not about the
-        // certificate may well be one busy proxy out of several.
+        // The narrow comparison is the intent. A reset connection is the usual
+        // case that this module is for. A TLS error that is not about the
+        // certificate is possibly one busy proxy of many.
         for (kind, message) in [
             (
                 std::io::ErrorKind::ConnectionReset,
@@ -688,8 +735,8 @@ mod tests {
                 std::io::ErrorKind::InvalidData,
                 "peer misbehaved: TooManyEmptyFragments",
             ),
-            // The right words, the wrong layer: a body that decompressed to
-            // nonsense is not a handshake.
+            // The correct words, the incorrect layer: a body that decompresses
+            // to bad data is not a handshake.
             (
                 std::io::ErrorKind::Other,
                 "invalid peer certificate: UnknownIssuer",
@@ -698,7 +745,7 @@ mod tests {
             assert!(is_retriable(&transport_error(kind, message)), "{message}");
         }
 
-        // And a failure that never reached the TLS layer at all.
+        // And an error that did not get to the TLS layer.
         assert!(is_retriable(&ClientError::Transport {
             command: "get".to_owned(),
             source: Box::new(ureq::Error::HostNotFound),
@@ -727,10 +774,11 @@ mod tests {
 
     #[test]
     fn asking_again_is_a_different_question_from_waiting() {
-        // Two predicates, two questions. Everything worth waiting for is worth
-        // asking about again — a proxy that was restarting is one the
-        // coordinator may name differently in a minute — so this direction of
-        // the implication is the one that must hold on every branch.
+        // Two predicates, two questions. Each error for which a wait can help
+        // is also one for which a second question can help. For example, the
+        // coordinator can give a different name in a minute for a proxy that
+        // started again. Thus this direction of the implication must be true
+        // on each branch.
         for worth_waiting in [
             ClientError::Transport {
                 command: "write_table".to_owned(),
@@ -747,12 +795,13 @@ mod tests {
             assert!(worth_asking_again(&worth_waiting), "{worth_waiting}");
         }
 
-        // And the case that makes the split earn its keep: a proxy refusing a
-        // heavy command because of the role it has. Waiting cannot help — it
-        // will refuse the next one identically, forever — and asking the
-        // coordinator for another proxy is the entire fix. `/hosts` lists
-        // whatever `default_role_filter` says, which an operator can change, so
-        // a control proxy really can turn up in the answer.
+        // The case that makes the two predicates necessary: a proxy that
+        // refuses a heavy command because of its role. A wait cannot help,
+        // because the proxy refuses each subsequent command with the same
+        // error. A request to the coordinator for a different proxy is the full
+        // correction. `/hosts` lists the proxies that `default_role_filter`
+        // selects, and an operator can change that filter. Thus a control
+        // proxy can be in the answer.
         let wrong_proxy = ClientError::Cluster {
             command: "write_table".to_owned(),
             code: 1,
@@ -762,10 +811,10 @@ mod tests {
         assert!(!is_retriable(&wrong_proxy), "{wrong_proxy}");
         assert!(worth_asking_again(&wrong_proxy), "{wrong_proxy}");
 
-        // And a settled answer is settled for both. A cluster with no `/hosts`
-        // endpoint answers 404 every time, so the lookup is remembered as
-        // "this cluster serves its own heavy commands" rather than repeated
-        // before every upload.
+        // An answer that cannot change is the same for the two predicates. A
+        // cluster with no `/hosts` endpoint answers 404 each time. Thus the
+        // client remembers the lookup as "this cluster serves its own heavy
+        // commands" and does not do it again before each upload.
         for settled in [
             ClientError::Http {
                 command: "hosts".to_owned(),
@@ -786,14 +835,16 @@ mod tests {
 
     #[test]
     fn a_rejected_certificate_is_the_hosts_fault_though_not_worth_waiting_or_asking() {
-        // The three predicates part company exactly here. Waiting cannot mend a
-        // verdict this client's own roots and URL decided, so `is_retriable`
-        // says no; the coordinator's list is not what was wrong, so
-        // `worth_asking_again` inherits the no. But `NotValidForName` is a
-        // verdict about *one host's name* (the rest of the fleet matches its
-        // own names fine), so the pool must drop that host and pick another.
-        // Gating the drop on either other predicate is the mutation this test
-        // exists to fail.
+        // The three predicates are different here. A wait cannot change a
+        // decision that the roots and the URL of this client made, and thus
+        // `is_retriable` gives `false`. The list of the coordinator was not
+        // the problem, and thus `worth_asking_again` also gives `false`.
+        //
+        // But `NotValidForName` is a decision about the name of one host. The
+        // other hosts of the fleet agree with their own names. Thus the pool
+        // must remove that host and select a different one. A removal that
+        // has one of the other predicates as its condition is the mutation
+        // that this test must catch.
         for spelling in [
             "invalid peer certificate: UnknownIssuer",
             "invalid peer certificate: certificate not valid for name \"n0132.example.net\"; \
@@ -806,9 +857,9 @@ mod tests {
             assert!(attributable_to_the_host(&rejected), "{spelling}");
         }
 
-        // Everything worth asking the coordinator about again is also the
-        // host's fault — the implication only runs one way, and this is the
-        // direction that must hold on every branch.
+        // For each error for which a second question to the coordinator can
+        // help, the host is also the cause. The implication has one direction
+        // only, and this direction must be true on each branch.
         for hosts_fault in [
             ClientError::Transport {
                 command: "write_table".to_owned(),
@@ -830,8 +881,8 @@ mod tests {
             assert!(attributable_to_the_host(&hosts_fault), "{hosts_fault}");
         }
 
-        // And a failure about the request keeps the host: the same command
-        // will be exactly as wrong at every other proxy in the pool.
+        // An error about the request keeps the host: the same command is as
+        // incorrect at each other proxy in the pool.
         for requests_fault in [
             ClientError::Http {
                 command: "write_table".to_owned(),
@@ -874,8 +925,8 @@ mod tests {
         });
 
         assert_eq!(result.ok(), Some(42));
-        // The first attempt is not a retry; the ones after it are, which is
-        // exactly what goes into the `retry` parameter.
+        // The first attempt is not a retry, and the subsequent attempts are.
+        // These values go into the `retry` parameter.
         assert_eq!(*calls.borrow(), vec![false, true, true]);
     }
 
@@ -946,18 +997,19 @@ mod tests {
         assert_eq!(policy.backoff(3), Duration::from_secs(4));
         assert_eq!(policy.backoff(4), Duration::from_secs(8));
         assert_eq!(policy.backoff(5), Duration::from_secs(8));
-        // A shift wide enough to overflow must saturate, not panic.
+        // A shift that is too large for the type must saturate, not panic.
         assert_eq!(policy.backoff(64), Duration::from_secs(8));
         assert_eq!(policy.backoff(u32::MAX), Duration::from_secs(8));
     }
 
     #[test]
     fn a_job_gets_a_quiet_client_and_a_terminal_a_talkative_one() {
-        // A worker's stderr is the cluster's bounded diagnostic buffer, shared
-        // with whatever the job itself writes. A launcher's is a terminal.
+        // The stderr of a worker is the diagnostic buffer of the cluster,
+        // which has a limit and also gets the output of the job. The stderr
+        // of a launcher is a terminal.
         assert!(inside_job(Some("55aff293-7ef14284-3fe0384-3e07".into())));
         assert!(!inside_job(None));
-        // An empty variable is not a job, the same reading `ytsaurus-job` takes.
+        // An empty variable is not a job, as `ytsaurus-job` also reads it.
         assert!(!inside_job(Some(String::new().into())));
     }
 
@@ -969,7 +1021,7 @@ mod tests {
         assert!(!policy.quiet().report);
         assert!(policy.quiet().loud().report);
 
-        // Same patience either way: this is about the messages, not the waiting.
+        // The delays are the same: the change is in the messages only.
         assert_eq!(policy.quiet().attempts, policy.attempts);
         assert_eq!(policy.quiet().backoff(3), policy.backoff(3));
     }
@@ -984,9 +1036,9 @@ mod tests {
 
     #[test]
     fn a_replay_keeps_the_id_and_says_it_is_one() {
-        // The cluster refuses a duplicate that does not admit to being one:
-        // "Duplicate request is not marked as \"retry\"". So the flag travels
-        // with the ID rather than being inferred.
+        // The cluster refuses a duplicate that is not marked as one:
+        // "Duplicate request is not marked as \"retry\"". Thus the flag goes
+        // with the ID, and the client does not infer it.
         let original = MutationId::new();
         let replay = original.as_retry();
 

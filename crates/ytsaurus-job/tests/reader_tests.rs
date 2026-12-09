@@ -1,4 +1,5 @@
-//! Reader tests, driven by the control-record stream from the YTsaurus docs.
+//! Tests of the reader. The input is the control-record stream from the
+//! YTsaurus documentation.
 
 mod common;
 
@@ -6,8 +7,8 @@ use common::*;
 use serde::Deserialize;
 use ytsaurus_job::{Event, JobError, JobReader};
 
-/// Collects every event as an owned description, so assertions do not have to
-/// juggle the borrows the streaming API hands out.
+/// Collects each event as an owned description. Thus the assertions do not
+/// hold the borrows that the streaming API gives.
 #[derive(Debug, PartialEq)]
 enum Seen {
     Row {
@@ -66,7 +67,8 @@ fn empty_input_produces_no_events() {
     assert_eq!(drain(&mut reader).expect("empty is fine"), vec![]);
 }
 
-/// A fragment may or may not end with a separator; both are legal.
+/// A fragment can end with a separator or without one. The two forms are
+/// legal.
 #[test]
 fn trailing_separator_is_optional() {
     let row = bin_row_str(b"a", b"1");
@@ -78,7 +80,8 @@ fn trailing_separator_is_optional() {
     }
 }
 
-/// The exact control-record sequence from the io-configuration docs.
+/// The same sequence of control records as in the io-configuration
+/// documentation.
 #[test]
 fn applies_every_documented_control_record() {
     let row_a = bin_row_str(b"a", b"2");
@@ -110,9 +113,10 @@ fn applies_every_documented_control_record() {
                 raw: row_a,
             },
             Seen::KeySwitch,
-            // No control record before this row: consecutive rows advance the
-            // index implicitly, which is why the stream re-emits `row_index`
-            // before the third row — that one is not consecutive.
+            // No control record is before this row. Each consecutive row
+            // increases the index by one with no record. For that cause the
+            // stream sends `row_index` again before the third row, which is
+            // not consecutive.
             Seen::Row {
                 table_index: 0,
                 row_index: Some(3),
@@ -130,7 +134,8 @@ fn applies_every_documented_control_record() {
     );
 }
 
-/// `\v` is whitespace to YSON, so a control record after it is still one.
+/// `\v` is whitespace in YSON, thus a control record after it stays a control
+/// record.
 #[test]
 fn a_vertical_tab_before_a_control_record_is_whitespace() {
     let rows = [bin_row_str(b"a", b"1"), bin_row_str(b"a", b"2")];
@@ -167,8 +172,8 @@ fn a_vertical_tab_before_a_text_control_record_is_whitespace() {
     ));
 }
 
-/// A `row_index` control record numbers the *next* row; every row after it
-/// advances the index by one without any further control record.
+/// A `row_index` control record gives the number of the next row. Each row
+/// after it increases the index by one with no other control record.
 #[test]
 fn row_index_advances_across_consecutive_rows() {
     let rows: Vec<_> = (0..4).map(|i| bin_row_str(b"n", &[b'0' + i])).collect();
@@ -195,8 +200,8 @@ fn row_index_advances_across_consecutive_rows() {
     assert_eq!(indices, vec![Some(7), Some(8), Some(9), Some(40)]);
 }
 
-/// A table switch restarts both row and range numbering; stale values from the
-/// previous table must not leak onto the new table's rows.
+/// A table switch starts the row numbers and the range numbers again. Stale
+/// values from the table before must not go to the rows of the new table.
 #[test]
 fn table_switch_drops_stale_row_and_range_indices() {
     let r0 = bin_row_str(b"t", b"0");
@@ -276,8 +281,9 @@ fn false_key_switch_is_not_a_boundary() {
     assert_eq!(rows_only(&seen).len(), 2);
 }
 
-/// Unknown control attributes must be ignored, not fatal: YTsaurus may add new
-/// ones, and a job built today should survive meeting them.
+/// The reader must ignore unknown control attributes, and they must not be
+/// fatal. YTsaurus can add new ones, and a job built today must continue when
+/// it gets them.
 #[test]
 fn unknown_control_records_are_ignored() {
     let row = bin_row_str(b"a", b"1");
@@ -288,9 +294,9 @@ fn unknown_control_records_are_ignored() {
     assert_eq!(rows_only(&seen), vec![&row]);
 }
 
-/// The reader must not care how the stream is chopped up by the OS. Feeding it
-/// one byte at a time exercises every possible split point, including splits in
-/// the middle of a varint length prefix.
+/// The reader must give the same result for all divisions of the stream by the
+/// OS. One byte for each read does a test of each possible division point,
+/// also in the middle of a varint length prefix.
 #[test]
 fn records_split_across_reads_are_reassembled() {
     let rows: Vec<Vec<u8>> = (0..40)
@@ -310,7 +316,8 @@ fn records_split_across_reads_are_reassembled() {
     }
 }
 
-/// A record larger than the whole buffer must grow it rather than fail.
+/// A record larger than the full buffer must increase the buffer, and must not
+/// fail.
 #[test]
 fn records_larger_than_the_buffer_grow_it() {
     let big = bin_row_str(b"payload", &vec![b'x'; 300_000]);
@@ -333,14 +340,15 @@ fn interrupted_reads_are_retried() {
     assert_eq!(rows_only(&seen), rows.iter().collect::<Vec<_>>());
 }
 
-/// A stream that stops mid-record is an error, not a silent short read. A job
-/// that quietly processed a truncated input would produce a wrong output table.
+/// A stream that stops in the middle of a record is an error, and not a silent
+/// short read. A job that silently processes a truncated input gives an
+/// incorrect output table.
 #[test]
 fn truncated_input_is_an_error() {
     let rows = vec![bin_row_str(b"a", b"1"), bin_row_str(b"key", b"value")];
     let full = fragment(&rows);
 
-    // Cut somewhere inside the second record.
+    // Cut in the second record.
     let cut = full.len() - 4;
     let mut reader = JobReader::binary(&full[..cut]);
 
@@ -361,7 +369,7 @@ fn truncated_input_is_an_error() {
 
 #[test]
 fn malformed_input_is_an_error() {
-    // 0x07 is not a valid binary YSON marker.
+    // 0x07 is not a binary YSON marker.
     let input = vec![0x07, 0x07];
     let mut reader = JobReader::binary(input.as_slice());
 
@@ -372,11 +380,12 @@ fn malformed_input_is_an_error() {
     );
 }
 
-/// A corrupt length prefix must not be chased into an out-of-memory abort.
+/// A corrupt length prefix must not cause an out-of-memory abort.
 ///
-/// The record claims ~2 GiB and is backed by enough real bytes that the reader
-/// keeps growing its buffer rather than hitting end-of-stream first, so the
-/// limit — not truncation — is what stops it.
+/// The record declares approximately 2 GiB and has sufficient actual bytes.
+/// Thus the reader continues to increase its buffer and does not get to the
+/// end of the stream first. As a result, the limit stops the reader, and not
+/// the truncation.
 #[test]
 fn absurd_record_length_hits_the_limit() {
     const LIMIT: usize = 1 << 20;
@@ -396,7 +405,8 @@ fn absurd_record_length_hits_the_limit() {
     );
 }
 
-/// A record that stops short is truncation, distinct from the limit above.
+/// A record that stops short is a truncation, which is different from the
+/// limit in the test before this one.
 #[test]
 fn short_oversized_record_reports_truncation() {
     let mut input = vec![b'{', 0x01];
@@ -449,7 +459,8 @@ fn rows_deserialize_into_typed_structs() {
     );
 }
 
-/// Byte columns are not UTF-8. The raw bytes must reach the job intact.
+/// Byte columns are not UTF-8. The raw bytes must come to the job with no
+/// change.
 #[test]
 fn non_utf8_columns_survive() {
     let payload: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF];
@@ -539,7 +550,7 @@ fn groups_split_on_key_switch() {
     );
 }
 
-/// A single group spanning the whole input (no key switches at all).
+/// One group that contains all the input (no key switches).
 #[test]
 fn one_group_when_there_are_no_key_switches() {
     let row = bin_row_str(b"k", b"a");
@@ -566,7 +577,8 @@ fn empty_input_has_no_groups() {
     assert_eq!(collect_groups(b""), Vec::<Vec<Vec<u8>>>::new());
 }
 
-/// Skipping past rows the caller did not read must not lose the group boundary.
+/// The reader must keep the group boundary when it discards rows that the
+/// caller did not read.
 #[test]
 fn unread_rows_are_skipped_when_advancing_groups() {
     let a = bin_row_str(b"k", b"a");
@@ -584,8 +596,9 @@ fn unread_rows_are_skipped_when_advancing_groups() {
     let mut reader = JobReader::binary(input.as_slice());
     let mut groups = reader.groups();
 
-    // Read only the first row of group 1, leaving two unread. The scopes end
-    // each group's borrow so the next `next_group` call can proceed.
+    // Read only the first row of group 1, and not the other two rows. Each
+    // scope ends the borrow of its group, thus the next `next_group` call can
+    // continue.
     {
         let mut group = groups.next_group().expect("reads").expect("a group");
         let first = group
@@ -597,7 +610,7 @@ fn unread_rows_are_skipped_when_advancing_groups() {
         assert_eq!(first, a);
     }
 
-    // Group 2 must still start in the right place.
+    // Group 2 must start in the correct position.
     {
         let mut group = groups.next_group().expect("reads").expect("a second group");
         let mut rows = Vec::new();
@@ -642,9 +655,10 @@ fn groups_work_when_split_across_reads() {
     }
 }
 
-/// Back-to-back key switches mean an empty group. It must come out empty —
-/// the old code returned a live group that then read the *next* group's rows
-/// under the empty group's key, and that group was never seen.
+/// Two adjacent key switches are an empty group, and the reader must give an
+/// empty group. If the reader gives a live group, that group reads the rows of
+/// the next group with the key of the empty group. Then the caller does not
+/// get the next group.
 #[test]
 fn an_empty_group_does_not_swallow_the_group_after_it() {
     let a = bin_row_str(b"k", b"a");
@@ -663,7 +677,8 @@ fn an_empty_group_does_not_swallow_the_group_after_it() {
         "the middle group is empty and b's group survives"
     );
 
-    // The same shape through groups_by: the non-empty groups keep their keys.
+    // The same structure through `groups_by`: the groups that are not empty
+    // keep their keys.
     let a = bin_row_str(b"k", b"a");
     let b = bin_row_str(b"k", b"b");
     let input = fragment(&[
@@ -687,7 +702,7 @@ fn an_empty_group_does_not_swallow_the_group_after_it() {
     );
 }
 
-/// Control records interleaved inside a group must not end it.
+/// Control records in a group must not end the group.
 #[test]
 fn control_records_inside_a_group_do_not_split_it() {
     let a = bin_row_str(b"k", b"a");
@@ -738,8 +753,8 @@ fn groups_by_decodes_the_reduce_key() {
     assert_eq!(seen, vec![(b"alice".to_vec(), 2), (b"bob".to_vec(), 1)]);
 }
 
-/// The key must survive being a byte string that is not UTF-8 — reduce keys
-/// routinely are.
+/// The key must stay the same when it is a byte string that is not UTF-8.
+/// Reduce keys frequently are not UTF-8.
 #[test]
 fn a_non_utf8_reduce_key_is_preserved() {
     let key: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF];
@@ -775,7 +790,7 @@ fn a_multi_column_key_keeps_every_column() {
     assert_eq!(group.key().columns().len(), 2);
 }
 
-/// A key column absent from the row must not fail the job.
+/// A key column that is absent from the row must not fail the job.
 #[test]
 fn a_missing_key_column_is_simply_absent() {
     let input = fragment(&[bin_row_str(b"other", b"x")]);
@@ -787,7 +802,7 @@ fn a_missing_key_column_is_simply_absent() {
     assert_eq!(group.key().bytes("user"), None);
 }
 
-/// `groups()` keeps its old behaviour: no key, no cost.
+/// `groups()` gives no key and has no cost for a key.
 #[test]
 fn plain_groups_carry_no_key() {
     let input = fragment(&[bin_row_str(b"user", b"alice")]);
@@ -797,7 +812,8 @@ fn plain_groups_carry_no_key() {
     assert!(group.key().is_empty());
 }
 
-/// Reading the key must not consume the row it was read from.
+/// When the caller reads the key, the row from which the key came must stay
+/// available.
 #[test]
 fn reading_the_key_leaves_every_row_available() {
     let row = bin_row_str(b"user", b"alice");
@@ -841,11 +857,12 @@ fn keys_survive_being_split_across_reads() {
 
 // --------------------------------------------------- error classification
 
-/// A job that quarantines bad rows needs a cheap, stable reason and a way to
-/// tell "this row is bad" from "the stream is bad".
+/// A job that puts bad rows in quarantine must have a stable cause at a small
+/// cost. It must also tell "this row is bad" from "the stream is bad".
 #[test]
 fn errors_classify_themselves_without_formatting() {
-    // A row that is not valid YSON: bad row, keep going.
+    // A row of correct YSON that does not parse into the struct: a bad row,
+    // and the job continues.
     let input = fragment(&[bin_row_str(b"a", b"1")]);
     let mut reader = JobReader::binary(input.as_slice());
     let Some(Event::Row(row)) = reader.next_event().expect("reads") else {
@@ -861,7 +878,7 @@ fn errors_classify_themselves_without_formatting() {
     assert_eq!(err.kind(), "invalid_yson");
     assert!(err.is_row_local(), "a bad row must not stop the job");
 
-    // A truncated stream: not row-local, the job must stop.
+    // A truncated stream: the error is not row-local, and the job must stop.
     let full = fragment(&[bin_row_str(b"key", b"value")]);
     let mut reader = JobReader::binary(&full[..full.len() - 4]);
     let err = loop {
@@ -878,7 +895,8 @@ fn errors_classify_themselves_without_formatting() {
     );
 }
 
-/// `kind()` must not allocate or change shape — it goes in an output column.
+/// `kind()` must not allocate or change form, because it goes into an output
+/// column.
 #[test]
 fn error_kinds_are_stable_identifiers() {
     let mut input = vec![b'{', 0x01];

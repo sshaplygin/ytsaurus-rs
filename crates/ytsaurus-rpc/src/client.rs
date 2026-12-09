@@ -1,9 +1,9 @@
-//! The public API: a deliberately small subset of the RPC proxy's surface.
+//! The public API: a subset of the surface of the RPC proxy, small by design.
 //!
-//! Transactions, `lookup_rows`, `select_rows` and `modify_rows` — the calls
-//! that justify speaking this protocol at all. Everything else the proxy can do
-//! is reachable over HTTP through `ytsaurus-client`, and is not reimplemented
-//! here.
+//! The API has transactions, `lookup_rows`, `select_rows` and `modify_rows`.
+//! These calls are the cause to use this protocol. All other functions of the
+//! proxy are available through HTTP with `ytsaurus-client`, and this crate
+//! does not implement them again.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,14 +16,14 @@ use crate::guid::Guid;
 use crate::proto;
 use crate::wire::{self, MaybeRow, Row};
 
-/// The default per-request deadline.
+/// The default deadline for each request.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The default transaction timeout: the server aborts a transaction that is not
-/// pinged within it.
+/// The default transaction timeout. The server aborts a transaction when no
+/// ping arrives in this time.
 pub const DEFAULT_TRANSACTION_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// `ETransactionType` — `api_service.proto`.
+/// `ETransactionType` (`api_service.proto`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum TransactionType {
@@ -33,43 +33,43 @@ pub enum TransactionType {
 
 pub use ytsaurus_api::Atomicity;
 
-/// `ERowModificationType` — `api_service.proto`, which has `RMT_WRITE = 0`,
-/// `RMT_DELETE = 1` and `RMT_MODIFY = 3`, all three modelled here.
+/// `ERowModificationType` (`api_service.proto`), which has `RMT_WRITE = 0`,
+/// `RMT_DELETE = 1` and `RMT_MODIFY = 3`. This enum has all three.
 ///
 /// The C++ `ERowModificationType` (`yt/yt/client/api/public.h`) also has
-/// `VersionedWrite = 2`, which the proto may gain, so a `match` on it needs a
-/// `_` arm.
+/// `VersionedWrite = 2`. The proto can get that value, so a `match` on it
+/// must have a `_` arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 #[non_exhaustive]
 pub enum RowModificationType {
     Write = 0,
     Delete = 1,
-    /// "Write and lock" — the wire name is `RMT_MODIFY`.
+    /// "Write and lock". The wire name is `RMT_MODIFY`.
     WriteAndLock = 3,
 }
 
-/// A timestamp, as the tablet API counts them.
+/// A timestamp, in the units of the tablet API.
 pub type Timestamp = u64;
 
-/// The read timestamp meaning "the latest committed data".
+/// The read timestamp with the meaning "the latest committed data".
 ///
-/// It is the declared proto2 default of every `timestamp` field in the read
-/// methods. **Zero is not this**: zero is `NullTimestamp`, and sending it asks
-/// for something else entirely.
+/// It is the declared proto2 default of each `timestamp` field in the read
+/// methods. **Zero is not this value**: zero is `NullTimestamp`, and a
+/// request with zero asks for a different result.
 pub const LATEST_TIMESTAMP: Timestamp = 0x3fff_ffff_ffff_ff01;
 
-/// A client bound to one RPC proxy.
+/// A client for one RPC proxy.
 ///
-/// One connection multiplexes every call. Cloning is cheap: clones share the
-/// connection, so clone a `Client` and call it concurrently rather than
-/// opening more.
+/// One connection multiplexes all calls. A clone is cheap: clones share the
+/// connection. Thus concurrent calls on clones of one `Client` are better
+/// than more connections.
 #[derive(Debug, Clone)]
 pub struct Client {
     inner: Arc<Inner>,
 }
 
-/// What clones of one [`Client`] share.
+/// The data that the clones of one [`Client`] share.
 #[derive(Debug)]
 struct Inner {
     connection: Connection,
@@ -79,12 +79,13 @@ struct Inner {
 impl Client {
     /// Connects to an RPC proxy at `host:port`.
     ///
-    /// The address is the one `discover_proxies` returns, not the HTTP proxy's.
+    /// The address is the one that `discover_proxies` returns, not the address
+    /// of the HTTP proxy.
     pub async fn connect(address: &str) -> Result<Self> {
         Self::builder(address).connect().await
     }
 
-    /// Starts configuring a client.
+    /// Starts the configuration of a client.
     pub fn builder(address: &str) -> ClientBuilder {
         ClientBuilder {
             address: address.to_owned(),
@@ -93,28 +94,29 @@ impl Client {
         }
     }
 
-    /// The underlying connection, for callers that need to invoke a method this
-    /// crate does not wrap.
+    /// The connection of this client, for callers that must call a method
+    /// that this crate has no function for.
     pub fn connection(&self) -> &Connection {
         &self.inner.connection
     }
 
-    /// The per-request deadline.
+    /// The deadline for each request.
     fn timeout(&self) -> Option<Duration> {
         Some(self.inner.timeout)
     }
 
-    /// The addresses of the cluster's RPC proxies, asked of this one.
+    /// The addresses of the RPC proxies of the cluster, which this proxy
+    /// gives.
     pub async fn discover_proxies(&self, role: Option<&str>) -> Result<Vec<String>> {
         crate::connection::discover_proxies(self.connection(), role, self.timeout()).await
     }
 
     /// Starts a transaction.
     ///
-    /// A tablet transaction is **sticky**: it belongs to the proxy that created
-    /// it, and every later call in it must go to that same proxy. The returned
-    /// [`Transaction`] owns a clone of this client, so its calls go over this
-    /// connection.
+    /// A tablet transaction is a sticky transaction. It belongs to the proxy
+    /// that made it, and each subsequent call in it must go to that proxy.
+    /// The returned [`Transaction`] owns a clone of this client, so its calls
+    /// use this connection.
     pub async fn start_transaction(
         &self,
         transaction_type: TransactionType,
@@ -141,13 +143,13 @@ impl Client {
         })
     }
 
-    /// Looks rows up by key.
+    /// Does a lookup of rows by key.
     ///
-    /// `key_columns[i]` names the column of every value with id `i` in `keys`.
-    /// `keys` holds one row per key, carrying only the key columns. The result
-    /// has one entry per key **in the order asked**, and a key with no row
-    /// comes back as `None` — which is why the rows are `Option`s rather than a
-    /// shorter list.
+    /// `key_columns[i]` names the column of each value with ID `i` in `keys`.
+    /// `keys` has one row for each key, with only the key columns. The result
+    /// has one entry for each key, in the sequence of the keys. A key with no
+    /// row gives `None`. For this cause the rows are `Option`s and the list
+    /// is not shorter.
     pub async fn lookup_rows(
         &self,
         path: &str,
@@ -172,11 +174,11 @@ impl Client {
         decode_rowset_attachments(&attachments, Some(&response.rowset_descriptor))
     }
 
-    /// Looks rows up, returning the names of the columns as well as the rows.
+    /// Does a lookup of rows, and returns the column names and the rows.
     ///
-    /// A value carries a numeric id, not a name, and the reply's descriptor is
-    /// what resolves them. Callers that map rows onto named columns — the
-    /// blocking facade, and anything building a `serde` row — need both.
+    /// A value has a numeric ID, not a name, and the descriptor of the reply
+    /// resolves the IDs. Callers that put rows into named columns use the
+    /// two: the blocking facade, and code that makes a `serde` row.
     pub async fn lookup_rows_with_columns(
         &self,
         path: &str,
@@ -205,14 +207,16 @@ impl Client {
 
     /// Runs a query and returns its rows.
     ///
-    /// The returned descriptor names the columns, in the order the values are
-    /// numbered; [`select_rows_with_columns`](Self::select_rows_with_columns)
-    /// hands both back when the caller needs the names.
+    /// The reply has a descriptor (`rowset_descriptor` in `TRspSelectRows`)
+    /// that names the columns, in the sequence of the value IDs. This method
+    /// does not return the names.
+    /// [`select_rows_with_columns`](Self::select_rows_with_columns) returns
+    /// the rows and the names when the caller must have the names.
     pub async fn select_rows(&self, query: &str, options: SelectOptions) -> Result<Vec<MaybeRow>> {
         Ok(self.select_rows_with_columns(query, options).await?.0)
     }
 
-    /// Runs a query, returning its rows and the names of their columns.
+    /// Runs a query, and returns its rows and the names of their columns.
     pub async fn select_rows_with_columns(
         &self,
         query: &str,
@@ -246,15 +250,17 @@ pub struct ClientBuilder {
 }
 
 impl ClientBuilder {
-    /// The token sent in every request's credentials extension.
+    /// The token that the client sends in the credentials extension of each
+    /// request.
     ///
-    /// A local cluster with authentication disabled needs none.
+    /// A local cluster with authentication disabled uses no token.
     pub fn token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
     }
 
-    /// The per-request deadline, sent to the server as well as applied locally.
+    /// The deadline for each request. The client sends it to the server and
+    /// also applies it locally.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -273,7 +279,7 @@ impl ClientBuilder {
 
 /// Options for [`Client::start_transaction`].
 ///
-/// Build it from [`Default`] and the `with_*` setters.
+/// [`Default`] and the `with_*` setters make it.
 ///
 /// ```
 /// use ytsaurus_rpc::client::{Atomicity, StartTransactionOptions};
@@ -284,13 +290,13 @@ impl ClientBuilder {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct StartTransactionOptions {
-    /// How long the server waits between pings before aborting.
-    /// [`DEFAULT_TRANSACTION_TIMEOUT`] by default.
+    /// The time that the server waits between pings before it aborts the
+    /// transaction. The default is [`DEFAULT_TRANSACTION_TIMEOUT`].
     pub timeout: Duration,
-    /// [`Atomicity::Full`] by default; an `atomicity=none` table accepts only
-    /// [`Atomicity::None`].
+    /// The default is [`Atomicity::Full`]. A table with `atomicity=none`
+    /// accepts only [`Atomicity::None`].
     pub atomicity: Atomicity,
-    /// The transaction to nest this one in, if any.
+    /// The parent transaction of this transaction, if there is one.
     pub parent_id: Option<Guid>,
 }
 
@@ -329,15 +335,15 @@ impl StartTransactionOptions {
 
 /// Options for [`Client::lookup_rows`].
 ///
-/// Build it from [`Default`] and the `with_*` setters.
+/// [`Default`] and the `with_*` setters make it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LookupOptions {
-    /// The read timestamp. `None` reads the latest committed data; inside a
-    /// tablet transaction it must be the transaction's start timestamp, which
-    /// [`Transaction::lookup_rows`] fills in.
+    /// The read timestamp. `None` reads the latest committed data. In a
+    /// tablet transaction it must be the start timestamp of the transaction,
+    /// and [`Transaction::lookup_rows`] sets it.
     pub timestamp: Option<Timestamp>,
-    /// The columns to return. Empty means all of them.
+    /// The columns to return. An empty list means all columns.
     pub columns: Vec<String>,
 }
 
@@ -373,20 +379,21 @@ impl LookupOptions {
 
 /// Options for [`Client::select_rows`].
 ///
-/// Build it from [`Default`] and the `with_*` setters.
+/// [`Default`] and the `with_*` setters make it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SelectOptions {
-    /// The read timestamp; see [`LookupOptions::timestamp`].
+    /// The read timestamp (refer to [`LookupOptions::timestamp`]).
     pub timestamp: Option<Timestamp>,
-    /// Sent as `TReqSelectRows.output_row_limit` when set. A ceiling that
-    /// fails the query, not a `LIMIT`; the contract is
+    /// When set, the client sends it as `TReqSelectRows.output_row_limit`. It
+    /// is a limit that fails the query, not a `LIMIT`. The contract is
     /// [`ytsaurus_api::SelectOptions::output_row_limit`].
     pub output_row_limit: Option<u64>,
-    /// Sent as `TReqSelectRows.fail_on_incomplete_result` when set.
-    /// `Some(false)` cuts the output and the input at their limits without
-    /// telling the caller: `TRspSelectRows.statistics` is not returned. The
-    /// contract is [`ytsaurus_api::SelectOptions::fail_on_incomplete_result`].
+    /// When set, the client sends it as
+    /// `TReqSelectRows.fail_on_incomplete_result`. `Some(false)` cuts the
+    /// output and the input at their limits and does not tell the caller:
+    /// the client does not return `TRspSelectRows.statistics`. The contract
+    /// is [`ytsaurus_api::SelectOptions::fail_on_incomplete_result`].
     pub fail_on_incomplete_result: Option<bool>,
 }
 
@@ -413,14 +420,14 @@ impl SelectOptions {
     }
 }
 
-/// An open transaction, pinned to the proxy that started it: it owns a clone
-/// of that [`Client`], so it is `'static`, `Send` and `Sync`, and can move into
-/// a spawned task.
+/// An open transaction, pinned to the proxy that started it. It owns a clone
+/// of that [`Client`], so it is `'static`, `Send` and `Sync`, and can move
+/// into a spawned task.
 ///
-/// Dropping one does **not** abort it: `Drop` cannot await, and a silent
-/// best-effort abort would be a lie. An unfinished transaction is left to
-/// expire on the server after its timeout, and [`Transaction::abort`] is there
-/// to end it now.
+/// **A drop does not abort the transaction.** `Drop` cannot await, and a
+/// silent best-effort abort makes a promise that it cannot keep. A
+/// transaction that is not complete expires on the server after its timeout,
+/// and [`Transaction::abort`] stops it immediately.
 #[derive(Debug)]
 pub struct Transaction {
     client: Client,
@@ -434,19 +441,18 @@ impl Transaction {
         self.id
     }
 
-    /// The transaction's read timestamp.
+    /// The read timestamp of the transaction.
     ///
-    /// Reads inside a tablet transaction are expressed purely as this
-    /// timestamp: `TReqLookupRows` and `TReqSelectRows` have no
-    /// `transaction_id` field at all.
+    /// Only this timestamp makes a read part of a tablet transaction:
+    /// `TReqLookupRows` and `TReqSelectRows` have no `transaction_id` field.
     pub fn start_timestamp(&self) -> Timestamp {
         self.start_timestamp
     }
 
-    /// Tells the server the transaction is still wanted.
+    /// Tells the server that the client continues to use the transaction.
     ///
-    /// Must be called more often than the transaction's timeout, or the server
-    /// aborts it.
+    /// The caller must call it at intervals shorter than the timeout of the
+    /// transaction. If not, the server aborts the transaction.
     pub async fn ping(&self) -> Result<()> {
         let request = proto::api::TReqPingTransaction {
             transaction_id: self.id.to_proto(),
@@ -505,12 +511,12 @@ impl Transaction {
         Ok(())
     }
 
-    /// Whether the transaction has been committed or aborted.
+    /// True if the transaction is committed or aborted.
     pub fn is_finished(&self) -> bool {
         self.finished
     }
 
-    /// Looks rows up as of this transaction's start timestamp.
+    /// Does a lookup of rows at the start timestamp of this transaction.
     pub async fn lookup_rows(
         &self,
         path: &str,
@@ -524,7 +530,8 @@ impl Transaction {
             .await
     }
 
-    /// Looks rows up as of this transaction, with the reply's column names.
+    /// Does a lookup of rows in this transaction, with the column names of
+    /// the reply.
     pub async fn lookup_rows_with_columns(
         &self,
         path: &str,
@@ -538,7 +545,7 @@ impl Transaction {
             .await
     }
 
-    /// Runs a query as of this transaction, with the reply's column names.
+    /// Runs a query in this transaction, with the column names of the reply.
     pub async fn select_rows_with_columns(
         &self,
         query: &str,
@@ -548,7 +555,7 @@ impl Transaction {
         self.client.select_rows_with_columns(query, options).await
     }
 
-    /// Runs a query as of this transaction's start timestamp.
+    /// Runs a query at the start timestamp of this transaction.
     pub async fn select_rows(
         &self,
         query: &str,
@@ -564,17 +571,17 @@ impl Transaction {
             .await
     }
 
-    /// Deletes rows by key. Each row carries only the key columns.
+    /// Deletes rows by key. Each row has only the key columns.
     pub async fn delete_rows(&self, path: &str, key_columns: &[&str], keys: &[Row]) -> Result<()> {
         self.modify_rows(path, key_columns, keys, RowModificationType::Delete)
             .await
     }
 
-    /// Applies one modification type to every row.
+    /// Applies one modification type to each row.
     ///
-    /// `row_modification_types` is a parallel array to the rows in the
-    /// attachment: entry *i* is the type of row *i*, and the server relies on
-    /// the two staying the same length.
+    /// `row_modification_types` is an array parallel to the rows in the
+    /// attachment: entry *i* is the type of row *i*. The server uses the two
+    /// as lists of the same length.
     pub async fn modify_rows(
         &self,
         path: &str,
@@ -599,11 +606,12 @@ impl Transaction {
     }
 }
 
-/// Builds the `StartTransaction` request.
+/// Makes the `StartTransaction` request.
 ///
-/// Separated from the call so the bytes a method puts on the wire can be
-/// asserted without a proxy: these functions are where a wrong or missing field
-/// would live, and a mistake in one is invisible until a cluster rejects it.
+/// These functions are not part of the call. Thus a test can assert the
+/// bytes that a method puts on the wire without a proxy. An incorrect or
+/// absent field occurs in these functions, and nothing shows that error
+/// until a cluster refuses the request.
 fn start_transaction_request(
     transaction_type: TransactionType,
     options: &StartTransactionOptions,
@@ -611,8 +619,8 @@ fn start_transaction_request(
     proto::api::TReqStartTransaction {
         r#type: transaction_type as i32,
         timeout: Some(options.timeout.as_micros() as i64),
-        // A tablet transaction is pinned to the proxy that created it; say so,
-        // as both reference clients do.
+        // A tablet transaction is pinned to the proxy that made it. The
+        // request says so, as the two reference clients do.
         sticky: Some(transaction_type == TransactionType::Tablet),
         atomicity: Some(options.atomicity as i32),
         parent_id: options.parent_id.map(Guid::to_proto),
@@ -620,7 +628,7 @@ fn start_transaction_request(
     }
 }
 
-/// Builds the `LookupRows` request. The keys travel separately, in attachments.
+/// Makes the `LookupRows` request. The keys go independently, in attachments.
 fn lookup_request(
     path: &str,
     key_columns: &[&str],
@@ -631,16 +639,16 @@ fn lookup_request(
         path: path.as_bytes().to_vec(),
         rowset_descriptor: name_table_descriptor(key_columns),
         timestamp: options.timestamp,
-        // One answer per key asked for, so a key with no row comes back as a
-        // null row rather than shortening the list and silently misaligning
-        // every answer after it.
+        // One answer for each key. Thus a key with no row gives a null row.
+        // A shorter list silently puts each subsequent answer at the
+        // incorrect key.
         keep_missing_rows: Some(true),
         columns: options.columns.clone(),
         ..Default::default()
     }
 }
 
-/// Builds the `SelectRows` request.
+/// Makes the `SelectRows` request.
 fn select_request(query: &str, options: &SelectOptions) -> proto::api::TReqSelectRows {
     proto::api::TReqSelectRows {
         query: query.to_owned(),
@@ -651,7 +659,7 @@ fn select_request(query: &str, options: &SelectOptions) -> proto::api::TReqSelec
     }
 }
 
-/// Builds the `ModifyRows` request. The rows travel separately, in attachments.
+/// Makes the `ModifyRows` request. The rows go independently, in attachments.
 fn modify_request(
     transaction_id: Guid,
     path: &str,
@@ -663,14 +671,14 @@ fn modify_request(
         transaction_id: transaction_id.to_proto(),
         path: path.as_bytes().to_vec(),
         rowset_descriptor: name_table_descriptor(columns),
-        // One entry per row, in the same order as the rows in the attachment.
-        // The server relies on the two staying the same length.
+        // One entry for each row, in the same sequence as the rows in the
+        // attachment. The server uses the two as lists of the same length.
         row_modification_types: vec![modification as i32; row_count],
         ..Default::default()
     }
 }
 
-/// The column names a reply's descriptor carries, in id order.
+/// The column names in the descriptor of a reply, in the sequence of the IDs.
 fn descriptor_column_names(descriptor: &proto::api::TRowsetDescriptor) -> Vec<String> {
     descriptor
         .name_table_entries
@@ -679,9 +687,10 @@ fn descriptor_column_names(descriptor: &proto::api::TRowsetDescriptor) -> Vec<St
         .collect()
 }
 
-/// Builds the descriptor that names the columns a rowset's value ids refer to.
+/// Makes the descriptor that names the columns for the value IDs of a rowset.
 ///
-/// A value carries a numeric id, not a column name; the id indexes this table.
+/// A value has a numeric ID, not a column name. The ID is an index into this
+/// table.
 fn name_table_descriptor(columns: &[&str]) -> proto::api::TRowsetDescriptor {
     proto::api::TRowsetDescriptor {
         wire_format_version: Some(CURRENT_WIRE_FORMAT_VERSION),
@@ -697,14 +706,15 @@ fn name_table_descriptor(columns: &[&str]) -> proto::api::TRowsetDescriptor {
     }
 }
 
-/// `CurrentWireFormatVersion` — `yt/go/yt/internal/rpcclient/wire.go`.
+/// `CurrentWireFormatVersion` (`yt/go/yt/internal/rpcclient/wire.go`).
 const CURRENT_WIRE_FORMAT_VERSION: i32 = 1;
 
-/// Decodes the rows an API response carries in its attachments.
+/// Decodes the rows that an API response has in its attachments.
 ///
-/// Attachments are concatenated before decoding: a large rowset is split across
-/// several, and each is a slice of one stream rather than a self-contained
-/// rowset — `mergeAttachments` in the Go client does the same.
+/// The function concatenates the attachments before decoding. A large rowset
+/// is in more than one attachment, and each attachment is a slice of one
+/// stream and not a full rowset. `mergeAttachments` in the Go client does the
+/// same.
 fn decode_rowset_attachments(
     attachments: &[Bytes],
     descriptor: Option<&proto::api::TRowsetDescriptor>,
@@ -740,8 +750,8 @@ mod tests {
     use crate::wire::{UnversionedValue, Value};
     use prost::Message as _;
 
-    /// The enums are hand-written mirrors of proto enums, so they are compared
-    /// against the generated types rather than against restatements of
+    /// The enums are copies of proto enums that a person wrote. Thus the test
+    /// compares them with the generated types and not with copies of
     /// themselves.
     #[test]
     fn enum_values_match_the_proto() {
@@ -777,23 +787,23 @@ mod tests {
         assert_eq!(Atomicity::None as i32, 1);
         assert_eq!(RowModificationType::Write as i32, 0);
         assert_eq!(RowModificationType::Delete as i32, 1);
-        // There is no 2 in the RPC-proxy enum.
+        // The enum of the RPC proxy has no 2.
         assert_eq!(RowModificationType::WriteAndLock as i32, 3);
     }
 
-    /// The sentinel must be the value the proxy itself defaults to, not merely
-    /// a non-zero number this crate agrees with itself about.
+    /// The sentinel must be the default value of the proxy. A non-zero number
+    /// that this crate agrees with itself about is not sufficient.
     ///
-    /// Zero is `NullTimestamp` and asks for something else entirely, so a
-    /// client that sent it instead would read wrong data rather than fail.
+    /// Zero is `NullTimestamp` and asks for a different result. A client that
+    /// sends zero reads incorrect data and gets no error.
     #[test]
     fn the_latest_timestamp_sentinel_is_the_proto_default() {
         assert_ne!(LATEST_TIMESTAMP, 0, "zero is NullTimestamp, not 'latest'");
 
-        // Round-tripping through the generated type is what ties the constant
-        // to `api_service.proto`: a request that leaves `timestamp` unset is
-        // read back by the server as its declared default, and this asserts
-        // that is the value named here.
+        // The round trip through the generated type connects the constant to
+        // `api_service.proto`. When a request does not set `timestamp`, the
+        // server reads the declared default. This test asserts that the
+        // default is the value of the constant.
         let mut buffer = Vec::new();
         proto::api::TReqLookupRows {
             path: b"//tmp/t".to_vec(),
@@ -810,11 +820,11 @@ mod tests {
         assert_eq!(LATEST_TIMESTAMP, 0x3fff_ffff_ffff_ff01);
     }
 
-    /// The four methods this crate exists for, checked field by field.
+    /// The four methods that are the function of this crate, field by field.
     ///
-    /// A wrong or missing field here is invisible locally and only shows up as
-    /// a cluster rejecting the call — or worse, accepting it and doing
-    /// something subtly different from what was asked.
+    /// Nothing shows an incorrect or absent field in a request locally. The
+    /// cluster refuses the call, or it accepts the call and does something
+    /// that is slightly different from the request.
     #[test]
     fn lookup_asks_for_what_it_promises() {
         let request = lookup_request(
@@ -852,8 +862,8 @@ mod tests {
 
     #[test]
     fn a_lookup_in_a_transaction_reads_at_its_start_timestamp() {
-        // `TReqLookupRows` has no transaction_id field at all: a read inside a
-        // tablet transaction is expressed purely as this timestamp.
+        // `TReqLookupRows` has no transaction_id field. Only this timestamp
+        // makes a read part of a tablet transaction.
         let request = lookup_request(
             "//tmp/table",
             &["key"],
@@ -989,8 +999,8 @@ mod tests {
         assert_eq!(select.output_row_limit, Some(10));
     }
 
-    /// A `Transaction` owns its `Client`, so both can be held in a struct and
-    /// moved into a spawned task.
+    /// A `Transaction` owns its `Client`, so a struct can contain the two,
+    /// and they can move into a spawned task.
     #[test]
     fn client_and_transaction_are_send_sync_and_static() {
         fn send_sync_static<T: Send + Sync + 'static>() {}
@@ -1000,7 +1010,7 @@ mod tests {
         send_sync_static::<LookupOptions>();
         send_sync_static::<SelectOptions>();
 
-        // Compiled, never called: `tokio::spawn` takes these futures only if
+        // Compiled, not called: `tokio::spawn` accepts these futures only if
         // they are `Send + 'static`.
         let _ = a_transaction_moves_into_a_spawned_task;
         let _ = a_client_clone_moves_into_a_spawned_task;
@@ -1046,8 +1056,8 @@ mod tests {
 
     #[test]
     fn attachments_are_concatenated_before_decoding() {
-        // One rowset split across two attachments must decode as one rowset,
-        // not as two.
+        // One rowset in two attachments must decode as one rowset, not as
+        // two.
         let rows = vec![
             Some(vec![UnversionedValue::new(0, Value::Int64(1))]),
             Some(vec![UnversionedValue::new(0, Value::Int64(2))]),

@@ -1,35 +1,40 @@
-//! One source of ids, for the two things in this crate that need them.
+//! One source of IDs for the two items in this crate that use them.
 //!
-//! A [`MutationId`](crate::MutationId) the cluster deduplicates a repeated
-//! command by, and the trace and span ids in a
-//! [`TraceContext`](crate::TraceContext). They want the same thing from an id
-//! and they wanted it in the same way, so they ask for it in one place: two
-//! copies of this would mean the uniqueness argument had to stay true twice,
-//! and a fix to one of them — a different clock, a real random source, the
-//! truncation below — would land in one and not the other.
+//! The first item is a [`MutationId`](crate::MutationId). The cluster uses
+//! it to find a command that the client sent again. The second item is the
+//! trace ID and the span ID in a [`TraceContext`](crate::TraceContext). The
+//! same property of an ID is necessary for the two items, so they get the ID
+//! from one place.
+//!
+//! With two copies of this code, the argument for uniqueness must be true in
+//! two places. A correction to one copy is then possibly not in the other
+//! copy. Examples of a correction are a different clock, a real random
+//! source, and the truncation in this file.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Counts calls, so two words drawn in the same nanosecond still differ.
+/// Counts the calls, so that two words from the same nanosecond are different.
 static WORDS: AtomicU64 = AtomicU64::new(0);
 
-/// Sixty-four bits unlikely to have been produced before.
+/// Returns 64 bits. The probability that a result occurs two times is small.
 ///
-/// The entropy comes from `RandomState`, which the standard library seeds from
-/// the OS once per process, mixed with a counter and the clock. Both callers
-/// need an id to be *unique*, not unpredictable, and that is a poor reason to
-/// add a random-number crate to a dependency list this short.
+/// The entropy comes from `RandomState`. The standard library gives
+/// `RandomState` a seed from the OS one time for each process. This function
+/// mixes that entropy with a counter and the clock. For the two callers an ID
+/// must be unique, not unpredictable. That is not a sufficient cause to add a
+/// random-number crate to a dependency list as short as this one.
 ///
-/// A third caller leans on a property between those two: the heavy-proxy pool
-/// (`http::HeavyPool::pick`) indexes with `word() % n` and needs the result
-/// **roughly uniform**, or the pool degenerates toward a pinned pick — the
-/// load-spreading it exists for. The hash of a counter delivers that; a
-/// rewrite of this function into something patterned (the bare counter, say)
-/// would still satisfy "unique" and silently break that caller.
+/// A third caller uses a property between those two. The heavy-proxy pool
+/// (`http::HeavyPool::pick`) calculates an index with `word() % n`. The
+/// result must be approximately uniform. If it is not, the pool goes toward
+/// one pinned selection and does not divide the load, which is its function.
+/// The hash of a counter gives that property. A function with a pattern (for
+/// example, the counter alone) is also "unique", but it breaks that caller
+/// and gives no error.
 ///
-/// `salt` separates the several words that make up one id. A fresh
-/// `RandomState` per call already has its own keys, so two words are not two
-/// views of one 64-bit value; the salt says so at the call site as well.
+/// `salt` makes the words of one ID different from each other. Each call
+/// makes a new `RandomState` with its own keys, so two words are not two
+/// views of one 64-bit value. The salt shows the same fact at the call site.
 pub(crate) fn word(salt: u64) -> u64 {
     use std::hash::{BuildHasher, Hasher, RandomState};
 
@@ -51,9 +56,10 @@ mod tests {
 
     #[test]
     fn words_do_not_repeat() {
-        // The whole of what either caller needs. Drawn from one thread and
-        // with the same salt, which is the case the counter exists for: the
-        // clock alone does not separate two calls in the same nanosecond.
+        // The two callers must have only this property. The test gets the
+        // words in one thread and with the same salt. The counter is for
+        // this case: the clock alone does not make two calls in the same
+        // nanosecond different.
         let drawn: std::collections::HashSet<u64> = (0..100_000).map(|_| word(0)).collect();
         assert_eq!(drawn.len(), 100_000, "a word was drawn twice");
     }

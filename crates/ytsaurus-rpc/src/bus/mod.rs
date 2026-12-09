@@ -1,8 +1,8 @@
 //! Layer 1: bus, the TCP transport.
 //!
-//! [`packet`] is the sans-io half — pure byte↔struct functions with no `async`
-//! anywhere. This module is the thin I/O edge that owns a socket, performs the
-//! handshake and reads and writes whole packets.
+//! [`packet`] is the sans-io half: pure functions between bytes and structs,
+//! with no `async`. This module is the thin I/O part. It owns a socket, does
+//! the handshake, and reads and writes full packets.
 
 pub mod packet;
 
@@ -17,19 +17,19 @@ use crate::guid::Guid;
 use crate::proto;
 use packet::{Packet, PacketFlags, PacketType};
 
-/// The four bytes in front of a serialized `THandshake`, spelling "bush" on the
-/// wire — `handshakeSignature` in `yt/go/bus/bus.go`.
+/// The four bytes before a serialized `THandshake`, which are the text "bush"
+/// on the wire (`handshakeSignature` in `yt/go/bus/bus.go`).
 pub const HANDSHAKE_SIGNATURE: u32 = 0x6873_7562;
 
-/// The packet id both sides use for the handshake: the GUID whose first word is
-/// 1 and whose rest is zero.
+/// The packet ID that the two sides use for the handshake: the GUID with a
+/// first word of 1 and zeros in the other words.
 fn handshake_packet_id() -> Guid {
     Guid::from_parts([1, 0, 0, 0])
 }
 
-/// `EEncryptionMode`. Only `Disabled` is implemented — TLS is a later feature,
-/// and a peer that *requires* encryption is refused rather than silently
-/// downgraded.
+/// `EEncryptionMode`. The crate implements only `Disabled`. TLS is a feature
+/// for a subsequent version. The crate refuses a peer for which encryption
+/// is mandatory, and does not silently continue without encryption.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum EncryptionMode {
@@ -38,38 +38,39 @@ pub enum EncryptionMode {
     Required = 2,
 }
 
-/// How long connecting and completing the handshake may take.
+/// The maximum time for the connection and the handshake.
 ///
-/// A proxy that accepts a connection and then never speaks is otherwise
-/// indistinguishable from a slow one, and would park the caller for ever: the
-/// handshake is a plain read with nothing above it to impose a deadline.
+/// Without this limit, a proxy that accepts a connection and then sends
+/// nothing looks the same as a slow proxy, and the caller waits forever. The
+/// handshake is a plain read, and no layer above it sets a deadline.
 pub const DEFAULT_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How many bytes of one packet the connection will accept.
+/// The number of bytes of one packet that the connection accepts.
 ///
-/// The protocol allows 1 GB per part; this is a much lower default so a corrupt
-/// or hostile length word cannot make the client read unbounded input. A caller
-/// reading genuinely large rowsets can raise it.
+/// The protocol permits 1 GB for each part. This default is much lower, so
+/// that a corrupt or hostile length word cannot make the client read input
+/// without a limit. A caller that reads very large rowsets can increase it.
 ///
-/// This bounds the **wire bytes**, which is not the same as the memory
-/// receiving them costs: a part is 12 bytes of header on the wire and about 44
-/// once decoded. `packet::DEFAULT_MAX_PART_COUNT` is what bounds that
-/// multiplier, and the two ceilings are needed together.
+/// This is a limit of the wire bytes. The memory that the received bytes use
+/// is different: a part is 12 bytes of header on the wire and approximately
+/// 44 bytes after decoding. `packet::DEFAULT_MAX_PART_COUNT` is the limit of
+/// that multiplier, and the two limits are necessary together.
 pub const DEFAULT_MAX_MESSAGE_SIZE: u64 = 512 * 1024 * 1024;
 
-/// One TCP connection speaking bus, after a successful handshake.
+/// One TCP connection that uses bus, after the handshake is complete.
 ///
-/// Reading and writing are separate halves so the connection actor can own one
-/// in each direction without a lock.
+/// The read half and the write half are different items, so that the
+/// connection actor can own one for each direction without a lock.
 ///
-/// Built by [`Bus::connect`] and [`Bus::connect_with`]; a pattern on it needs
-/// `..`.
+/// [`Bus::connect`] and [`Bus::connect_with`] make it. A pattern on it must
+/// have `..`.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Bus {
     pub reader: BusReader,
     pub writer: BusWriter,
-    /// The connection id sent in our handshake, for diagnostics.
+    /// The connection ID that this client sent in its handshake, for
+    /// diagnostics.
     pub connection_id: Guid,
 }
 
@@ -88,16 +89,17 @@ pub struct BusWriter {
 }
 
 impl Bus {
-    /// Connects and completes the handshake.
+    /// Connects and does the handshake.
     pub async fn connect(address: &str) -> Result<Self> {
         Self::connect_with(address, DEFAULT_MAX_MESSAGE_SIZE, DEFAULT_CONNECT_TIMEOUT).await
     }
 
-    /// Connects with an explicit packet-size ceiling and connect deadline.
+    /// Connects with an explicit limit of the packet size and a connect
+    /// deadline.
     ///
-    /// The deadline covers the TCP connect *and* the handshake, because a peer
-    /// that accepts and then says nothing is the case a connect timeout alone
-    /// would miss.
+    /// The deadline includes the TCP connect and the handshake. A timeout for
+    /// the connect alone does not find a peer that accepts and then sends
+    /// nothing.
     pub async fn connect_with(
         address: &str,
         max_message_size: u64,
@@ -124,9 +126,9 @@ impl Bus {
                 address: address.to_owned(),
                 source,
             })?;
-        // Bus is a request/response protocol over long-lived connections;
-        // Nagle would add up to 40 ms to a small request whose whole point is
-        // latency.
+        // Bus is a request/response protocol on connections that stay open
+        // for a long time. Nagle adds a maximum of 40 ms to a small request,
+        // and a small request must have low latency.
         stream.set_nodelay(true)?;
 
         let (read_half, write_half) = stream.into_split();
@@ -147,10 +149,11 @@ impl Bus {
         Ok(bus)
     }
 
-    /// Sends our handshake and reads the peer's.
+    /// Sends the handshake of this client and reads the handshake of the
+    /// peer.
     ///
-    /// The client speaks first. Both sides send a *message* packet whose single
-    /// part is the handshake signature followed by a serialized `THandshake`.
+    /// The client sends first. Each side sends a message packet with one
+    /// part: the handshake signature, then a serialized `THandshake`.
     async fn handshake(&mut self) -> Result<()> {
         let handshake = proto::bus::THandshake {
             connection_id: self.connection_id.to_proto(),
@@ -222,8 +225,9 @@ impl Bus {
 impl BusWriter {
     /// Writes one packet and flushes it.
     ///
-    /// A packet too large to represent is refused here rather than written as a
-    /// truncated header, which would desynchronise the connection for good.
+    /// This function refuses a packet that is too large for the wire format.
+    /// It does not write a truncated header, which breaks the connection
+    /// permanently.
     pub async fn send(&mut self, message: &Packet) -> Result<()> {
         self.buffer.clear();
         packet::encode(message, &mut self.buffer)?;
@@ -239,7 +243,7 @@ impl BusWriter {
 }
 
 impl BusReader {
-    /// Reads until one whole packet is available.
+    /// Reads until one full packet is available.
     pub async fn receive(&mut self) -> Result<Packet> {
         loop {
             if let Some(message) =
@@ -263,8 +267,8 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
-    /// A stub that speaks just enough bus to answer a handshake, so the
-    /// handshake can be tested without a cluster.
+    /// A stub that answers a handshake and implements no more of bus. It
+    /// makes a test of the handshake possible without a cluster.
     async fn handshake_stub(reply: impl Fn(Packet) -> Option<Packet> + Send + 'static) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
@@ -294,7 +298,7 @@ mod tests {
         address
     }
 
-    /// The bytes of a handshake reply for a given packet id.
+    /// The bytes of a handshake reply for a given packet ID.
     fn handshake_bytes(id: Guid) -> Vec<u8> {
         let handshake = proto::bus::THandshake {
             connection_id: Guid::random().to_proto(),
@@ -352,9 +356,9 @@ mod tests {
         assert_eq!(request.parts.len(), 1);
 
         let payload = request.parts[0].as_ref().unwrap();
-        // Literals throughout: these are the bytes a proxy matches on, and an
-        // assertion written in terms of the constants would follow them
-        // wherever they went.
+        // All values are literals: these are the bytes that a proxy compares.
+        // An assertion that uses the constants changes when the constants
+        // change.
         assert_eq!(&payload[0..4], b"bush", "the signature spells bush");
         assert_eq!(HANDSHAKE_SIGNATURE, 0x6873_7562);
         assert_eq!(
@@ -418,13 +422,13 @@ mod tests {
         );
     }
 
-    /// A peer that accepts the connection and then says nothing must not park
-    /// the caller for ever.
+    /// A peer that accepts the connection and then sends nothing must not
+    /// make the caller wait forever.
     #[tokio::test]
     async fn a_silent_peer_does_not_hang_the_connect() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        // Accept and hold the socket open, without ever replying.
+        // The stub accepts the socket and keeps it open, and sends no reply.
         let _accepting = tokio::spawn(async move {
             let _held = listener.accept().await;
             std::future::pending::<()>().await;
@@ -449,12 +453,12 @@ mod tests {
         );
     }
 
-    /// The reader must apply the ceiling it was given.
+    /// The reader must apply the limit that it got.
     ///
-    /// The limit is tested thoroughly one layer down, where tests hand a bound
-    /// straight to `packet::decode` — but nothing checked that `BusReader`
-    /// passes its own configured value along, and it is the only thing standing
-    /// between a hostile length word and an unbounded reservation.
+    /// The tests one layer down examine the limit fully: they give a limit
+    /// directly to `packet::decode`. This test makes sure that `BusReader`
+    /// passes its configured value. Only that value is between a hostile
+    /// length word and a reservation without a limit.
     #[tokio::test]
     async fn the_reader_applies_its_own_size_ceiling() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -464,8 +468,8 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let (mut read_half, mut write_half) = stream.into_split();
             let mut buffer = BytesMut::new();
-            // Answer the handshake, then announce a packet far above the
-            // ceiling this connection was opened with.
+            // The stub answers the handshake, then announces a packet much
+            // larger than the limit of this connection.
             loop {
                 if let Ok(Some(request)) = packet::decode(&mut buffer, DEFAULT_MAX_MESSAGE_SIZE) {
                     let _ = write_half.write_all(&handshake_bytes(request.id)).await;
@@ -486,7 +490,7 @@ mod tests {
             std::future::pending::<()>().await;
         });
 
-        // A ceiling below the packet the peer is about to send.
+        // A limit that is less than the packet that the peer sends next.
         let mut bus = Bus::connect_with(&address, 4096, DEFAULT_CONNECT_TIMEOUT)
             .await
             .expect("the handshake itself is small");
@@ -499,7 +503,7 @@ mod tests {
 
     #[tokio::test]
     async fn connecting_to_a_closed_port_reports_the_address() {
-        // Port 1 on loopback: reserved, and nothing listens there.
+        // Port 1 on loopback: reserved, and no process listens there.
         let error = Bus::connect("127.0.0.1:1").await.unwrap_err();
         assert!(
             error.to_string().contains("127.0.0.1:1"),

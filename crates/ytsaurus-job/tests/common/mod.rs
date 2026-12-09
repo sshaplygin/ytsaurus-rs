@@ -1,8 +1,8 @@
-//! Helpers shared by the job runtime tests.
+//! Helpers for the tests of the job runtime.
 //!
-//! Binary YSON is built by hand here rather than with the serializer, so the
-//! tests check the runtime against the wire format described in the YTsaurus
-//! docs instead of against our own encoder.
+//! This module makes binary YSON by hand and not with the serializer. Thus the
+//! tests examine the runtime against the wire format that the YTsaurus
+//! documentation gives, and not against our own encoder.
 
 #![allow(dead_code)]
 
@@ -51,7 +51,7 @@ pub fn bin_row_i64(key: &[u8], value: i64) -> Vec<u8> {
     out
 }
 
-/// `<key=value>#` with an int64 attribute — a control record.
+/// `<key=value>#` with an int64 attribute: a control record.
 pub fn bin_control_i64(key: &[u8], value: i64) -> Vec<u8> {
     let mut out = vec![b'<'];
     bin_string(key, &mut out);
@@ -71,7 +71,7 @@ pub fn bin_control_bool(key: &[u8], value: bool) -> Vec<u8> {
     out
 }
 
-/// Joins records into a list fragment: `a;b;c;`.
+/// Makes a list fragment from records: `a;b;c;`.
 pub fn fragment(records: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
     for record in records {
@@ -81,11 +81,11 @@ pub fn fragment(records: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// A reader that yields at most `chunk` bytes per call.
+/// A reader that gives a maximum of `chunk` bytes for each call.
 ///
-/// Real input arrives from a pipe in arbitrary-sized pieces, so the runtime must
-/// cope with a record split across any number of reads. Setting `chunk` to 1
-/// exercises every possible split point.
+/// Actual input comes from a pipe in pieces of different lengths. Thus the
+/// runtime must operate with a record that comes in parts, in one read or in
+/// many reads. With `chunk` set to 1, each possible division point gets a test.
 pub struct ChunkedReader {
     data: Vec<u8>,
     pos: usize,
@@ -112,11 +112,10 @@ impl Read for ChunkedReader {
     }
 }
 
-/// A reader that returns `Interrupted` before every successful read.
+/// A reader that returns `Interrupted` before each read that gives no error.
 ///
-/// `Read::read` is allowed to fail with `ErrorKind::Interrupted` when a signal
-/// arrives, and the caller is expected to retry rather than treat it as an
-/// error.
+/// `Read::read` can fail with `ErrorKind::Interrupted` when a signal comes.
+/// The caller must try again, and must not use it as an error.
 pub struct InterruptingReader {
     inner: ChunkedReader,
     interrupt_next: bool,
@@ -142,7 +141,7 @@ impl Read for InterruptingReader {
     }
 }
 
-/// A sink that records everything written to it.
+/// A sink that keeps all the bytes that a caller writes to it.
 #[derive(Clone, Default)]
 pub struct SharedBuffer(pub std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
 
@@ -167,36 +166,36 @@ impl io::Write for SharedBuffer {
     }
 }
 
-/// A runnable copy of one of the `examples/` workers, built by this function.
+/// A runnable copy of one of the `examples/` workers. This function builds it.
 ///
-/// End-to-end tests exec the worker as a cluster does (rows in on fd 0, tables
-/// out on fds 1 and 4), because what the cluster runs is a process. Cargo sets
-/// `CARGO_BIN_EXE_<name>` only for `[[bin]]` targets, so the path is derived:
-/// the test binary is `<profile>/deps/<name>-<hash>` and the runnable example
-/// `<profile>/examples/<name>`, under `--release` and `--target` alike.
+/// End-to-end tests run the worker as a cluster does (input rows on fd 0,
+/// output tables on fds 1 and 4), because the cluster runs a process. Cargo
+/// sets `CARGO_BIN_EXE_<name>` only for `[[bin]]` targets, thus this function
+/// calculates the path. The test binary is `<profile>/deps/<name>-<hash>`. The
+/// example is `<profile>/examples/<name>`, also with `--release` or `--target`.
 ///
-/// No ordinary test command reliably builds the runnable example:
-/// - `cargo test --all-targets` compiles every example as a libtest harness at
-///   `examples/<name>-<hash>`, which answers `running 0 tests`; a hashed
-///   sibling is never used.
-/// - a plain `cargo test` builds runnable examples except the four declared
-///   `test = true` in `Cargo.toml` (`counted`, `sessionize`, `shards`,
-///   `wordcount`), which also get the harness. Three of them (`counted`,
-///   `sessionize`, `wordcount`) are among the five workers exec'd here.
-/// - `cargo test --test cat_e2e` builds no examples at all.
+/// No usual test command reliably builds the runnable example:
+/// - `cargo test --all-targets` compiles each example as a libtest harness at
+///   `examples/<name>-<hash>`, which answers `running 0 tests` and has no use.
+/// - A plain `cargo test` builds runnable examples, but not the four that
+///   `Cargo.toml` declares with `test = true` (`counted`, `sessionize`,
+///   `shards`, `wordcount`). Those also get the harness. Three of them
+///   (`counted`, `sessionize`, `wordcount`) are in the five workers of these
+///   tests.
+/// - `cargo test --test cat_e2e` builds no examples.
 ///
-/// So this runs `cargo build --example <name>` once per name per test binary.
-/// The cargo that started the test has released the target-directory lock by
-/// then, so the build waits only if something else is building.
+/// Thus this function runs `cargo build --example <name>` one time for each
+/// name in each test binary. The cargo that started the test holds no lock on
+/// the target directory then. The build waits only for a different build.
 ///
 /// # Panics
 ///
-/// If the example cannot be built, with cargo's own output.
+/// If cargo cannot build the example. The message has the output of cargo.
 pub fn example(name: &str) -> std::path::PathBuf {
     use std::sync::{Mutex, OnceLock};
 
-    // One build per name per process: several tests in one binary ask for the
-    // same worker, and they run on their own threads.
+    // One build for each name in each process. More than one test in a binary
+    // asks for the same worker, and each test runs on its own thread.
     static BUILT: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
 
     let mut dir = std::env::current_exe().expect("a test knows its own path");
@@ -204,7 +203,8 @@ pub fn example(name: &str) -> std::path::PathBuf {
     if dir.ends_with("deps") {
         dir.pop();
     }
-    // `<profile>` — `debug` for the dev profile, and its own name otherwise.
+    // `<profile>`: `debug` for the `dev` profile, and the name of the profile
+    // for all others.
     let profile = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -218,19 +218,19 @@ pub fn example(name: &str) -> std::path::PathBuf {
         .lock()
         .expect("the build set is only ever locked here");
 
-    // Once per name per process, and **not** only when the binary is missing.
-    // An integration test does not depend on an example target, so cargo will
-    // not rebuild one for it; guarded on `!path.is_file()`, every run after
-    // the first would drive whatever binary is on disk, and an edited worker's
-    // e2e test would report on the previous edit while passing. Cargo is a
-    // no-op when nothing changed.
+    // One time for each name in each process, and not only when the binary is
+    // missing. An integration test has no dependency on an example target,
+    // thus cargo does not build the example again for the test. With a guard
+    // on `!path.is_file()`, each run after the first uses the binary that is
+    // on the disk. Then the e2e test of an edited worker passes, but its
+    // result is for the edit before. Cargo does nothing when nothing changed.
     if built.insert(name.to_owned()) {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
         let mut command = std::process::Command::new(cargo);
         command.args(["build", "-p", "ytsaurus-job", "--example", name]);
-        // `--profile dev` is spelled `debug` in the directory and rejected on
-        // the command line, so the one case that needs no flag is the one that
-        // cannot take it.
+        // The directory of the `dev` profile has the name `debug`, and the
+        // command line rejects that name. Thus the one case for which no flag
+        // is necessary is also the case that cannot have the flag.
         if profile != "debug" {
             command.args(["--profile", &profile]);
         }

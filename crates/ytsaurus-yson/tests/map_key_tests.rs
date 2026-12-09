@@ -1,17 +1,17 @@
-//! A map key spelled `@x` or `$value` is a map key.
+//! A map key with the form `@x` or `$value` is a map key.
 //!
-//! YSON holds attributes only inside `<...>`
+//! YSON holds attributes only in `<...>`
 //! (<https://ytsaurus.tech/docs/en/user-guide/storage/yson>), so
-//! `{"@type"=x}` is a map with one key. [`parse_value`] reads it that way;
-//! these tests hold every serde path that yields a [`YsonValue`] to the same
-//! answer, in text and in binary.
+//! `{"@type"=x}` is a map with one key. [`parse_value`] reads it as such.
+//! These tests make sure that each serde path that gives a [`YsonValue`]
+//! gives the same answer, in text and in binary.
 
 use serde::Deserialize;
 use ytsaurus_yson::{
     StreamDeserializer, YsonFormat, YsonNode, YsonValue, from_slice, parse_value, to_vec,
 };
 
-/// `text` as binary YSON, checked to carry the same value.
+/// `text` as binary YSON. The function makes sure that it has the same value.
 fn binary_of(text: &str) -> Vec<u8> {
     let value = parse_value(text.as_bytes(), YsonFormat::Text)
         .unwrap_or_else(|e| panic!("parse_value reads {text}: {e}"))
@@ -28,7 +28,8 @@ fn binary_of(text: &str) -> Vec<u8> {
 }
 
 /// `from_slice::<YsonValue>` reads each of `texts`, and its binary form, as
-/// [`parse_value`] does. Every mismatch is reported, not only the first.
+/// [`parse_value`] does. The function reports each difference, not only the
+/// first.
 fn assert_read_as_parse_value(texts: &[&str]) {
     let mut mismatches = Vec::new();
     for text in texts {
@@ -125,7 +126,7 @@ fn attribute_like_keys_nested_in_lists_and_maps_read_as_parse_value_reads_them()
 
 #[test]
 fn attribute_like_keys_in_the_body_of_an_attributed_map_stay_keys() {
-    // `a` is an attribute; `@x`, `$value` and `b` are keys of the body.
+    // `a` is an attribute. `@x`, `$value` and `b` are keys of the body.
     assert_read_as_parse_value(&[
         r#"<a=1>{"@x"=2;b=3}"#,
         r#"<a=1>{"$value"=2}"#,

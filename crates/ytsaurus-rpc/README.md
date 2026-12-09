@@ -1,52 +1,57 @@
 # ytsaurus-rpc
 
-A Rust client for the YTsaurus RPC proxy: bus framing, the RPC envelope, and
-the row wire format dynamic tables speak.
+This crate is a Rust client for the YTsaurus RPC proxy. It has the bus
+framing, the RPC envelope, and the row wire format that dynamic tables use.
 
-**Pre-release, published from 0.3.0.** The ship gates are not all green and the
-API may change in a patch release. What works, what does not, and what has been
-run against a real cluster is [docs/rpc-compatibility.md](../../docs/rpc-compatibility.md).
+**This crate is pre-release, published from 0.3.0.** Not all ship gates are
+green, and the API can change in a patch release. The list of what operates,
+what does not operate, and what ran with an actual cluster is in
+[docs/rpc-compatibility.md](../../docs/rpc-compatibility.md).
 
 ## Why this exists
 
-HTTP API v4, which [`ytsaurus-client`](../ytsaurus-client) speaks, already
-reaches `select_rows`, `lookup_rows`, `insert_rows` and `delete_rows`. This
-crate is for latency and throughput under concurrency: one connection
-multiplexes many in-flight requests, where HTTP pays its per-request cost every
-time. Tablet transactions are RPC-only.
+HTTP API v4, which [`ytsaurus-client`](../ytsaurus-client) uses, gives access
+to `select_rows`, `lookup_rows`, `insert_rows` and `delete_rows`. This crate is
+for latency and throughput when many requests occur at the same time. One
+connection multiplexes many in-flight requests, but HTTP pays the cost of a
+request for each request. Tablet transactions are for RPC only.
 
-If that is not your bottleneck, use the HTTP client, which has none of the
-gates in the compatibility document.
+If latency and throughput with many requests are not your bottleneck, use the
+HTTP client. The HTTP client has none of the gates in the compatibility
+document.
 
 ## The protocol is four layers
 
 | Layer | What it is | Module |
 | --- | --- | --- |
-| 1 | Bus: framed, CRC-64-checksummed packets over TCP | `bus` |
+| 1 | Bus: framed packets with a CRC-64 checksum, through TCP | `bus` |
 | 2 | RPC envelope: request and response headers, `TError` | `rpc` |
 | 3 | API surface: generated protobuf | `ytsaurus-proto` |
 | 4 | Row wire format: rows in attachments, not protobuf fields | `wire` |
 
-Rows do not travel as protobuf: `api_service.proto` says "actual data is
-passed via attachments in the wire protocol", and the request carries only a
-descriptor naming the columns. That format is neither YSON nor Skiff; it is a
-third one, mandatory for every dynamic-table read and write.
+Rows do not go as protobuf. `api_service.proto` says "actual data is passed
+via attachments in the wire protocol", and the request has only a descriptor
+that names the columns. That format is not YSON and it is not Skiff. It is a
+third format, and it is mandatory for each read and each write of a dynamic
+table.
 
 ## Shape
 
-The parsers are sans-io: `crc64`, `bus::packet`, `rpc` and `wire` are pure
-functions from bytes to values with no `async`, so each is tested without a
-runtime. That also makes them fuzzable; they are not fuzzed yet (gate E).
-`async` appears only at the I/O edges, `bus::Bus` and `connection::Connection`.
+The parsers are sans-io. `crc64`, `bus::packet`, `rpc` and `wire` are pure
+functions from bytes to values with no `async`, and thus the tests of each one
+use no runtime. For the same cause, a fuzzer can use them, but at this time no
+fuzzer does (gate E). `async` occurs only at the I/O edges, which are
+`bus::Bus` and `connection::Connection`.
 
-A connection is an actor: a writer task drains a bounded channel with at most
-256 calls in flight, which gives backpressure, and a reader task routes each
-response to the `oneshot` waiting on it. A timed-out call sends the protocol's
-cancellation message, because a client-side-only timeout leaves the proxy
-working on a result nobody will read.
+A connection is an actor. A writer task empties a bounded channel that has a
+maximum of 256 calls in flight, and this limit gives backpressure. A reader
+task routes each response to the `oneshot` that waits for it. When a call gets
+a timeout, the call sends the cancellation message of the protocol. If the
+timeout is on the client side only, the proxy continues its work on a result
+that no one reads.
 
-Unlike the rest of this workspace, this crate is async, on tokio: multiplexed
-in-flight requests are the reason to speak this protocol.
+This crate is async, on tokio, and the other crates of this workspace are not.
+Multiplexed in-flight requests are the cause to use this protocol.
 
 ## Use
 
@@ -78,17 +83,18 @@ async fn example() -> ytsaurus_rpc::error::Result<()> {
 }
 ```
 
-A method this crate does not wrap is still reachable:
-`client.connection().invoke_raw(..)` takes any service, method and protobuf
-body, and `ytsaurus-proto` has the generated type for all 158 of them.
+A caller can also call a method that this crate does not wrap.
+`client.connection().invoke_raw(..)` accepts each service, method and protobuf
+body, and `ytsaurus-proto` has the generated type for all 158 methods.
 
 ## Building
 
-`cargo build`. The protobuf bindings come from
-[`ytsaurus-proto`](https://crates.io/crates/ytsaurus-proto), which ships them
-generated, so building needs neither the YTsaurus `.proto` submodule nor
-`protoc`. Regenerating them is done in a repository checkout:
-`./scripts/init-protos.sh`, then `cargo xtask generate-protos`.
+The build command is `cargo build`. The protobuf bindings come from
+[`ytsaurus-proto`](https://crates.io/crates/ytsaurus-proto), which contains
+them as generated code. Thus the build does not use the YTsaurus `.proto`
+submodule or `protoc`. To make the bindings again, use a checkout of the
+repository. Run `./scripts/init-protos.sh`. Then run
+`cargo xtask generate-protos`.
 
 ## Tests
 
@@ -98,10 +104,10 @@ cd tests/rpc-go-interop && go test ./...       # regenerate the vectors
 cargo run -p ytsaurus-rpc --example rpc_e2e    # against a live RPC proxy
 ```
 
-The golden vectors are produced by the pinned Go SDK, not written by hand, as
-in `tests/skiff-go-interop/`, so the format is not checked only against this
-crate's own reading of the specification.
+The pinned Go SDK makes the golden vectors, as in `tests/skiff-go-interop/`.
+No person writes them. Thus the check of the format does not use only the
+interpretation of the specification that this crate has.
 
 `tests/cluster-e2e/run_local_cluster.sh` starts a local cluster with an RPC
-proxy on `localhost:8011`; run it before `rpc_e2e`. The example also runs in
-the post-merge `Cluster E2E` workflow.
+proxy on `localhost:8011`. Run this script before `rpc_e2e`. The `Cluster E2E`
+workflow, which runs after a merge, also runs the example.

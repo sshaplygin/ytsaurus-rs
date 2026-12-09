@@ -11,9 +11,9 @@ pub fn read_uvarint(input: &[u8]) -> Result<(u64, usize), YsonError> {
         }
 
         let bits = u64::from(byte & 0x7F);
-        // The 10th byte holds only the top bit of a u64. Anything more would be
-        // shifted out silently, decoding corrupt input to a wrong value instead
-        // of an error.
+        // The 10th byte holds only the top bit of a `u64`. Without this
+        // check, the shift discards all other bits with no error, and
+        // corrupt input decodes to an incorrect value.
         if shift == 63 && bits > 1 {
             return Err(YsonError::Custom("Varint overflows u64".into()));
         }
@@ -24,10 +24,10 @@ pub fn read_uvarint(input: &[u8]) -> Result<(u64, usize), YsonError> {
         shift += 7;
     }
 
-    // Running out of bytes mid-varint is truncation, not corruption. Reporting
-    // it as `UnexpectedEof` lets a streaming reader tell "buffer ends inside a
-    // record, read more" apart from "this data is broken" — a `Custom` error
-    // here is indistinguishable from a genuine parse failure.
+    // When the bytes end in a varint, the input is truncated, not corrupt.
+    // `UnexpectedEof` lets a streaming reader know that the buffer ends in a
+    // record and that more data is necessary. With a `Custom` error here, the
+    // reader cannot know that the data is not corrupt.
     Err(YsonError::UnexpectedEof(input.len()))
 }
 
@@ -65,17 +65,17 @@ mod tests {
         assert!(res.is_err());
     }
 
-    /// Ten bytes is a legal length for a u64 varint, but the tenth byte holds
-    /// only one bit. A payload that spills past it is an error, not a value
-    /// silently truncated from malformed input.
+    /// A varint of a `u64` can have 10 bytes, but the 10th byte holds only
+    /// one bit. A payload with more bits there is an error. It is not a value
+    /// that the decoder truncates from incorrect input.
     #[test]
     fn a_ten_byte_varint_that_overflows_is_an_error() {
         let mut overflowing = vec![0x81; 9];
         overflowing.push(0x7F);
         assert!(read_uvarint(&overflowing).is_err());
 
-        // u64::MAX itself is ten bytes with exactly one bit in the last, and
-        // must keep decoding.
+        // `u64::MAX` has 10 bytes with only one bit in the last byte, and
+        // the decoder must continue to decode it.
         let mut buf = Vec::new();
         write_uvarint(u64::MAX, &mut buf);
         assert_eq!(buf.len(), 10);

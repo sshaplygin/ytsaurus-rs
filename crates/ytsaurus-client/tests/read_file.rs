@@ -1,13 +1,13 @@
-//! `read_file` on the wire, and the check that makes its answer a file.
+//! `read_file` on the wire, and the check that shows that its answer is a file.
 //!
-//! A file's bytes carry no framing, so a body cut short by a mid-stream failure
-//! looks like a shorter file; the proxy's verdict is in a trailer `ureq` cannot
-//! read. The buffered path compares the body with the size Cypress records.
-//! The stub serves the file in-process, the only place a wrong-length body can
-//! be produced on demand.
+//! The bytes of a file have no framing. Thus a body that an error stops in the
+//! middle of the stream looks like a shorter file. The result of the proxy is
+//! in a trailer that `ureq` cannot read. The buffered read compares the body
+//! with the size that Cypress records. The stub serves the file in-process,
+//! because no other source can make a body of an incorrect length on demand.
 //!
-//! The stub reads the whole request before it answers, or the client reports a
-//! broken pipe instead of the request under test.
+//! The stub reads the full request before it answers. If not, the client
+//! reports a broken pipe and not the request that the test examines.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,11 +16,12 @@ use std::time::Duration;
 
 use ytsaurus_client::{Client, ClientError, RetryPolicy};
 
-/// The path every test reads, fixed so the tests may assert its spelling.
+/// The path that each test reads. The path is a constant so that the tests can
+/// assert its text.
 const PATH: &str = "//tmp/f";
 
-/// Every byte value, cycled: an accidental `String` on the way through would
-/// corrupt them.
+/// All the byte values, in a cycle. If the bytes go through a `String` by
+/// accident, the `String` corrupts them.
 fn file_of(len: usize) -> Vec<u8> {
     (0..len).map(|n| (n % 256) as u8).collect()
 }
@@ -33,8 +34,9 @@ fn a_file_comes_back_byte_for_byte_and_is_checked_against_the_recorded_size() {
     let read = stub.client().read_file(PATH).expect("reads");
     assert_eq!(read, contents, "the bytes are not what the proxy sent");
 
-    // One `read_file`, then one `get` of the recorded size, asked after the
-    // body so the size is the one the file had when the proxy finished.
+    // One `read_file`, then one `get` of the recorded size. The client sends
+    // the `get` after the body, so the size is the size of the file when the
+    // proxy completed the read.
     assert_eq!(
         stub.request_lines(),
         ["GET /api/v4/read_file HTTP/1.1", "GET /api/v4/get HTTP/1.1",]
@@ -46,8 +48,8 @@ fn a_file_comes_back_byte_for_byte_and_is_checked_against_the_recorded_size() {
         heads[1]
     );
 
-    // One connection: `ureq` pools a connection only when its body was
-    // consumed (docs/protocol-reference.md, *Connections*).
+    // One connection: `ureq` puts a connection back into the pool only when the
+    // client read its full body (docs/protocol-reference.md, *Connections*).
     assert_eq!(
         stub.connections(),
         1,
@@ -57,9 +59,10 @@ fn a_file_comes_back_byte_for_byte_and_is_checked_against_the_recorded_size() {
 
 #[test]
 fn the_read_is_a_get_with_the_path_and_nothing_else() {
-    // `read_file` has no input stream and does not mutate, so the verb is GET;
-    // its answer is raw bytes, so no `output_format` is sent. Exact equality
-    // of the parameters also pins that there is no `mutation_id`.
+    // `read_file` has no input stream and changes nothing, so the verb is GET.
+    // Its answer is raw bytes, so the client sends no `output_format`. The
+    // assertion that the parameters are equal also shows that there is no
+    // `mutation_id`.
     let stub = FileStub::serving(b"x".to_vec(), Size::Bytes(1));
 
     stub.client().read_file(PATH).expect("reads");
@@ -75,9 +78,10 @@ fn the_read_is_a_get_with_the_path_and_nothing_else() {
 
 #[test]
 fn a_clean_short_body_is_an_error_rather_than_a_shorter_file() {
-    // A mid-stream failure ends the chunked body cleanly with the reason in an
-    // unreadable trailer, so only the size says the body is short. The error
-    // names both sizes and the trailer.
+    // An error in the middle of the stream ends the chunked body correctly. The
+    // cause is in a trailer that the client cannot read. Thus only the size
+    // shows that the body is short. The error names the two sizes and the
+    // trailer.
     let stub = FileStub::serving(file_of(100), Size::Bytes(4096));
 
     let error = stub
@@ -99,8 +103,8 @@ fn a_clean_short_body_is_an_error_rather_than_a_shorter_file() {
 
 #[test]
 fn a_size_the_cluster_cannot_answer_fails_the_read_rather_than_skipping_the_check() {
-    // A size that is not an integer fails the read: skipping the check on a
-    // bad answer would leave truncation undetected.
+    // For a size that is not an integer, the read gives an error. A client that
+    // does no check after an incorrect answer does not find a truncated body.
     let stub = FileStub::serving(file_of(100), Size::NotAnInteger);
 
     let error = stub
@@ -117,9 +121,9 @@ fn a_size_the_cluster_cannot_answer_fails_the_read_rather_than_skipping_the_chec
 
 #[test]
 fn a_size_check_that_never_got_an_answer_is_reported_as_the_read_it_belongs_to() {
-    // The size `get` fails after the file arrived. The error starts with
-    // `read_file`, the command the caller sent, and quotes the `get`'s 500
-    // rather than swallowing it.
+    // The `get` of the size gives an error after the file arrived. The error
+    // starts with `read_file`, which is the command that the caller sent. It
+    // quotes the 500 of the `get` and does not hide it.
     let stub = FileStub::serving(file_of(100), Size::Unanswerable);
 
     let error = stub
@@ -140,7 +144,8 @@ fn a_size_check_that_never_got_an_answer_is_reported_as_the_read_it_belongs_to()
 
 #[test]
 fn an_empty_file_reads_back_empty() {
-    // Zero bytes recorded and served is a legitimate file.
+    // A recorded size of zero bytes with a body of zero bytes is a correct
+    // file.
     let stub = FileStub::serving(Vec::new(), Size::Bytes(0));
 
     let read = stub.client().read_file(PATH).expect("reads");
@@ -153,8 +158,9 @@ fn an_empty_file_reads_back_empty() {
 
 #[test]
 fn the_streaming_read_hands_back_the_bytes_and_asks_nothing_else() {
-    // The streaming read never has the whole body, so it sends no size `get`;
-    // `FileReader`'s doc tells the caller to compare `bytes_read` instead.
+    // The streaming read does not have the full body at one time, so it sends
+    // no `get` for the size. As an alternative, the doc of `FileReader` tells
+    // the caller to compare `bytes_read`.
     let contents = file_of(3000);
     let stub = FileStub::serving(contents.clone(), Size::Bytes(3000));
 
@@ -176,19 +182,19 @@ fn the_streaming_read_hands_back_the_bytes_and_asks_nothing_else() {
 
 // -------------------------------------------------------------- the stub
 
-/// What the stub answers a `get` for the file's size with.
+/// The answer of the stub to a `get` for the size of the file.
 enum Size {
-    /// `{"value"=N}`, the envelope a cluster wraps an attribute in.
+    /// `{"value"=N}`, the envelope that a cluster puts around an attribute.
     Bytes(i64),
-    /// `{"value"=%true}`: well-formed, and not a size.
+    /// `{"value"=%true}`: correctly formed, and not a size.
     NotAnInteger,
-    /// A 500 with no error document, as a master hiccup between the two
-    /// requests looks from here.
+    /// A 500 with no error document. A temporary master error between the two
+    /// requests looks like this to the client.
     Unanswerable,
 }
 
 impl Size {
-    /// The status line and body the stub answers a size `get` with.
+    /// The status line and the body of the answer of the stub to a size `get`.
     fn reply(&self) -> (&'static str, String) {
         match self {
             Size::Bytes(n) => ("200 OK", format!(r#"{{"value"={n}}}"#)),
@@ -198,7 +204,8 @@ impl Size {
     }
 }
 
-/// A proxy serving one file and its size, recording requests and connections.
+/// A proxy that serves one file and its size, and records requests and
+/// connections.
 struct FileStub {
     address: std::net::SocketAddr,
     heads: Arc<Mutex<Vec<String>>>,
@@ -223,8 +230,9 @@ impl FileStub {
                 let file = Arc::clone(&file);
                 let size = Arc::clone(&size);
                 let seen = Arc::clone(&seen);
-                // A thread per connection: serving a second connection in
-                // turn would leave the client waiting forever.
+                // One thread for each connection. If the stub serves
+                // connections one after the other, the client waits for the
+                // second connection forever.
                 std::thread::spawn(move || serve(&stream, &file, &size, &seen));
             }
         });
@@ -236,17 +244,18 @@ impl FileStub {
         }
     }
 
-    /// A client pointed at it, with no retries to confuse the record.
+    /// A client that points at the stub, with no retries, which make the record
+    /// unclear.
     fn client(&self) -> Client {
         Client::new(&format!("http://{}", self.address)).with_retries(RetryPolicy::none())
     }
 
-    /// Everything served so far, headers and all.
+    /// Each request that the stub served, with its headers.
     fn heads(&self) -> Vec<String> {
         self.heads.lock().expect("not poisoned").clone()
     }
 
-    /// The request line of everything served so far.
+    /// The request line of each request that the stub served.
     fn request_lines(&self) -> Vec<String> {
         self.heads()
             .iter()
@@ -254,20 +263,21 @@ impl FileStub {
             .collect()
     }
 
-    /// How many connections the client opened to ask what it asked.
+    /// The number of connections that the client opened for its requests.
     fn connections(&self) -> usize {
         *self.connections.lock().expect("not poisoned")
     }
 }
 
-/// Answers requests on one connection until the client hangs up.
+/// Answers requests on one connection until the client closes it.
 fn serve(
     stream: &TcpStream,
     file: &[u8],
     size: &(&'static str, String),
     seen: &Mutex<Vec<String>>,
 ) {
-    // A pooled connection never used again must not hold a thread forever.
+    // A pooled connection that the client does not use again must not hold a
+    // thread forever.
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("sets a timeout");
@@ -293,7 +303,7 @@ fn serve(
     }
 }
 
-/// One request head off the wire, body drained, or `None` at the end.
+/// One request head from the wire, with its body drained, or `None` at the end.
 fn read_request(reader: &mut BufReader<TcpStream>) -> Option<String> {
     let mut head = String::new();
     loop {
@@ -305,7 +315,7 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<String> {
         }
     }
 
-    // A request is fully sent only once its body has been read.
+    // A request is fully sent only after the stub read its body.
     if let Some(length) = header(&head, "content-length").and_then(|v| v.parse().ok()) {
         let mut body = vec![0_u8; length];
         reader.read_exact(&mut body).ok()?;
@@ -319,7 +329,8 @@ fn parameters(head: &str) -> String {
     header(head, "x-yt-parameters").unwrap_or_default()
 }
 
-/// One header of a request, matched case-insensitively as HTTP says it is.
+/// One header of a request. The comparison of names ignores the case, as in
+/// HTTP.
 fn header(head: &str, name: &str) -> Option<String> {
     head.lines()
         .find(|line| {

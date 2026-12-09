@@ -1,10 +1,10 @@
-//! Outside this crate, a struct expression of a `#[non_exhaustive]` struct
-//! variant does not compile. Each case is a `compile_fail` doctest, which
-//! rustdoc compiles as another crate, so a case that compiles fails the test.
-//! Each names every field, so the attribute is all that stops it. A case
-//! whose field list no longer matches the variant fails to compile for
-//! that reason and still passes, so the lists are kept in step with the
-//! source.
+//! In a crate that uses this crate, a struct expression of a
+//! `#[non_exhaustive]` struct variant does not compile. Each case is a
+//! `compile_fail` doctest, which rustdoc compiles as a different crate. Thus
+//! a case that compiles fails the test. Each case names each field, thus only
+//! the attribute stops the case. A case with a field list that does not agree
+//! with the variant does not compile for that cause, and the test passes.
+//! Thus the lists must stay the same as the source.
 
 macro_rules! cannot_build {
     ($($variant:ident: $expression:literal;)*) => {$(

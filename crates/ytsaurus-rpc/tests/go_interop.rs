@@ -1,17 +1,18 @@
-//! The row wire format and CRC-64, checked against the Go SDK's bytes.
+//! The row wire format and CRC-64, compared with the bytes of the Go SDK.
 //!
-//! The vectors in `tests/rpc-go-interop/` are **produced** by the reference
-//! implementation, not written by hand: a Go program pinned to yt/go v0.0.33
-//! encodes each rowset and dumps the bytes. That is the same arrangement
-//! `tests/skiff-go-interop/` uses, and it exists because a binary format
-//! checked only against our own reading of the specification is checked
-//! against itself.
+//! The reference implementation **makes** the vectors in
+//! `tests/rpc-go-interop/`, and no person writes them by hand. A Go program
+//! that is pinned to yt/go v0.0.33 encodes each rowset and writes the bytes.
+//! `tests/skiff-go-interop/` uses the same arrangement. Without it, a binary
+//! format has a check only against the reading of the specification by this
+//! project, and that is a check against itself.
 //!
-//! Regenerate them with `cd tests/rpc-go-interop && go test ./...`.
+//! `cd tests/rpc-go-interop && go test ./...` makes the vectors again.
 //!
-//! Both directions are checked for each vector: our encoder must produce the
-//! reference bytes, and our decoder must read them back to the values they
-//! encode. Encoding alone would miss a decoder that is wrong in the same way.
+//! Each vector has a check in the two directions. The encoder of this crate
+//! must give the reference bytes, and the decoder must read them and give the
+//! values that they encode. A check of the encoding alone does not find a
+//! decoder that has the same error as the encoder.
 
 use std::path::PathBuf;
 
@@ -23,7 +24,8 @@ fn vectors_directory() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/rpc-go-interop")
 }
 
-/// Reads one `.hex` vector, ignoring the `#` comment lines the generator writes.
+/// Reads one `.hex` vector and ignores the `#` comment lines that the
+/// generator writes.
 fn read_vector(name: &str) -> Bytes {
     let path = vectors_directory().join(format!("{name}.hex"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
@@ -51,10 +53,10 @@ fn string(id: u16, text: &str) -> UnversionedValue {
     UnversionedValue::new(id, Value::String(Bytes::copy_from_slice(text.as_bytes())))
 }
 
-/// The rowsets in `go_test.go`, rebuilt with this crate's types.
+/// The rowsets in `go_test.go`, made again with the types of this crate.
 ///
-/// Kept in the same order and under the same names, so a mismatch names the Go
-/// case that disagrees.
+/// They have the same sequence and the same names. Thus a difference names
+/// the Go case that disagrees.
 fn cases() -> Vec<(&'static str, Vec<MaybeRow>)> {
     vec![
         ("rowset_empty", vec![]),
@@ -155,10 +157,11 @@ fn the_decoder_reads_the_go_sdk_bytes() {
     }
 }
 
-/// The null row must survive a trip through the reference bytes as a null row.
+/// The null row must stay a null row after a round trip through the reference
+/// bytes.
 ///
-/// It is the one distinction a lookup depends on — a key with no row — and the
-/// easiest to flatten into an empty row by accident.
+/// A lookup uses this one difference, a key with no row. It is also the
+/// difference that is easiest to change into an empty row by accident.
 #[test]
 fn the_null_row_survives_the_reference_bytes() {
     let decoded = wire::decode_rowset(&read_vector("rowset_null_and_empty_rows")).unwrap();

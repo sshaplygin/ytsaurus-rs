@@ -7,9 +7,9 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-/// Wrapper that pairs a value of type `T` with its associated YSON attributes of type `A`
+/// A wrapper that puts a value of type `T` together with its YSON attributes of type `A`.
 ///
-/// Any value can have optional map of attributes
+/// Each value can have an optional map of attributes.
 ///
 /// # Examples
 ///
@@ -34,9 +34,9 @@ use std::{
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WithAttributes<T, A> {
-    /// The attributes associated with the value.
+    /// The attributes of the value.
     pub attributes: A,
-    /// Data content of the YSON node.
+    /// The data content of the YSON node.
     pub value: T,
 }
 

@@ -1,15 +1,16 @@
-//! Custom job statistics: numbers a job reports for the operation to aggregate.
+//! Custom statistics: numbers that a job reports and the operation aggregates.
 //!
-//! The system already measures a job from the outside — CPU, memory, rows in
-//! and out. What it cannot see is anything about the *work*: how many rows were
-//! rejected, how long loading a dictionary took, how many lookups missed. Those
-//! are custom statistics, and this is how a job sends them.
+//! The system measures a job from its external values: CPU, memory, input
+//! rows and output rows. The system cannot measure the work of the job.
+//! Examples are the number of rejected rows, the time to load a dictionary
+//! and the number of lookups that found nothing. These numbers are custom
+//! statistics, and this module is how a job sends them.
 //!
-//! A job writes them to **file descriptor 5**, which YTsaurus reserves for the
-//! purpose, as a YSON list fragment containing one map. The reference
-//! implementation is the Python wrapper's `write_statistics`. The cluster
-//! aggregates them across jobs and files them under `custom` in the operation's
-//! `job_statistics`.
+//! A job writes custom statistics to file descriptor 5, which YTsaurus keeps
+//! for them. The data is a YSON list fragment that contains one map.
+//! The reference implementation is `write_statistics` of the Python wrapper.
+//! The cluster aggregates the statistics of all the jobs and puts them in
+//! `custom` in the `job_statistics` of the operation.
 //!
 //! ```no_run
 //! use ytsaurus_job::JobStatistics;
@@ -27,8 +28,9 @@
 //! # }
 //! ```
 //!
-//! **A job may report at most 128 of them**, so `set` and `add` refuse a 129th
-//! name rather than letting the cluster reject the lot.
+//! **A job can report a maximum of 128 custom statistics.** Thus `set` and
+//! `add` do not accept a 129th name. Without this limit in `set` and `add`,
+//! the cluster rejects all the statistics of the job.
 //!
 //! Reference:
 //! <https://ytsaurus.tech/docs/en/user-guide/problems/jobstatistics>
@@ -38,17 +40,17 @@ use std::io::Write;
 
 use crate::error::{JobError, Result};
 
-/// The descriptor YTsaurus reserves for user statistics.
+/// The descriptor that YTsaurus keeps for custom statistics.
 const STATISTICS_FD: i32 = 5;
 
-/// How many distinct statistics one job may report.
+/// The number of different statistics that one job can report.
 const MAX_STATISTICS: usize = 128;
 
-/// Numbers a job reports about its own work.
+/// Numbers that a job reports about its own work.
 ///
-/// Values accumulate in memory and are written once, by [`JobStatistics::finish`]
-/// — the cluster has no defined behaviour for the same name arriving twice, so
-/// this never sends it twice.
+/// This type keeps the values in memory, and [`JobStatistics::finish`] writes
+/// them one time. The cluster has no defined behavior for a name that comes
+/// two times, and thus this type does not send a name two times.
 #[derive(Debug, Default)]
 pub struct JobStatistics {
     values: BTreeMap<String, i64>,
@@ -62,12 +64,12 @@ impl JobStatistics {
         Self::default()
     }
 
-    /// Sets `name` to `value`, replacing whatever it held.
+    /// Sets `name` to `value` and replaces the value that it had.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::TooManyStatistics`] if this is a new name and the
-    /// job already reports 128.
+    /// Returns [`JobError::TooManyStatistics`] if this name is new and the job
+    /// reports 128 names.
     pub fn set(&mut self, name: impl Into<String>, value: i64) -> Result<()> {
         let name = name.into();
         self.reserve(&name)?;
@@ -75,14 +77,15 @@ impl JobStatistics {
         Ok(())
     }
 
-    /// Adds `delta` to `name`, starting from zero.
+    /// Adds `delta` to `name`. A new name starts from zero.
     ///
-    /// This is the counter case: call it per row and report the total once.
+    /// This method is for a counter: the job calls it for each row and reports
+    /// the total one time.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::TooManyStatistics`] if this is a new name and the
-    /// job already reports 128.
+    /// Returns [`JobError::TooManyStatistics`] if this name is new and the job
+    /// reports 128 names.
     pub fn add(&mut self, name: impl Into<String>, delta: i64) -> Result<()> {
         let name = name.into();
         self.reserve(&name)?;
@@ -91,35 +94,37 @@ impl JobStatistics {
         Ok(())
     }
 
-    /// What `name` currently holds, before it is sent.
+    /// The value that `name` has at this time, before the job sends it.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<i64> {
         self.values.get(name).copied()
     }
 
-    /// How many distinct statistics are set.
+    /// The number of different statistics that are set.
     #[must_use]
     pub fn len(&self) -> usize {
         self.values.len()
     }
 
-    /// Whether nothing has been recorded.
+    /// Returns `true` if the job recorded nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
-    /// Sends everything recorded so far to the cluster.
+    /// Sends all the recorded statistics to the cluster.
     ///
-    /// Outside a job this does nothing but say so on stderr. That is not
-    /// timidity: descriptor 5 belongs to YTsaurus only inside a job, and in a
-    /// launcher — which, with the one-binary pattern, is the same program —
-    /// it is as likely to be an open socket to the cluster as to be nothing at
-    /// all. Writing YSON into that would be worse than losing a statistic.
+    /// When the process is not a job, this method sends nothing and tells that
+    /// on stderr. Descriptor 5 belongs to YTsaurus only in a job. With the
+    /// pattern for one binary, the launcher is the same program. In a
+    /// launcher, descriptor 5 is possibly an open socket to the cluster and
+    /// possibly nothing. A write of YSON into that descriptor is worse than a
+    /// statistic that the cluster does not get.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError`] if the statistics cannot be encoded or written.
+    /// Returns [`JobError`] if the method cannot encode or write the
+    /// statistics.
     pub fn finish(&mut self) -> Result<()> {
         if self.finished || self.values.is_empty() {
             return Ok(());
@@ -138,7 +143,7 @@ impl JobStatistics {
         write_to_statistics_fd(&encoded)
     }
 
-    /// The bytes a job puts on descriptor 5: one map, as a list fragment.
+    /// The bytes that a job puts on descriptor 5: one map, as a list fragment.
     fn encode(&self) -> Result<Vec<u8>> {
         let map = ytsaurus_yson::YsonValue {
             attributes: None,
@@ -158,9 +163,9 @@ impl JobStatistics {
             ),
         };
 
-        // Text, not binary: this is the format the reference implementation
-        // sends, and descriptor 5 carries no format negotiation to say
-        // otherwise.
+        // Text YSON, not binary YSON: the reference implementation sends this
+        // format, and descriptor 5 has no format negotiation that can select
+        // a different one.
         let mut encoded =
             ytsaurus_yson::to_vec(&map, ytsaurus_yson::YsonFormat::Text).map_err(|e| {
                 JobError::Statistics {
@@ -172,7 +177,8 @@ impl JobStatistics {
         Ok(encoded)
     }
 
-    /// Refuses a new name once the job's allowance is used up.
+    /// Does not accept a new name when the job has the maximum number of
+    /// names.
     fn reserve(&self, name: &str) -> Result<()> {
         if self.values.len() >= MAX_STATISTICS && !self.values.contains_key(name) {
             return Err(JobError::TooManyStatistics {
@@ -185,8 +191,9 @@ impl JobStatistics {
 }
 
 impl Drop for JobStatistics {
-    /// Last-ditch send, so statistics are not silently lost when `finish` was
-    /// forgotten. It cannot report a failure, which is why `finish` exists.
+    /// The last try to send. Without it, the statistics go away with no error
+    /// when the caller did not call `finish`. `drop` cannot report an error,
+    /// and that is the cause for `finish`.
     fn drop(&mut self) {
         if self.finished || self.values.is_empty() {
             return;
@@ -197,17 +204,17 @@ impl Drop for JobStatistics {
     }
 }
 
-/// Writes to descriptor 5 without taking ownership of it.
+/// Writes to descriptor 5 and does not get ownership of it.
 ///
-/// The descriptor belongs to the job proxy: closing it — which dropping a
-/// `File` would do — would take the statistics channel with it, exactly as
-/// with the output tables.
+/// The descriptor belongs to the job proxy. The drop of a `File` closes the
+/// descriptor, and that closes the statistics channel, the same as for the
+/// output tables.
 fn write_to_statistics_fd(bytes: &[u8]) -> Result<()> {
     use std::mem::ManuallyDrop;
     use std::os::fd::FromRawFd;
 
-    // SAFETY: descriptor 5 is opened by the job proxy for this purpose, and
-    // `ManuallyDrop` keeps this from closing it.
+    // SAFETY: the job proxy opens descriptor 5 for the statistics, and
+    // `ManuallyDrop` prevents a close of the descriptor by this code.
     let mut file = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(STATISTICS_FD) });
 
     file.write_all(bytes)
@@ -249,7 +256,8 @@ mod tests {
             stats.add(format!("stat_{i}"), 1).unwrap();
         }
 
-        // An existing name still works — the limit is on names, not on writes.
+        // A name that the job has continues to operate. The limit is on
+        // names, not on writes.
         stats.add("stat_0", 1).unwrap();
         assert_eq!(stats.get("stat_0"), Some(2));
 
@@ -266,8 +274,8 @@ mod tests {
 
         let encoded = String::from_utf8(stats.encode().unwrap()).unwrap();
 
-        // Keys sort, which is what a BTreeMap gives and what makes this
-        // assertion stable.
+        // The keys are sorted, because a BTreeMap gives them sorted. This
+        // makes the assertion stable.
         assert_eq!(encoded, r#"{bytes=4096;"rows/rejected"=7};"#);
     }
 
@@ -275,7 +283,7 @@ mod tests {
     fn nothing_is_encoded_for_no_statistics() {
         let mut stats = JobStatistics::new();
         assert!(stats.is_empty());
-        // No descriptor is touched, which is what makes this safe to call in a
+        // The call does not use a descriptor. Thus it is safe to call in a
         // job that recorded nothing.
         stats.finish().unwrap();
     }

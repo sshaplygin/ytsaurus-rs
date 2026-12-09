@@ -1,14 +1,15 @@
-//! End-to-end test of the `counted` worker's statistics, minus the cluster.
+//! End-to-end test of the statistics of the `counted` worker, without the
+//! cluster.
 //!
-//! Runs the **actual compiled worker** with the descriptor layout YTsaurus
-//! gives a job — input on fd 0, output table 0 on fd 1, and **statistics on fd
-//! 5** — and checks what lands on each. The statistics channel is the point:
-//! it is a real descriptor the job writes YSON into, and nothing else in the
-//! test suite would notice if the format drifted.
+//! This test runs the actual compiled worker with the descriptor layout that
+//! YTsaurus gives a job. Input is on fd 0, output table 0 on fd 1, and
+//! statistics on fd 5. The test examines the data on each descriptor. The
+//! statistics channel is the important part. It is an actual descriptor into
+//! which the job writes YSON, and no other test finds a change of the format.
 //!
-//! `YT_JOB_ID` is set because the writer refuses to touch descriptor 5 outside
-//! a job. In a launcher, fd 5 is as likely to be an open socket as to be
-//! nothing at all.
+//! The test sets `YT_JOB_ID` because the writer does not use descriptor 5 if
+//! it is not in a job. In a launcher, fd 5 is possibly an open socket and
+//! possibly nothing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +19,7 @@ use ytsaurus_yson::{YsonFormat, to_vec};
 
 mod common;
 
-/// A scratch directory that cleans up after itself.
+/// A temporary directory. `Drop` deletes it.
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -55,7 +56,7 @@ struct Rejected {
     count: i64,
 }
 
-/// Three rows with a `key`, two without.
+/// Three rows with a `key`, and two rows without a `key`.
 fn input() -> Vec<u8> {
     let mut out = Vec::new();
     for (i, key) in ["a", "b", "c"].iter().enumerate() {
@@ -78,7 +79,7 @@ fn input() -> Vec<u8> {
     out
 }
 
-/// Runs the worker the way the cluster does, including descriptor 5.
+/// Runs the worker as the cluster does, with descriptor 5.
 fn run(dir: &TempDir, input_path: &Path) -> (Vec<u8>, String) {
     let output = dir.join("table0.bin");
     let statistics = dir.join("statistics.yson");
@@ -94,7 +95,7 @@ fn run(dir: &TempDir, input_path: &Path) -> (Vec<u8>, String) {
     let result = Command::new("bash")
         .arg("-c")
         .arg(&script)
-        // The worker only writes statistics when it believes it is a job.
+        // The worker writes statistics only when it finds that it is a job.
         .env("YT_JOB_ID", "0-0-0-1")
         .output()
         .unwrap_or_else(|e| panic!("failed to run: {script}\n{e}"));
@@ -111,10 +112,10 @@ fn run(dir: &TempDir, input_path: &Path) -> (Vec<u8>, String) {
     )
 }
 
-/// Counts records in a binary YSON list fragment.
+/// Counts the records in a binary YSON list fragment.
 ///
-/// By scanning, not by counting `;` bytes: a `;` inside an encoded value is
-/// data, and counting those is how a test convinces itself of the wrong number.
+/// It uses `scan_value` and does not count `;` bytes. A `;` in an encoded
+/// value is data, and a count of those bytes gives an incorrect number.
 fn count_rows(mut data: &[u8]) -> usize {
     use ytsaurus_yson::{Scan, scan::scan_value};
 
@@ -144,10 +145,11 @@ fn statistics_reach_descriptor_five() {
 
     let (table, statistics) = run(&dir, &input_path);
 
-    // A YSON list fragment holding one map, which is the format the reference
-    // implementation sends. The byte count is derived rather than written out:
-    // every row of the fixture minus the five `;` separators, which belong to
-    // the fragment and not to any row.
+    // A YSON list fragment with one map, which is the format that the
+    // reference implementation sends. The test calculates the byte count and
+    // does not write it as a constant. The count is all rows of the fixture
+    // minus the five `;` separators, which are part of the fragment and not
+    // of a row.
     let row_bytes = input().len() - 5;
     assert_eq!(
         statistics.trim_end(),
@@ -155,7 +157,7 @@ fn statistics_reach_descriptor_five() {
         "statistics on fd 5"
     );
 
-    // And the job did its actual work: two rows dropped, three kept.
+    // The job also did its actual work: it discarded two rows and kept three.
     assert_eq!(count_rows(&table), 3, "only rows with a key are written");
 }
 

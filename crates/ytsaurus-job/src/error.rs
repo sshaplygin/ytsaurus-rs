@@ -1,236 +1,243 @@
-//! Errors a job can fail with.
+//! Errors that a job can fail with.
 
 use thiserror::Error;
 use ytsaurus_skiff::CodecError;
 use ytsaurus_yson::YsonError;
 
-/// Shorthand for a job result.
+/// A short name for the result of a job.
 pub type Result<T, E = JobError> = std::result::Result<T, E>;
 
-/// Something went wrong reading input or writing output.
+/// An error that occurred when the job read input or wrote output.
 ///
-/// Every variant is fatal to the job. YTsaurus judges a job by its exit code,
-/// so the right response is to report the error on stderr — where the operation
-/// UI shows it — and exit non-zero. [`crate::run`] does that for you.
+/// After each variant, the job cannot continue. YTsaurus uses the exit code to
+/// find if a job failed. Thus the correct response is to report the error on
+/// stderr, where the operation UI shows it, and to exit with a non-zero
+/// status. [`crate::run`] does that for you.
 ///
-/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
-/// `..`: variants and fields may be added.
+/// A `match` on it must have a `_` arm, and a pattern on a struct variant must
+/// have `..`. A subsequent version can add variants and fields.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum JobError {
-    /// Reading the input stream failed.
+    /// The job could not read the input stream.
     #[error("reading job input: {0}")]
     Read(#[source] std::io::Error),
 
-    /// Writing to an output table failed.
+    /// The job could not write to an output table.
     ///
-    /// Treated as fatal: a partial write means the output table would be
-    /// missing rows, and silently producing a truncated table is worse than
-    /// failing the job.
+    /// After this error, the job cannot continue. After a partial write, the
+    /// output table does not have all its rows. A truncated table with no
+    /// error is worse than a failed job.
     #[error("writing to output table {table}: {source}")]
     #[non_exhaustive]
     Write {
-        /// Index of the output table that failed.
+        /// The index of the output table that the job could not write to.
         table: usize,
-        /// The underlying I/O error.
+        /// The I/O error that was the cause.
         #[source]
         source: std::io::Error,
     },
 
-    /// The input was not valid YSON.
+    /// The input was not correct YSON.
     #[error("invalid YSON at byte {offset} of the input stream: {source}")]
     #[non_exhaustive]
     Yson {
-        /// Offset of the failing record from the start of the stream.
+        /// The offset of the incorrect record from the start of the stream.
         offset: u64,
-        /// The underlying parse error.
+        /// The parse error that was the cause.
         #[source]
         source: YsonError,
     },
 
-    /// The stream ended part-way through a record.
+    /// The stream ended before the end of a record.
     #[error(
         "input stream ended {buffered} bytes into an incomplete record at byte {offset}; \
          the job was most likely killed or the upstream writer failed"
     )]
     #[non_exhaustive]
     TruncatedRecord {
-        /// Offset of the incomplete record from the start of the stream.
+        /// The offset of the incomplete record from the start of the stream.
         offset: u64,
-        /// How many bytes of it had arrived.
+        /// The number of bytes of the record that the reader got.
         buffered: usize,
     },
 
-    /// A single record was larger than the reader is willing to buffer.
+    /// One record was larger than the limit of the reader buffer.
     ///
-    /// Because a record must be contiguous in memory to be parsed, an
-    /// implausibly large length prefix in corrupt input would otherwise be an
-    /// out-of-memory abort. See [`crate::JobReader::with_max_record_bytes`].
+    /// The parser must have a full record in one contiguous block of memory.
+    /// Without the limit, an incorrect, very large length prefix in corrupt
+    /// input causes an out-of-memory abort (refer to
+    /// [`crate::JobReader::with_max_record_bytes`]).
     #[error(
         "record at byte {offset} needs more than the {limit} byte buffer limit; \
          raise it with JobReader::with_max_record_bytes if the data is genuinely this wide"
     )]
     #[non_exhaustive]
     RecordTooLarge {
-        /// Offset of the oversized record from the start of the stream.
+        /// The offset of the record that is too large, from the start of the
+        /// stream.
         offset: u64,
-        /// The configured limit, in bytes.
+        /// The limit that is set, in bytes.
         limit: usize,
     },
 
-    /// A control record carried an attribute value of the wrong type.
+    /// A control record had an attribute value of the incorrect type.
     #[error("malformed control record at byte {offset}: {reason}")]
     #[non_exhaustive]
     BadControlRecord {
         /// Offset of the control record from the start of the stream.
         offset: u64,
-        /// What was wrong with it.
+        /// What was incorrect in the control record.
         reason: String,
     },
 
-    /// The Skiff stream could not be framed or decoded.
+    /// The framing or the decoding of the Skiff stream gave an error.
     #[error("invalid Skiff job stream: {0}")]
     Skiff(#[source] CodecError),
 
-    /// The operation's Skiff schema put system fields in an invalid layout.
+    /// The Skiff schema of the operation had system fields in an incorrect
+    /// layout.
     #[error("invalid Skiff system schema for table {table}: {reason}")]
     #[non_exhaustive]
     BadSkiffSchema {
-        /// The input-table schema that is malformed.
+        /// The input table that has the incorrect schema.
         table: usize,
-        /// What violates the job-format rules.
+        /// What does not obey the rules of the job format.
         reason: String,
     },
 
-    /// A Skiff system field carried a value that does not have its prescribed shape.
+    /// A Skiff system field had a value that does not have the specified form.
     #[error("malformed Skiff {column} field for table {table}: {reason}")]
     #[non_exhaustive]
     BadSkiffControl {
-        /// The input table that supplied the bad row.
+        /// The input table that supplied the incorrect row.
         table: usize,
-        /// The system field name.
+        /// The name of the system field.
         column: &'static str,
-        /// What is malformed about its value.
+        /// What is incorrect in its value.
         reason: String,
     },
 
-    /// The number of Skiff output descriptors did not match the format's table schemas.
+    /// The number of Skiff output descriptors was not the same as the number
+    /// of table schemas in the format.
     #[error("Skiff output has {sinks} descriptor(s), but its format has {schemas} table schema(s)")]
     #[non_exhaustive]
     SkiffOutputSchemaCount {
-        /// Number of output descriptors supplied by the caller.
+        /// The number of output descriptors that the caller supplied.
         sinks: usize,
-        /// Number of schemas supplied by the output format.
+        /// The number of schemas that the output format supplied.
         schemas: usize,
     },
 
-    /// Writing or flushing a Skiff output table failed.
+    /// The job could not write or flush a Skiff output table.
     #[error("writing Skiff output table {table}: {source}")]
     #[non_exhaustive]
     SkiffWrite {
-        /// The output table that failed.
+        /// The output table that the job could not write or flush.
         table: usize,
-        /// The framing, validation, or I/O failure.
+        /// The framing, validation or I/O error.
         #[source]
         source: CodecError,
     },
 
-    /// This version of the worker runtime does not know a future
+    /// This version of the worker runtime does not know a
     /// [`ytsaurus_format::DataFormat`] or [`ytsaurus_yson::YsonFormat`] variant
-    /// yet.
+    /// that a subsequent version added.
     #[error("this ytsaurus-job version does not support the selected data format")]
     UnsupportedDataFormat,
 
-    /// A row's representation did not match the writer's selected format.
+    /// The representation of a row did not agree with the format that the
+    /// writer selected.
     #[error("cannot write a {row} row through a {writer} output")]
     #[non_exhaustive]
     WorkerRowFormatMismatch {
-        /// Format selected by the writer.
+        /// The format that the writer selected.
         writer: &'static str,
-        /// Representation supplied by the caller.
+        /// The representation that the caller supplied.
         row: &'static str,
     },
 
-    /// A row was written to an output table the job does not have.
+    /// The caller wrote a row to an output table that the job does not have.
     #[error(
         "output table {index} does not exist; this job has {count} output table(s){}",
         known_tables(.names)
     )]
     #[non_exhaustive]
     UnknownTable {
-        /// The index that was asked for.
+        /// The index that the caller gave.
         index: usize,
-        /// How many output tables the job actually has.
+        /// The number of output tables that the job has.
         count: usize,
-        /// Declared table names, when the writer was built with
-        /// [`crate::JobWriter::named`]. Turns a bare index into something the
-        /// reader of the error can act on.
+        /// The declared table names, when [`crate::JobWriter::named`] made the
+        /// writer. The names tell the reader of the error more than an index
+        /// only.
         names: Vec<String>,
     },
 
-    /// Serializing a row failed.
+    /// The writer could not serialize a row.
     #[error("serializing a row for output table {table}: {source}")]
     #[non_exhaustive]
     Serialize {
-        /// Index of the destination output table.
+        /// The index of the output table that the row was for.
         table: usize,
-        /// The underlying serialization error.
+        /// The serialization error that was the cause.
         #[source]
         source: YsonError,
     },
 
-    /// More custom statistics than a job is allowed to report.
+    /// The job has more custom statistics than a job can report.
     ///
-    /// The limit is on distinct names, not on writes: adding to one already
-    /// recorded is always fine.
+    /// The limit is on the number of different names, not on the number of
+    /// writes. A write to a name that the job has is always permitted.
     #[error(
         "this job already reports {limit} custom statistics, which is the limit; \
          {name:?} would be one too many"
     )]
     #[non_exhaustive]
     TooManyStatistics {
-        /// The cluster's limit.
+        /// The limit of the cluster.
         limit: usize,
-        /// The name that did not fit.
+        /// The name that the limit did not permit.
         name: String,
     },
 
-    /// Sending custom statistics failed.
+    /// The job could not send custom statistics.
     ///
-    /// Separate from [`JobError::Write`] because descriptor 5 is not an output
-    /// table, and reporting it as "output table 5" would send the reader
-    /// looking for a table that does not exist.
+    /// This variant is different from [`JobError::Write`] because descriptor 5
+    /// is not an output table. A report of "output table 5" sends the reader
+    /// to a table that the job does not have.
     #[error("sending custom job statistics: {reason}")]
     #[non_exhaustive]
     Statistics {
-        /// What went wrong.
+        /// The cause of the error.
         reason: String,
     },
 
-    /// A row was written after [`crate::JobWriter::finish`].
+    /// The caller wrote a row after [`crate::JobWriter::finish`].
     ///
-    /// `finish` is the writer's end: a row accepted after it would sit in the
-    /// buffer and vanish when the job exits — a short table under exit code
-    /// zero, the exact outcome `finish` exists to rule out. Refusing the row
-    /// makes the bug the caller's to see instead of the table's to carry.
+    /// `finish` is the end of the writer. A row that the writer accepts after
+    /// `finish` stays in the buffer and goes away when the job exits. The
+    /// result is a short table with exit code zero, which is the result that
+    /// `finish` prevents. The writer does not accept the row, and thus the
+    /// caller sees the defect and the table is not short.
     #[error(
         "row for output table {table} written after finish(); \
          finish() must be the last thing a job does with its writer"
     )]
     #[non_exhaustive]
     WriteAfterFinish {
-        /// Index of the output table the late row was meant for.
+        /// The index of the output table that the late row was for.
         table: usize,
     },
 }
 
 impl JobError {
-    /// A short, stable name for what went wrong.
+    /// A short, stable name for the error.
     ///
-    /// Formatting a `JobError` allocates and produces a message that may change
-    /// between versions. A job that quarantines bad rows wants neither: it wants
-    /// a cheap, stable value to put in a `reason` column so the rejects table
-    /// can be grouped and counted.
+    /// The display format of a `JobError` allocates memory, and its message
+    /// can change between versions. A job that moves incorrect rows to
+    /// quarantine wants a low-cost, stable value for a `reason` column. With
+    /// that column, you can group and count the rows of the rejects table.
     ///
     /// ```
     /// # use ytsaurus_job::JobError;
@@ -263,11 +270,13 @@ impl JobError {
         }
     }
 
-    /// Whether this error is about one bad row rather than the stream itself.
+    /// Returns `true` if this error is about one incorrect row and not about
+    /// the stream.
     ///
-    /// A job that quarantines bad rows should keep going for these and stop for
-    /// the rest: a truncated stream or a failed write means every subsequent row
-    /// is suspect, and carrying on would quietly produce a short output table.
+    /// A job that moves incorrect rows to quarantine must continue for these
+    /// errors and stop for all the others. After a truncated stream or a
+    /// failed write, each subsequent row is possibly incorrect. If the job
+    /// continues, it makes a short output table and gives no error.
     ///
     /// ```
     /// # use ytsaurus_job::JobError;
@@ -297,19 +306,20 @@ impl JobError {
             | JobError::UnsupportedDataFormat
             | JobError::WorkerRowFormatMismatch { .. }
             | JobError::UnknownTable { .. }
-            // Neither is about a row: one says the job asked for more
-            // statistics than it may have, the other that reporting them
-            // failed. Quarantining a row would not help either.
+            // These two are not about a row. The first tells that the job
+            // asked for more statistics than it can have. The second tells
+            // that the job could not report them. A row in quarantine does
+            // not help the first or the second.
             | JobError::TooManyStatistics { .. }
             | JobError::Statistics { .. }
-            // A program-order bug, not a data problem: every later row
-            // would be refused the same way.
+            // A defect in the sequence of the program, not a data problem:
+            // the writer also refuses each subsequent row.
             | JobError::WriteAfterFinish { .. } => false,
         }
     }
 }
 
-/// Renders declared table names for [`JobError::UnknownTable`].
+/// Renders the declared table names for [`JobError::UnknownTable`].
 fn known_tables(names: &[String]) -> String {
     if names.is_empty() {
         String::new()

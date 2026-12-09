@@ -1,10 +1,15 @@
-//! End-to-end test of the `sessionize` pilot, driving the real binaries.
+//! End-to-end test of the `sessionize` pilot, with the actual binaries.
 //!
-//! Runs map and reduce as the cluster does — input on fd 0, table 0 on fd 1,
-//! table 1 on fd 4 — with the shuffle simulated in between. The point is to put
-//! the runtime under a production-shaped load: wide mixed-type rows, non-UTF-8
-//! byte columns, two output tables per phase, a reduce over a realistic key, and
-//! input that is deliberately part-corrupt.
+//! This test runs map and reduce as the cluster does: input on fd 0, table 0
+//! on fd 1, table 1 on fd 4. A simulated shuffle is between the two phases.
+//! Its function is to put on the runtime a load that is almost the same as
+//! production. The load has these properties:
+//!
+//! - Wide rows with mixed types.
+//! - Byte columns that are not UTF-8.
+//! - Two output tables for each phase.
+//! - A reduce on a realistic key.
+//! - Input that is partly corrupt by design.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,12 +23,12 @@ const MINUTE_US: i64 = 60 * 1_000_000;
 
 /// Epoch microseconds for 2026-01-01T00:00:00Z.
 ///
-/// Fixtures are offset from a realistic instant rather than from zero: the
-/// validator rejects a non-positive timestamp, so minute 0 would be quarantined
-/// and the test would be measuring the wrong thing.
+/// The fixtures count from a realistic instant and not from zero. The
+/// validator rejects a timestamp that is not positive. With zero, minute 0
+/// goes to quarantine and the test measures an incorrect item.
 const BASE_US: i64 = 1_767_225_600 * 1_000_000;
 
-// ------------------------------------------------------------ YSON building
+// ------------------------------------------------------------- YSON helpers
 
 fn uvarint(mut v: u64, out: &mut Vec<u8>) {
     while v >= 0x80 {
@@ -53,7 +58,7 @@ fn u64v(v: u64, out: &mut Vec<u8>) {
     uvarint(v, out);
 }
 
-/// A column value, so rows can be built declaratively.
+/// A column value. With it, a test declares a row as a list of columns.
 enum V<'a> {
     Bytes(&'a [u8]),
     Int(i64),
@@ -166,19 +171,19 @@ impl Drop for TempDir {
     }
 }
 
-/// Runs one phase with the real descriptor layout, returning (table0, table1).
+/// Runs one phase with the actual descriptor layout. Returns (table0, table1).
 fn run_phase(mode: &str, input: &[u8], tag: &str) -> (Vec<u8>, Vec<u8>) {
     let (table0, table1, _) = run_phase_logged(mode, input, tag);
     (table0, table1)
 }
 
-/// As [`run_phase`], and the mode's stderr besides.
+/// As [`run_phase`], and also returns the stderr of the mode.
 ///
-/// The depth modes of the format comparison report what they kept and dropped
-/// there and nowhere else: they write one output table, so a rejected row leaves
-/// no trace in the tables at all. A test that cannot read the counters cannot
-/// tell "rejected the row" from "rejected the row and wrote it anyway", which is
-/// exactly the difference `carried` exists to make.
+/// The depth modes of the format comparison give the numbers of kept rows and
+/// discarded rows only on stderr. They write one output table, thus a rejected
+/// row is not in the tables. A test that cannot read the counters cannot tell
+/// "rejected the row" from "rejected the row and wrote it anyway". `carried`
+/// makes that difference.
 fn run_phase_logged(mode: &str, input: &[u8], tag: &str) -> (Vec<u8>, Vec<u8>, String) {
     let dir = TempDir::new(tag);
     let stdin_path = dir.join("in.bin");
@@ -214,7 +219,8 @@ fn run_phase_logged(mode: &str, input: &[u8], tag: &str) -> (Vec<u8>, Vec<u8>, S
     )
 }
 
-/// Stands in for the cluster shuffle: sort by `user_id`, insert key switches.
+/// Replaces the cluster shuffle: it sorts by `user_id` and adds the key
+/// switches.
 fn shuffle(mapper_output: &[u8]) -> Vec<u8> {
     let mut rows: Vec<(Vec<u8>, i64, Vec<u8>)> = split_records(mapper_output)
         .into_iter()
@@ -245,7 +251,7 @@ fn shuffle(mapper_output: &[u8]) -> Vec<u8> {
 
 // ------------------------------------------------------------------ fixtures
 
-/// A well-formed event. `user_agent` is deliberately not valid UTF-8.
+/// A well-formed event. `user_agent` is not UTF-8, by design.
 fn event(user: &[u8], ts_minutes: i64, url: &[u8], status: i64) -> Vec<u8> {
     row(&[
         (b"user_id", V::Bytes(user)),
@@ -264,7 +270,7 @@ fn event(user: &[u8], ts_minutes: i64, url: &[u8], status: i64) -> Vec<u8> {
 
 #[test]
 fn the_pilot_runs_map_then_reduce_end_to_end() {
-    // u1: two sessions, split by a 45-minute gap. u2: one session.
+    // u1: two sessions, divided by an interval of 45 minutes. u2: one session.
     let input = fragment(&[
         event(b"u1", 0, b"/home", 200),
         event(b"u1", 5, b"/search", 200),
@@ -309,7 +315,7 @@ fn the_pilot_runs_map_then_reduce_end_to_end() {
     assert_eq!(field(u2, "hits").as_i64(), Some(2));
     assert_eq!(field(u2, "errors").as_i64(), Some(1)); // the 500
 
-    // The first u1 session spans 0..10 minutes and has three hits.
+    // The first u1 session is from minute 0 to minute 10 and has three hits.
     let mut u1_sessions: Vec<&YsonValue> = sessions
         .iter()
         .filter(|s| as_bytes(field(s, "user_id")) == b"u1")
@@ -323,7 +329,8 @@ fn the_pilot_runs_map_then_reduce_end_to_end() {
     assert_eq!(field(u1_sessions[1], "hits").as_i64(), Some(2));
 }
 
-/// The headline requirement for a pilot: bad rows are quarantined, never fatal.
+/// The primary requirement for a pilot: bad rows go to quarantine and do not
+/// fail the job.
 #[test]
 fn malformed_rows_are_quarantined_without_failing_the_job() {
     let bad = [
@@ -360,12 +367,12 @@ fn malformed_rows_are_quarantined_without_failing_the_job() {
             (b"is_mobile", V::Bool(false)),
             (b"latency_ms", V::Double(f64::NAN)),
         ]),
-        // a column is missing entirely
+        // a column is missing
         row(&[
             (b"user_id", V::Bytes(b"u")),
             (b"timestamp", V::Int(MINUTE_US)),
         ]),
-        // a column has the wrong type
+        // a column has an incorrect type
         row(&[
             (b"user_id", V::Bytes(b"u")),
             (b"timestamp", V::Bytes(b"not-a-number")),
@@ -376,7 +383,7 @@ fn malformed_rows_are_quarantined_without_failing_the_job() {
             (b"is_mobile", V::Bool(false)),
             (b"latency_ms", V::Double(1.0)),
         ]),
-        // a null where a value is required
+        // a null where a value is necessary
         row(&[
             (b"user_id", V::Entity),
             (b"timestamp", V::Int(MINUTE_US)),
@@ -402,7 +409,7 @@ fn malformed_rows_are_quarantined_without_failing_the_job() {
         "every bad row should be quarantined"
     );
 
-    // Each reject must carry a reason and the original bytes.
+    // Each reject must have a cause and the initial bytes.
     for record in split_records(&rejects) {
         let v: YsonValue = from_slice(&record, YsonFormat::Binary).expect("reject parses");
         let reason = as_bytes(field(&v, "reason"));
@@ -414,7 +421,8 @@ fn malformed_rows_are_quarantined_without_failing_the_job() {
     }
 }
 
-/// Non-UTF-8 byte columns must survive both phases untouched.
+/// Byte columns that are not UTF-8 must go through the two phases with no
+/// change.
 #[test]
 fn non_utf8_columns_survive_the_pipeline() {
     let weird_user: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF];
@@ -447,13 +455,15 @@ fn empty_input_produces_empty_tables() {
     assert!(sessions.is_empty() && users.is_empty());
 }
 
-/// A single user generating many sessions — checks the reduce path holds up
-/// past the reader's buffer and that session indices stay dense.
+/// One user that makes many sessions. This test makes sure that the reduce
+/// path stays correct when the input is larger than the buffer of the reader.
+/// It also makes sure that the session indexes stay consecutive.
 #[test]
 fn many_sessions_for_one_user() {
     const SESSIONS: i64 = 200;
 
-    // Each event is an hour apart, so every one starts its own session.
+    // Each event is one hour after the event before it, thus each event
+    // starts its own session.
     let records: Vec<Vec<u8>> = (0..SESSIONS)
         .map(|i| event(b"solo", i * 60, b"/page", 200))
         .collect();
@@ -485,25 +495,26 @@ fn many_sessions_for_one_user() {
     assert_eq!(field(&v, "sessions").as_i64(), Some(SESSIONS));
 }
 
-/// A row short one column is rejected whole by both `map-one` legs.
+/// The two `map-one` legs reject a row without one column fully.
 ///
-/// Through the binaries rather than through `carried`, for two reasons the
-/// helper-level test cannot reach. `map_one_dynamic` validates five of the
-/// eight carried columns *before* it copies any, so only `user_agent`,
-/// `bytes_sent` and `is_mobile` can reach the copying step missing — a unit
-/// test of the helper cannot know which of its eight cases are vacuous. And the
-/// defect this pins lived at the **call site**: a mutant that keeps `carried`
-/// correct and reintroduces the short write one line below passes every
-/// helper-level test there is.
+/// This test uses the binaries and not `carried`, for two causes that a test
+/// of the helper cannot examine. First, `map_one_dynamic` validates five of
+/// the eight carried columns before it copies them. Thus only `user_agent`,
+/// `bytes_sent` and `is_mobile` can be missing at the copy step. A unit test
+/// of the helper cannot know which of its eight cases are vacuous. Second, the
+/// defect that this test finds is at the call site. A mutant that keeps
+/// `carried` correct and writes the short row one line after the call passes
+/// all the tests of the helper.
 ///
-/// The last assertion is the invariant the whole comparison rests on — that the
-/// typed and dynamic legs accept the same rows — checked here offline, on a
-/// fixture built to break it, rather than only on a cluster and only on rows
-/// that are all nine columns wide.
+/// The full comparison is correct only if the typed leg and the dynamic leg
+/// accept the same rows. The last assertion examines that invariant offline,
+/// on a fixture made to break it. A cluster run examines it only on rows that
+/// are all nine columns wide.
 #[test]
 fn a_short_row_is_rejected_whole_by_both_map_one_legs() {
-    // Everything checked before the copying step is present and valid, so this
-    // row reaches it. Only `user_agent` is absent.
+    // All the columns that the job examines before the copy step are present
+    // and correct, thus this row gets to that step. Only `user_agent` is
+    // absent.
     let short = row(&[
         (b"user_id", V::Bytes(b"u2")),
         (b"timestamp", V::Int(BASE_US + MINUTE_US)),
@@ -519,7 +530,7 @@ fn a_short_row_is_rejected_whole_by_both_map_one_legs() {
     let (typed, _, typed_log) = run_phase_logged("map-one", &input, "one-typed");
     let (dynamic, _, dynamic_log) = run_phase_logged("map-one-dynamic", &input, "one-dynamic");
 
-    // A row is the unit: two rows in, and the counters account for two.
+    // A row is the unit: two rows are the input, and the counters give two.
     assert!(
         typed_log.contains("kept 1, dropped 1"),
         "typed leg said {typed_log:?}"
@@ -529,7 +540,8 @@ fn a_short_row_is_rejected_whole_by_both_map_one_legs() {
         "the dynamic leg counted a row rejected and kept it too: {dynamic_log:?}"
     );
 
-    // And nothing short reached the table, whatever the counters say.
+    // Also, no short row is in the table. This check does not use the
+    // counters.
     for record in split_records(&dynamic) {
         let value: YsonValue = from_slice(&record, YsonFormat::Binary).expect("row parses");
         let YsonNode::Map(columns) = &value.node else {
@@ -554,8 +566,9 @@ fn a_short_row_is_rejected_whole_by_both_map_one_legs() {
     );
 }
 
-/// `format_compare`'s own diff, offline: re-encode each row as canonical binary
-/// YSON and sort, so neither key order nor row order carries anything.
+/// The diff of `format_compare`, offline. It encodes each row again as
+/// canonical binary YSON and sorts the rows. Thus the sequence of keys and the
+/// sequence of rows have no effect.
 fn canonical(table: &[u8]) -> Vec<Vec<u8>> {
     let mut rows: Vec<Vec<u8>> = split_records(table)
         .iter()

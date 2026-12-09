@@ -1,6 +1,7 @@
-//! Smoke-test worker: proves the fully static musl build pipeline works.
+//! Smoke-test worker: it shows that the fully static musl build pipeline
+//! operates.
 //!
-//! Build it the way a real worker is built:
+//! Build it with the same command as an actual worker:
 //!
 //! ```sh
 //! cargo build -p ytsaurus-job --example hello \

@@ -1,12 +1,12 @@
 //! Layer 4: the row wire format.
 //!
-//! Rows do not travel as protobuf fields. `api_service.proto` says so outright
-//! — "actual data is passed via attachments in the wire protocol" — and the
-//! request message carries only a `TRowsetDescriptor` naming the columns. The
-//! bytes themselves are this format, which is neither YSON nor Skiff.
+//! Rows do not go as protobuf fields. `api_service.proto` says that "actual
+//! data is passed via attachments in the wire protocol". The request message
+//! contains only a `TRowsetDescriptor`, which names the columns. The bytes of
+//! the rows are in this format, which is not YSON and is not Skiff.
 //!
-//! The layout, from `yt/yt/client/table_client/wire_protocol.cpp` and its
-//! second implementation in `yt/go/wire`:
+//! The layout is from `yt/yt/client/table_client/wire_protocol.cpp` and from
+//! its second implementation in `yt/go/wire`:
 //!
 //! ```text
 //!   rowset:  u64 row count, then that many rows
@@ -20,41 +20,42 @@
 //!     4..8  u32  payload length, for the string-like types only
 //! ```
 //!
-//! Everything is little-endian and every element is padded to an 8-byte
-//! boundary — `SerializationAlignment == sizeof(i64)`. A null value has no
-//! payload at all; a scalar has exactly 8 bytes; a string-like value has its
-//! bytes followed by zero to seven padding bytes.
+//! All values are little-endian, and each element has padding to an 8-byte
+//! boundary (`SerializationAlignment == sizeof(i64)`). A null value has no
+//! payload. A scalar has 8 bytes. A string-like value has its bytes, then
+//! zero to seven padding bytes.
 //!
-//! Sans-io and allocation-conscious: decoding borrows out of the caller's
-//! buffer through [`Bytes`], so a rowset is not copied to be read.
+//! This module is sans-io and makes only a small number of allocations.
+//! Decoding borrows from the buffer of the caller through [`Bytes`], so it
+//! does not copy a rowset to read it.
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
-/// `SerializationAlignment` — `yt/yt/client/table_client/wire_protocol.h`.
+/// `SerializationAlignment` (`yt/yt/client/table_client/wire_protocol.h`).
 pub const ALIGNMENT: usize = 8;
 
-/// The value-count word that marks a null row, distinct from a row with no
-/// values. `yt/go/wire/writer.go` calls it `nullRowMarker`.
+/// The value-count word that marks a null row. A null row is different from a
+/// row with no values. `yt/go/wire/writer.go` calls it `nullRowMarker`.
 pub const NULL_ROW_MARKER: u64 = u64::MAX;
 
-/// `MaxRowsPerRowset` — `yt/yt/client/table_client/public.h`.
+/// `MaxRowsPerRowset` (`yt/yt/client/table_client/public.h`).
 pub const MAX_ROWS_PER_ROWSET: u64 = 5 * 1024 * 1024;
 
-/// `MaxValuesPerRow` — `yt/yt/client/table_client/public.h`.
+/// `MaxValuesPerRow` (`yt/yt/client/table_client/public.h`).
 pub const MAX_VALUES_PER_ROW: u64 = 1024;
 
-/// `MaxStringValueLength` and `MaxAnyValueLength` — both 16 MB.
+/// `MaxStringValueLength` and `MaxAnyValueLength`, which are 16 MB each.
 pub const MAX_VALUE_LENGTH: u32 = 16 * 1024 * 1024;
 
-/// One rowset is one RPC attachment, so it cannot exceed the protocol's
-/// `MaxMessagePartSize`.
+/// One rowset is one RPC attachment, so it cannot be larger than the
+/// `MaxMessagePartSize` of the protocol.
 pub const MAX_ROWSET_SIZE: usize = crate::bus::packet::MAX_PART_SIZE as usize;
 
-/// `EValueType` — `yt/yt/client/table_client/row_base.h`.
+/// `EValueType` (`yt/yt/client/table_client/row_base.h`).
 ///
-/// The numbering is not dense: the scalar types are 0x02..0x06 and the
-/// string-like ones start again at 0x10. A `match` on it needs a `_` arm:
-/// upstream also has `Min`, `TheBottom` and `Max`.
+/// The numbers have gaps: the scalar types are 0x02..0x06, and the
+/// string-like types start again at 0x10. A `match` on it must have a `_`
+/// arm: upstream also has `Min`, `TheBottom` and `Max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 #[non_exhaustive]
@@ -84,14 +85,14 @@ impl ValueType {
         }
     }
 
-    /// Whether values of this type carry their payload as a length-prefixed
-    /// blob rather than in an 8-byte word.
+    /// True if a value of this type has its payload as a blob with a length
+    /// prefix, and not in an 8-byte word.
     ///
-    /// `Composite` belongs here. The Go SDK's *reader* agrees, but its writer
-    /// omits `Composite` from the branch that writes the blob, so a composite
-    /// value it encodes loses its payload; this crate follows the C++, where
-    /// `IsStringLikeType` covers `String`, `Any` and `Composite` alike. See
-    /// `docs/rpc-compatibility.md`.
+    /// `Composite` is in this group. The reader of the Go SDK agrees. But the
+    /// writer of the Go SDK does not have `Composite` in the branch that
+    /// writes the blob. Thus a composite value that it encodes has no payload.
+    /// This crate does as the C++ does: `IsStringLikeType` includes `String`,
+    /// `Any` and `Composite` (`docs/rpc-compatibility.md`).
     pub fn is_string_like(self) -> bool {
         matches!(self, Self::String | Self::Any | Self::Composite)
     }
@@ -99,7 +100,8 @@ impl ValueType {
 
 /// One value of a row.
 ///
-/// A `match` on it needs a `_` arm: it has one variant per [`ValueType`].
+/// A `match` on it must have a `_` arm: it has one variant for each
+/// [`ValueType`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
@@ -109,7 +111,7 @@ pub enum Value {
     Double(f64),
     Boolean(bool),
     String(Bytes),
-    /// A YSON-encoded value of any shape.
+    /// A YSON-encoded value of an arbitrary structure.
     Any(Bytes),
     /// A YSON-encoded value of a composite column type.
     Composite(Bytes),
@@ -147,7 +149,7 @@ impl Value {
         }
     }
 
-    /// The number of bytes this value occupies on the wire, header included.
+    /// The number of bytes that this value has on the wire, with the header.
     pub fn wire_size(&self) -> usize {
         let payload = match self {
             Self::Null => 0,
@@ -160,16 +162,18 @@ impl Value {
     }
 }
 
-/// A value together with the column it belongs to.
+/// A value together with its column.
 ///
-/// Outside this crate, build it with [`UnversionedValue::new`]; the fields stay
-/// public to read and set, and a pattern on it needs `..`.
+/// Code in a different crate makes it with [`UnversionedValue::new`]. The
+/// fields stay public, and that code can read and set them. A pattern on it
+/// must have `..`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct UnversionedValue {
-    /// An index into the rowset descriptor's name table, not a column name.
+    /// An index into the name table of the rowset descriptor, not a column
+    /// name.
     pub id: u16,
-    /// Set on values of aggregate columns; a plain write leaves it false.
+    /// Set on values of aggregate columns. A plain write keeps it false.
     pub aggregate: bool,
     pub value: Value,
 }
@@ -188,18 +192,18 @@ impl UnversionedValue {
     }
 }
 
-/// One row: its values, in the order they were written.
+/// One row: its values, in the sequence in which the writer wrote them.
 pub type Row = Vec<UnversionedValue>;
 
-/// A row that may be absent. `None` is the null row, which is not the same as
-/// a row with no values — a lookup that finds no row for a key reports it as a
-/// null row, so collapsing the two loses the answer.
+/// A row that can be absent. `None` is the null row, which is different from
+/// a row with no values. When a lookup finds no row for a key, it reports a
+/// null row. Thus code that makes the two the same does not keep the answer.
 pub type MaybeRow = Option<Row>;
 
-/// What went wrong reading or writing a rowset.
+/// The error from a read or a write of a rowset.
 ///
-/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
-/// `..`: variants and fields may be added.
+/// A `match` on it must have a `_` arm, and a pattern on a struct variant
+/// must have `..`. A subsequent version can add variants and fields.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WireError {
@@ -231,7 +235,7 @@ const fn padding_for(length: usize) -> usize {
     (ALIGNMENT - (length % ALIGNMENT)) % ALIGNMENT
 }
 
-/// The number of bytes [`encode_rowset`] will produce for a valid rowset.
+/// The number of bytes that [`encode_rowset`] gives for a correct rowset.
 pub fn encoded_size(rows: &[MaybeRow]) -> usize {
     let mut size = ALIGNMENT;
     for row in rows {
@@ -245,30 +249,32 @@ pub fn encoded_size(rows: &[MaybeRow]) -> usize {
 
 /// Encodes a rowset into the wire format.
 ///
-/// Fails rather than emitting a rowset the server will reject or, worse,
-/// misread: every limit is checked before allocating the output buffer. This
-/// matters because [`Bytes`] may share its backing storage: many values can
-/// name one 16 MiB buffer, while their encoded rowset would require far more
-/// memory. The Go writer validates the same three per-row limits before
-/// producing a byte; the attachment limit is this client's additional bound.
+/// Returns an error and does not give a rowset that the server refuses or
+/// reads incorrectly. The function examines each limit before it allocates
+/// the output buffer. This is important because [`Bytes`] can share its
+/// storage: many values can refer to one 16 MiB buffer, while their encoded
+/// rowset uses much more memory. The Go writer validates the same three
+/// limits for each row before it writes a byte. The attachment limit is an
+/// added limit of this client.
 pub fn encode_rowset(rows: &[MaybeRow]) -> Result<Bytes, WireError> {
     let size = validate_and_measure(rows)?;
-    // `BytesMut::with_capacity` aborts on allocation failure. Reserve through
-    // `Vec` instead, so an impossible rowset is returned as an ordinary error.
+    // `BytesMut::with_capacity` aborts when an allocation fails. `Vec`
+    // reserves the memory here, so that a rowset that is not possible gives
+    // an ordinary error.
     let mut storage = Vec::new();
     storage
         .try_reserve_exact(size)
         .map_err(|_| WireError::AllocationFailed { size })?;
-    // `Bytes::from(Vec)` and then `BytesMut::from(Bytes)` preserve a unique
-    // vector's allocation without a copy.
+    // `Bytes::from(Vec)` and then `BytesMut::from(Bytes)` keep the allocation
+    // of a unique vector and do not copy it.
     let mut buffer = BytesMut::from(Bytes::from(storage));
     encode_rowset_unchecked(rows, &mut buffer);
     Ok(buffer.freeze())
 }
 
-/// Encodes a rowset, appending to an existing buffer.
+/// Encodes a rowset and appends it to an existing buffer.
 ///
-/// Does not modify `out` when validation fails.
+/// Does not change `out` when validation fails.
 pub fn encode_rowset_into(rows: &[MaybeRow], out: &mut BytesMut) -> Result<(), WireError> {
     validate_and_measure(rows)?;
 
@@ -276,8 +282,8 @@ pub fn encode_rowset_into(rows: &[MaybeRow], out: &mut BytesMut) -> Result<(), W
     Ok(())
 }
 
-/// Validates all of the limits the writer relies on and returns the exact
-/// encoded length. It deliberately precedes every allocation in
+/// Validates all the limits that are necessary for the writer, and returns
+/// the accurate encoded length. By design, it comes before each allocation in
 /// [`encode_rowset`].
 fn validate_and_measure(rows: &[MaybeRow]) -> Result<usize, WireError> {
     if rows.len() as u64 > MAX_ROWS_PER_ROWSET {
@@ -335,10 +341,10 @@ fn validate_value(value: &UnversionedValue) -> Result<(), WireError> {
     if let Some(blob) = blob
         && blob.len() as u64 > u64::from(MAX_VALUE_LENGTH)
     {
-        // Checked against the protocol limit rather than against `u32::MAX`:
-        // a blob between the two would fit the length word and still be
-        // refused by the server, and one beyond `u32::MAX` would wrap the word
-        // and turn the rest of the payload into garbage value headers.
+        // The check is against the protocol limit and not against `u32::MAX`.
+        // A blob between the two fits the length word, but the server refuses
+        // it. A blob larger than `u32::MAX` wraps the word, and the remaining
+        // payload becomes incorrect value headers.
         return Err(WireError::ValueTooLong {
             length: blob.len().min(u32::MAX as usize) as u32,
         });
@@ -352,24 +358,24 @@ fn encode_value_unchecked(value: &UnversionedValue, out: &mut BytesMut) {
     out.put_u16_le(value.id);
     out.put_u8(value.value.value_type() as u8);
     out.put_u8(u8::from(value.aggregate));
-    // The length word is meaningful only for the string-like types; the C++
-    // and Go writers both leave it zero otherwise.
+    // The length word has a meaning only for the string-like types. The C++
+    // writer and the Go writer keep it zero for the other types.
     out.put_u32_le(blob.map_or(0, |bytes| bytes.len() as u32));
 
     if let Some(scalar) = value.value.scalar() {
         out.put_u64_le(scalar);
     } else if let Some(blob) = blob {
         out.put_slice(blob);
-        // Pad with zeroes. The padding bytes are never read back, but writing
-        // whatever happened to be in the buffer would make the encoding
-        // non-deterministic and the golden vectors meaningless.
+        // The padding is zeros. No reader reads the padding bytes. But bytes
+        // that are in the buffer by chance make the encoding
+        // non-deterministic, and then the golden vectors have no meaning.
         out.put_bytes(0, padding_for(blob.len()));
     }
 }
 
 /// Decodes a rowset from the wire format.
 ///
-/// The returned values borrow `input` rather than copying it.
+/// The returned values borrow `input` and do not copy it.
 pub fn decode_rowset(input: &Bytes) -> Result<Vec<MaybeRow>, WireError> {
     let mut reader = Reader { input, offset: 0 };
 
@@ -378,8 +384,9 @@ pub fn decode_rowset(input: &Bytes) -> Result<Vec<MaybeRow>, WireError> {
         return Err(WireError::TooManyRows { count: row_count });
     }
 
-    // `row_count` is bounded, but 5M is still a large reservation to make on a
-    // peer's say-so, so grow into it instead of trusting it up front.
+    // `row_count` has a limit, but 5M is a large reservation to make because
+    // a peer says so. Thus the vector grows to that size and does not reserve
+    // it first.
     let mut rows = Vec::new();
     for index in 0..row_count as usize {
         let value_count = reader.read_u64()?;
@@ -450,7 +457,7 @@ impl Reader<'_> {
                     ValueType::Int64 => Value::Int64(word as i64),
                     ValueType::Uint64 => Value::Uint64(word),
                     ValueType::Double => Value::Double(f64::from_bits(word)),
-                    // Any non-zero word is true; the C++ writes 1.
+                    // Each non-zero word is true. The C++ writes 1.
                     _ => Value::Boolean(word != 0),
                 }
             }
@@ -483,7 +490,7 @@ impl Reader<'_> {
 mod tests {
     use super::*;
 
-    /// Encodes a rowset that is known to be valid.
+    /// Encodes a rowset that the test knows is correct.
     fn unwrap_encode(rows: &[MaybeRow]) -> Bytes {
         encode_rowset(rows).expect("this rowset is within every limit")
     }
@@ -504,8 +511,8 @@ mod tests {
     }
 
     fn sample_row() -> Row {
-        // The same row as `testRow` in `yt/go/wire/row_test.go`, so a reader
-        // comparing the two implementations is comparing like with like.
+        // The same row as `testRow` in `yt/go/wire/row_test.go`, so that a
+        // reader who compares the two implementations compares the same data.
         vec![
             UnversionedValue::new(1, Value::Null),
             UnversionedValue::new(2, Value::Boolean(true)),
@@ -563,7 +570,8 @@ mod tests {
     #[test]
     fn a_null_value_has_no_payload_at_all() {
         let encoded = unwrap_encode(&[Some(vec![UnversionedValue::new(1, Value::Null)])]);
-        // rowset header + row header + one 8-byte value header, and nothing else.
+        // The rowset header, the row header and one 8-byte value header, and
+        // no more bytes.
         assert_eq!(encoded.len(), 24);
         assert_eq!(
             &encoded[20..24],
@@ -617,8 +625,8 @@ mod tests {
 
     #[test]
     fn strings_of_every_length_modulo_eight_round_trip() {
-        // The padding rule is where an implementation silently goes wrong, so
-        // walk every residue plus the boundary cases.
+        // The padding rule is where an implementation becomes incorrect with
+        // no sign. Thus the test uses each remainder and the boundary cases.
         for length in 0..24usize {
             let blob = Bytes::from(vec![b'x'; length]);
             let rows = vec![Some(vec![UnversionedValue::new(
@@ -639,9 +647,10 @@ mod tests {
         }
     }
 
-    /// The Go SDK's writer omits `Composite` from the branch that writes the
-    /// blob, so a composite value it encodes arrives empty. The C++ treats
-    /// `Composite` as string-like everywhere, and so does this crate.
+    /// The writer of the Go SDK does not have `Composite` in the branch that
+    /// writes the blob. Thus a composite value that it encodes arrives empty.
+    /// The C++ uses `Composite` as string-like in all places, and this crate
+    /// does the same.
     #[test]
     fn composite_values_keep_their_payload() {
         let rows = vec![Some(vec![UnversionedValue::new(
@@ -674,7 +683,8 @@ mod tests {
                 ref other => panic!("expected a double, got {other:?}"),
             }
         }
-        // NaN separately: it is never equal to itself, so compare the bits.
+        // NaN has its own check: it is not equal to itself, so the test
+        // compares the bits.
         let rows = vec![Some(vec![UnversionedValue::new(
             0,
             Value::Double(f64::NAN),
@@ -704,10 +714,10 @@ mod tests {
         assert_eq!(round_trip(&rows), rows);
     }
 
-    /// Every prefix of a valid rowset must be rejected, and rejected as a
-    /// *truncation* rather than as some incidental error — a decoder that
-    /// mistook a short buffer for a different fault would be reporting the
-    /// wrong thing to the caller.
+    /// The decoder must refuse each prefix of a correct rowset, and the error
+    /// must be a truncation, not a different error that occurs by chance. A
+    /// decoder that reports a different error for a short buffer tells the
+    /// caller the incorrect cause.
     #[test]
     fn truncated_input_is_an_error_not_a_panic() {
         let rows = vec![Some(sample_row())];
@@ -796,9 +806,9 @@ mod tests {
         );
     }
 
-    /// A row count that is plausible but unbacked must not make the decoder
-    /// reserve for it. This would take 5M rows' worth of allocation if the
-    /// count were trusted, and only 16 bytes of input exist.
+    /// A row count that is possible but has no rows after it must not make
+    /// the decoder reserve memory for it. If the decoder uses the count, it
+    /// reserves memory for 5M rows, and the input has only 16 bytes.
     #[test]
     fn a_large_but_legal_row_count_with_no_rows_behind_it_fails_cheaply() {
         let mut buffer = BytesMut::new();
@@ -809,9 +819,10 @@ mod tests {
         ));
     }
 
-    /// The decoder refuses these; so must the encoder. A rowset this crate
-    /// emits and then cannot read back would be a bug the golden vectors would
-    /// never catch, because they only cover valid input.
+    /// The decoder refuses these rowsets, and the encoder must also refuse
+    /// them. If this crate writes a rowset that it cannot read, that is a
+    /// defect. The golden vectors cannot find it, because they have only
+    /// correct input.
     #[test]
     fn the_encoder_refuses_what_the_decoder_would() {
         let too_many_values = vec![Some(
@@ -839,9 +850,10 @@ mod tests {
         );
     }
 
-    /// A [`Bytes`] clone shares its allocation, so this input holds one 16 MiB
-    /// blob while a naive pre-allocation would ask for more than 16 GiB. The
-    /// value-count check must therefore happen before sizing the output.
+    /// A [`Bytes`] clone shares its allocation. Thus this input has one
+    /// 16 MiB blob, while a simple pre-allocation asks for more than 16 GiB.
+    /// As a result, the value-count check must occur before the allocation of
+    /// the output.
     #[test]
     fn too_many_shared_large_values_are_refused_before_allocation() {
         let shared = Bytes::from(vec![0; MAX_VALUE_LENGTH as usize]);
@@ -858,9 +870,10 @@ mod tests {
         );
     }
 
-    /// The row itself is legal, but its attachment is not. Without the
-    /// aggregate check this has one 16 MiB allocation on input and attempts a
-    /// one-gibibyte output allocation before packet framing rejects it.
+    /// The row is permitted, but its attachment is not. Without the check of
+    /// the total size, this input has one 16 MiB allocation. The encoder then
+    /// tries to allocate one gibibyte of output before the packet framing
+    /// refuses it.
     #[test]
     fn a_rowset_larger_than_one_rpc_attachment_is_refused_before_allocation() {
         let shared = Bytes::from(vec![0; MAX_VALUE_LENGTH as usize]);

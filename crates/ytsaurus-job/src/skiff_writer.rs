@@ -1,9 +1,10 @@
-//! Writing schema-described Skiff output tables.
+//! The writer of Skiff output tables with a schema.
 //!
 //! As with [`crate::JobWriter`], each table has its own descriptor: table zero
-//! is fd 1, table one is fd 4, and so on. Each descriptor is a separate Skiff
-//! stream, therefore every row starts with the single-table `Variant16` tag
-//! zero. The job runtime never multiplexes Skiff output streams.
+//! is file descriptor 1, table one is file descriptor 4, and so on. Each
+//! descriptor is a different Skiff stream. Thus each row starts with the
+//! `Variant16` tag zero of a stream with one table. The job runtime does not
+//! multiplex Skiff output streams.
 
 use std::io::Write;
 
@@ -12,11 +13,11 @@ use ytsaurus_skiff::{Encoder, Format, Value};
 use crate::writer::{TABLE_BUFFER_BYTES, output_descriptor};
 use crate::{JobError, Result, TableId, table_descriptor};
 
-/// Writes Skiff rows to a job's output descriptors.
+/// Writes Skiff rows to the output descriptors of a job.
 ///
-/// The output format supplies one table schema per descriptor. System fields
-/// such as `$key_switch` are input-only controls and are rejected here until
-/// their output semantics have been verified against a cluster.
+/// The output format supplies one table schema for each descriptor. System
+/// fields, for example `$key_switch`, are controls for input only. This writer
+/// does not accept them until a cluster shows their output semantics.
 pub struct SkiffJobWriter {
     tables: Vec<Encoder<Box<dyn Write>>>,
     finished: bool,
@@ -33,7 +34,7 @@ impl std::fmt::Debug for SkiffJobWriter {
 }
 
 impl SkiffJobWriter {
-    /// Opens one Skiff output stream per YTsaurus output descriptor.
+    /// Opens one Skiff output stream for each YTsaurus output descriptor.
     #[cfg(unix)]
     pub fn descriptors(format: Format) -> Result<Self> {
         let tables = (0..format.table_schemas().len())
@@ -47,7 +48,8 @@ impl SkiffJobWriter {
         Self::from_writers(tables, format)
     }
 
-    /// Builds a writer over arbitrary sinks, primarily for offline tests.
+    /// Makes a writer on sinks that the caller gives, primarily for offline
+    /// tests.
     pub fn from_writers(tables: Vec<Box<dyn Write>>, format: Format) -> Result<Self> {
         let schemas = format.table_schemas().len();
         if tables.len() != schemas {
@@ -87,7 +89,7 @@ impl SkiffJobWriter {
         })
     }
 
-    /// Number of output tables this writer can address.
+    /// The number of output tables that this writer can write to.
     #[must_use]
     pub fn table_count(&self) -> usize {
         self.tables.len()
@@ -97,15 +99,16 @@ impl SkiffJobWriter {
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::WriteAfterFinish`] once [`Self::finish`] has run,
-    /// [`JobError::UnknownTable`] for a table this writer cannot address, and
-    /// [`JobError::SkiffWrite`] if the row does not match the table schema or
-    /// the descriptor rejects the bytes.
+    /// Returns [`JobError::WriteAfterFinish`] after [`Self::finish`] ran, and
+    /// [`JobError::UnknownTable`] for a table that this writer does not have.
+    /// Returns [`JobError::SkiffWrite`] if the row does not agree with the
+    /// table schema or the descriptor does not accept the bytes.
     pub fn write(&mut self, table: impl Into<TableId>, row: &Value) -> Result<()> {
         let table = table.into().index();
-        // A row accepted after finish() would sit in the 256 KiB descriptor
-        // buffer and vanish in Drop, which returns early once finished — the
-        // short-table-under-exit-zero outcome finish() exists to rule out.
+        // A row that the writer accepts after finish() stays in the 256 KiB
+        // descriptor buffer and goes away in Drop. Drop returns early after
+        // finish(). The result is a short table with exit code zero, which is
+        // the result that finish() prevents.
         if self.finished {
             return Err(JobError::WriteAfterFinish { table });
         }
@@ -123,7 +126,7 @@ impl SkiffJobWriter {
             .map_err(|source| JobError::SkiffWrite { table, source })
     }
 
-    /// Flushes every output table.
+    /// Flushes each output table.
     pub fn flush(&mut self) -> Result<()> {
         for (table, encoder) in self.tables.iter_mut().enumerate() {
             encoder
@@ -133,7 +136,7 @@ impl SkiffJobWriter {
         Ok(())
     }
 
-    /// Flushes every output and marks this writer complete.
+    /// Flushes each output and marks this writer as complete.
     pub fn finish(&mut self) -> Result<()> {
         self.flush()?;
         self.finished = true;

@@ -33,19 +33,21 @@ mod coverage_tests {
 
     #[test]
     fn test_lexer_comments() {
-        // A comment is whitespace: what is left when it is gone is the value.
+        // A comment is whitespace. The text without the comment is the value.
         let val: i64 = from_slice(b"10 // This is comment \n", YsonFormat::Text).unwrap();
         assert_eq!(val, 10);
 
         let val2: i64 = from_slice(b"10 /* Multiline \n comment */", YsonFormat::Text).unwrap();
         assert_eq!(val2, 10);
 
-        // Including inside a container, where it separates nothing.
+        // This also applies in a container, where the comment separates
+        // nothing.
         let list: Vec<i64> = from_slice(b"[1; // one\n 2]", YsonFormat::Text).unwrap();
         assert_eq!(list, vec![1, 2]);
 
-        // A document holding two values is not one value: the trailing `20`
-        // must be refused, not dropped in silence.
+        // A document that holds two values is not one value. The reader must
+        // reject the `20` after the first value, and must not drop it with
+        // no error.
         let two = from_slice::<i64>(b"10 // comment \n 20", YsonFormat::Text);
         assert!(two.is_err(), "a second value must be refused, not ignored");
     }
@@ -62,7 +64,8 @@ mod coverage_tests {
     fn test_recursion_limit() {
         let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
 
-        // An unoptimised build needs about 2 MiB of stack for 256 levels.
+        // A build without optimization uses approximately 2 MiB of stack for
+        // 256 levels.
         std::thread::Builder::new()
             .stack_size(16 << 20)
             .spawn(move || {
@@ -220,7 +223,7 @@ mod coverage_tests {
     fn test_lexer_invalid_values() {
         assert!(from_slice::<YsonValue>(b" = 1", YsonFormat::Text).is_err());
         assert!(from_slice::<bool>(b"%maybe", YsonFormat::Text).is_err());
-        // One hex digit is a whole escape, as in upstream's `UnescapeC`.
+        // One hex digit is a full escape, as in `UnescapeC` of upstream.
         assert_eq!(
             from_slice::<String>(b"\"\\x4\"", YsonFormat::Text).unwrap(),
             "\u{4}"
@@ -405,8 +408,8 @@ mod coverage_tests {
         let val_entity: YsonValue = from_slice(b"#", YsonFormat::Text).unwrap();
         assert_eq!(val_entity.node, YsonNode::Entity);
 
-        // One attribute block per value, as upstream's parser reads it
-        // (`yt/yt/core/yson/parser_detail.h`, `ParseNode`).
+        // One attribute block for each value, as the parser of upstream reads
+        // it (`yt/yt/core/yson/parser_detail.h`, `ParseNode`).
         assert!(from_slice::<YsonValue>(b"<a=1><b=2>content", YsonFormat::Text).is_err());
 
         let yson_nested = "<a=1;b=2>content";
@@ -492,35 +495,38 @@ mod coverage_tests {
         }
     }
 
-    /// A fixed-length visitor stops asking before it is told to stop.
+    /// A visitor with a fixed length stops before it gets the answer to stop.
     ///
-    /// A `Vec` asks once more than there are elements, and that last question is
-    /// what consumes the `]`. A tuple asks exactly its length of times, so
-    /// nothing read the terminator and it was left for the *enclosing*
-    /// container — which then ended early. At the top level this surfaced as
-    /// trailing data; nested, it silently lost everything after the tuple.
+    /// A `Vec` asks one time more than the number of elements, and that last
+    /// question reads the `]`. A tuple asks only as many times as its length,
+    /// so the tuple does not read the terminator. If nothing reads the
+    /// terminator, it stays for the container around the tuple, which then
+    /// ends too early. At the top level, the result is an error for data
+    /// after the value. In a nested tuple, the reader drops all data after
+    /// the tuple with no error.
     #[test]
     fn a_tuple_consumes_the_bracket_that_closes_it() {
         let pair: (i32, i32) = from_slice(b"[10;20]", YsonFormat::Text).unwrap();
         assert_eq!(pair, (10, 20));
 
-        // The nested case, which lost the 3 rather than reporting anything.
+        // The nested case, where the defect drops the `3` and reports nothing.
         let nested: (Vec<i32>, i32) = from_slice(b"[[1;2];3]", YsonFormat::Text).unwrap();
         assert_eq!(nested, (vec![1, 2], 3));
 
         let inner_first: ((i32, i32), i32) = from_slice(b"[[1;2];3]", YsonFormat::Text).unwrap();
         assert_eq!(inner_first, ((1, 2), 3));
 
-        // A trailing `;` closes a list just as it does between elements.
+        // A `;` is permitted before the terminator, as it is between elements.
         let trailing: (i32, i32) = from_slice(b"[10;20;]", YsonFormat::Text).unwrap();
         assert_eq!(trailing, (10, 20));
 
-        // And a list longer than the tuple is refused rather than truncated.
+        // A list longer than the tuple is an error. The reader does not
+        // truncate it.
         let too_many = from_slice::<(i32, i32)>(b"[1;2;3]", YsonFormat::Text);
         assert!(too_many.is_err(), "a third element must not be dropped");
 
-        // Binary YSON keeps the brackets as literal ASCII, so it is the same
-        // code path and the same bug would have been there too.
+        // Binary YSON keeps the brackets as literal ASCII, so it uses the
+        // same code path, and the same defect is possible there.
         let encoded = to_vec(&(10_i32, 20_i32), YsonFormat::Binary).unwrap();
         let round_tripped: (i32, i32) = from_slice(&encoded, YsonFormat::Binary).unwrap();
         assert_eq!(round_tripped, (10, 20));

@@ -1,9 +1,11 @@
-//! `statistics`: a job counts its own work, the operation adds it up.
+//! `statistics`: a job counts its own work, and the operation adds the
+//! counts.
 //!
-//! Runs the `counted` worker, which drops rows without a `key` column and
-//! reports how many it read and dropped as custom job statistics, and checks
-//! the operation's totals. Nothing else shows the dropped rows: the operation
-//! succeeds and the output is shorter than the input.
+//! Runs the `counted` worker. The worker discards rows without a `key`
+//! column, and reports the number of rows that it read and discarded as
+//! custom statistics of the job. The example does a check of the totals of
+//! the operation. Nothing else shows the discarded rows: the operation
+//! completes and the output is shorter than the input.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -17,13 +19,15 @@ use serde::Serialize;
 use ytsaurus_client::{Client, ClientError, MapSpec};
 use ytsaurus_yson::{YsonFormat, to_string};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_statistics";
 
-/// The worker this launches, as produced by `scripts/build-worker.sh counted`.
+/// The worker that this example starts, as
+/// `scripts/build-worker.sh counted` makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/counted";
 
-/// Rows with a key, and rows without one that the job will drop.
+/// The number of rows with a key, and the number of rows without a key that
+/// the job discards.
 const KEPT: i64 = 4;
 const DROPPED: i64 = 3;
 
@@ -68,7 +72,7 @@ fn run() -> Result<(), ClientError> {
     )
     .with_local_file_named(&worker.path, &worker.name)
     .with_memory_limit(512 * 1024 * 1024)
-    // One job; the summed statistic would be the same over several.
+    // One job. The sum of the statistic is the same with more than one job.
     .with_job_count(1);
 
     let id = client.start_map(&spec)?;
@@ -134,10 +138,12 @@ fn sample_rows() -> impl Iterator<Item = Row> {
     kept.chain(dropped)
 }
 
-/// A row of the input table: a count, and a key on the rows the job keeps.
+/// A row of the input table: a count, and a key on the rows that the job
+/// keeps.
 ///
-/// The job drops a row with no `key` column, which differs from a null `key`,
-/// so the field is skipped rather than written as null.
+/// The job discards a row with no `key` column, which is different from a
+/// null `key`. Thus the code does not write the field, and does not write it
+/// as null.
 #[derive(Serialize)]
 struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]

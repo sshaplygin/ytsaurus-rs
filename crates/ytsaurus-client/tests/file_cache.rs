@@ -1,9 +1,10 @@
-//! What a cached upload does against a cache the caller may not write to.
+//! The behavior of a cached upload when the caller cannot write to the cache.
 //!
-//! A local Docker cluster runs as `root`, where every path is writable and
-//! nothing answers `Access denied`, so the cluster here is an in-process socket
-//! that answers each command as told. What is under test is the sequence of
-//! commands: which one was refused, and what the client did next.
+//! A local Docker cluster runs as `root`: each path is writable and no command
+//! gets `Access denied`. Thus the cluster in these tests is an in-process
+//! socket that answers each command as the test tells it. The tests examine the
+//! sequence of commands: which command the cluster refused, and what the client
+//! did next.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -12,27 +13,29 @@ use std::time::Duration;
 
 use ytsaurus_client::{Client, ClientError, RetryPolicy};
 
-/// The default cache, which is the path an installation manages.
+/// The default cache, which is the path that an installation manages.
 const CACHE: &str = "//tmp/yt_wrapper/file_storage/new_cache";
 
-/// Where a cached file ends up: named after its hash, under a fan-out
-/// directory, and not where the upload put it.
+/// The location of a cached file. Its name is its hash, and it is in a fan-out
+/// directory. It is not at the location of the upload.
 const IN_THE_CACHE: &str = "//tmp/yt_wrapper/file_storage/new_cache/ab/abcdef";
 
-/// A cache miss, which the cluster spells as an empty string rather than as an
-/// error or an entity.
+/// A cache miss. The cluster writes it as an empty string, not as an error or
+/// an entity.
 const MISS: &str = r#""""#;
 
 // ------------------------------------------------------------------ the tests
 
 #[test]
 fn a_cache_the_installation_keeps_to_itself_still_launches_the_worker() {
-    // `//tmp/yt_wrapper/file_storage` may be operator-managed and read-only to
-    // an ordinary user, so the `create` on a miss is refused. The cache is an
-    // optimisation: the worker is uploaded outside it instead.
+    // An operator can manage `//tmp/yt_wrapper/file_storage` and make it
+    // read-only for an ordinary user. Then the cluster refuses the `create` on
+    // a miss. The cache is an optimization: the client uploads the worker to a
+    // path that is not in the cache.
     let cluster = cluster(|sent| match sent.command.as_str() {
         "get_file_from_cache" => Answer::Body(MISS.to_owned()),
-        // Every write into the cache, whichever one is checked first.
+        // Each write into the cache. The test does not set which write the
+        // client tries first.
         _ if sent.mentions(CACHE) => Answer::Denied,
         _ => Answer::Body("{}".to_owned()),
     });
@@ -47,8 +50,9 @@ fn a_cache_the_installation_keeps_to_itself_still_launches_the_worker() {
         uploaded.uploaded,
         "the fallback is an upload, and says so: {uploaded:?}"
     );
-    // `uploaded` is true on both paths; `cached` is what tells a caller not to
-    // delete the path afterwards, since a cached one is the shared entry.
+    // `uploaded` is true on the two paths. `cached` tells a caller not to
+    // delete the path after the operation, because a cached path is the shared
+    // entry.
     assert!(
         !uploaded.cached,
         "the fallback claims the cache took it: {uploaded:?}"
@@ -58,7 +62,8 @@ fn a_cache_the_installation_keeps_to_itself_still_launches_the_worker() {
         "the worker went somewhere the caller cannot write: {}",
         uploaded.path
     );
-    // `CachedFile::name` comes from the file, not from where it landed.
+    // `CachedFile::name` comes from the file, not from the location of the
+    // upload.
     assert_eq!(uploaded.name, "managed");
 
     let sent = cluster.sent();
@@ -73,8 +78,8 @@ fn a_cache_the_installation_keeps_to_itself_still_launches_the_worker() {
         ],
         "the lookup, the refused cache directory, then a plain upload: {sent:?}"
     );
-    // The client stopped at the first refusal: nothing staged in or handed to
-    // the cache.
+    // The client stopped at the first refusal: it wrote no staging node in the
+    // cache and moved nothing into the cache.
     assert!(
         !sent.iter().any(|s| s.command == "put_file_to_cache"),
         "the cache was still asked to take the file: {sent:?}"
@@ -89,10 +94,10 @@ fn a_cache_the_installation_keeps_to_itself_still_launches_the_worker() {
 
 #[test]
 fn a_refusal_the_cluster_wrapped_is_still_the_cache_refusing() {
-    // An outer error is often a category (`Error creating node`) with the
-    // reason in `inner_errors`. The refusal code is looked for anywhere in the
-    // error document, as the crate's other error classifiers do; this stub
-    // nests it one level down.
+    // An outer error is frequently a category (`Error creating node`) with the
+    // cause in `inner_errors`. The client looks for the refusal code in all of
+    // the error document, as the other error classifiers of the crate do. This
+    // stub puts the code one level down.
     let cluster = cluster(|sent| match sent.command.as_str() {
         "get_file_from_cache" => Answer::Body(MISS.to_owned()),
         _ if sent.mentions(CACHE) => Answer::DeniedInside,
@@ -122,8 +127,9 @@ fn a_refusal_the_cluster_wrapped_is_still_the_cache_refusing() {
 
 #[test]
 fn a_cache_that_takes_the_bytes_and_refuses_the_handover_falls_back_too() {
-    // `put_file_to_cache` is refused after the whole binary is staged. The
-    // client uploads it again outside the cache rather than fail the launch.
+    // The cluster refuses `put_file_to_cache` after the client wrote the full
+    // binary to the staging node. The client uploads the binary again to a path
+    // that is not in the cache, and the launch continues.
     let cluster = cluster(|sent| match sent.command.as_str() {
         "get_file_from_cache" => Answer::Body(MISS.to_owned()),
         "put_file_to_cache" => Answer::Denied,
@@ -156,8 +162,9 @@ fn a_cache_that_takes_the_bytes_and_refuses_the_handover_falls_back_too() {
             "write_file",
             "set",
             "put_file_to_cache",
-            // The staging node is removed either way: cache expiry does not
-            // collect what was left beside the cache's own entries.
+            // The client removes the staging node in the two cases. The cache
+            // expiry removes only the entries of the cache, not a node that
+            // stays next to them.
             "remove",
             "create",
             "write_file",
@@ -178,8 +185,8 @@ fn a_cache_that_takes_the_bytes_and_refuses_the_handover_falls_back_too() {
 
 #[test]
 fn a_cluster_that_allows_the_cache_still_uses_it() {
-    // The path CI clusters take: a fallback that fired on any answer would pass
-    // the tests above and stop caching for everybody.
+    // The path that CI clusters use. A fallback that starts on each answer
+    // passes the tests above and stops the use of the cache for all users.
     let cluster = cluster(|sent| match sent.command.as_str() {
         "get_file_from_cache" => Answer::Body(MISS.to_owned()),
         "put_file_to_cache" => Answer::Body(format!("{IN_THE_CACHE:?}")),
@@ -193,7 +200,7 @@ fn a_cluster_that_allows_the_cache_still_uses_it() {
         .expect("uploads");
 
     assert_eq!(uploaded.path, IN_THE_CACHE);
-    // Uploaded and cached are both true only on this path.
+    // Only on this path, `uploaded` and `cached` are true together.
     assert!(uploaded.uploaded && uploaded.cached, "{uploaded:?}");
 
     let sent = cluster.sent();
@@ -207,8 +214,8 @@ fn a_cluster_that_allows_the_cache_still_uses_it() {
             "set",
             "put_file_to_cache",
             "remove",
-            // The executable bit, set on the cached node rather than the
-            // written one, so that the job can exec it.
+            // The executable bit. The client sets it on the cached node, not on
+            // the written node, so that the job can exec the file.
             "set",
         ],
         "{sent:?}"
@@ -239,16 +246,17 @@ fn a_cache_hit_uploads_nothing_and_falls_back_to_nothing() {
 
     assert_eq!(uploaded.path, IN_THE_CACHE);
     assert!(!uploaded.uploaded, "a hit uploaded something: {uploaded:?}");
-    // Nothing was sent, and the file is the cache's: `cached` must not merely
-    // echo `uploaded`.
+    // The client sent nothing, and the file is the file of the cache: `cached`
+    // must not only be a copy of `uploaded`.
     assert!(uploaded.cached, "a hit is not cached: {uploaded:?}");
     assert_eq!(commands(&cluster.sent()), ["get_file_from_cache"]);
 }
 
 #[test]
 fn a_create_that_failed_for_some_other_reason_is_not_a_cache_to_give_up_on() {
-    // A resolve error is not a permission error, and uploading elsewhere does
-    // not address it. Falling back on any failed `create` would hide it.
+    // A resolve error is not a permission error, and an upload to a different
+    // path does not correct it. A fallback on each failed `create` hides the
+    // error.
     let cluster = cluster(|sent| match sent.command.as_str() {
         "get_file_from_cache" => Answer::Body(MISS.to_owned()),
         "create" => Answer::Failed(500, "Error resolving path //tmp/yt_wrapper"),
@@ -265,9 +273,9 @@ fn a_create_that_failed_for_some_other_reason_is_not_a_cache_to_give_up_on() {
         matches!(&error, ClientError::Cluster { code: 500, command, .. } if command == "create"),
         "{error:?}"
     );
-    // The stub refuses every `create`, the fallback's too, so a client falling
-    // back on any failed `create` would fail with the same error. Only the
-    // absent second `create` tells the two apart.
+    // The stub refuses each `create`, also the `create` of the fallback. Thus a
+    // client that uses the fallback on each failed `create` gets the same
+    // error. Only the absence of the second `create` shows the difference.
     assert_eq!(
         commands(&cluster.sent()),
         ["get_file_from_cache", "create"],
@@ -278,8 +286,9 @@ fn a_create_that_failed_for_some_other_reason_is_not_a_cache_to_give_up_on() {
 
 #[test]
 fn an_access_denied_that_is_not_the_caches_is_not_swallowed() {
-    // 901 on `write_file` to a node this caller just created is not the cache
-    // being withheld; a fallback would upload twice and hide the first error.
+    // A 901 on `write_file` to a node that this caller made immediately before
+    // is not a refusal of the cache. A fallback uploads two times and hides the
+    // first error.
     let cluster = cluster(|sent| match sent.command.as_str() {
         "get_file_from_cache" => Answer::Body(MISS.to_owned()),
         "write_file" => Answer::Denied,
@@ -331,9 +340,10 @@ fn a_refused_cache_is_announced_on_stderr() {
         return;
     }
 
-    // The harness captures what a test prints, so the warning is read from a
-    // second run of this binary, filtered to this test, whose stderr is a pipe.
-    // No subscriber is installed here, so a `tracing` build prints it too.
+    // The harness captures the text that a test prints. Thus the test reads the
+    // warning from a second run of this binary, with a filter for this test and
+    // a pipe as stderr. This process installs no subscriber, so a `tracing`
+    // build also prints the warning.
     let child = std::process::Command::new(std::env::current_exe().expect("has a path"))
         .args([
             "a_refused_cache_is_announced_on_stderr",
@@ -351,7 +361,7 @@ fn a_refused_cache_is_announced_on_stderr() {
         "the refused upload failed: {}\n{stdout}\n{stderr}",
         child.status
     );
-    // A filter that matches nothing also exits 0, and prints no warning.
+    // A filter that matches nothing also exits with 0, and prints no warning.
     assert!(
         stdout.contains("ok. 1 passed;"),
         "the filter did not run exactly this test: {stdout}"
@@ -373,44 +383,44 @@ fn a_refused_cache_is_announced_on_stderr() {
 
 // -------------------------------------------------------------- the stub
 
-/// One request, as the stub saw it.
+/// One request, as the stub got it.
 #[derive(Clone, Debug)]
 struct Sent {
     /// The last segment of `/api/v4/<command>`.
     command: String,
-    /// The `X-YT-Parameters` header, verbatim.
+    /// The `X-YT-Parameters` header, with no change.
     parameters: String,
 }
 
 impl Sent {
-    /// Whether the parameters contain `text`, a path in every use here: `set`
-    /// addresses `<path>/@executable`, and `get_file_from_cache` carries a
-    /// `cache_path` beside its `md5`.
+    /// Returns `true` if the parameters contain `text`. In each use in this
+    /// file, `text` is a path: `set` addresses `<path>/@executable`, and
+    /// `get_file_from_cache` has a `cache_path` next to its `md5`.
     fn mentions(&self, text: &str) -> bool {
         self.parameters.contains(text)
     }
 }
 
-/// The cluster's own words for the refusal this whole file is about.
+/// The words of the cluster itself for the refusal that this file is about.
 const ACCESS_DENIED: &str = "Access denied for user \"tester\": \"write | modify_children\" \
                              permission for node //tmp/yt_wrapper/file_storage/new_cache \
                              is not allowed by any matching ACE";
 
-/// What the stub answers with.
+/// The answer of the stub.
 enum Answer {
-    /// 200, and this text-YSON body.
+    /// 200, and this text YSON body.
     Body(String),
     /// Cluster error 901, `Access denied`, in the `X-YT-Error` header.
     Denied,
-    /// The same refusal nested under a category error, as a master that wraps
-    /// its answer sends it.
+    /// The same refusal in a category error. A master that puts its answer in a
+    /// second error sends the refusal in this form.
     DeniedInside,
-    /// Any other cluster error.
+    /// A different cluster error.
     Failed(i64, &'static str),
 }
 
 impl Answer {
-    /// The status line and the body to send back.
+    /// The status line and the body that the stub sends.
     fn parts(&self) -> (&'static str, Option<String>, String) {
         match self {
             Answer::Body(body) => ("200 OK", None, body.clone()),
@@ -437,12 +447,13 @@ impl Answer {
     }
 }
 
-/// An `X-YT-Error` document, which is JSON even though everything else is YSON.
+/// An `X-YT-Error` document. It is JSON, although all the other data is YSON.
 fn document(code: i64, message: &str) -> String {
     format!(r#"{{"code":{code},"message":"{}"}}"#, escape(message))
 }
 
-/// One error document carrying another, as `inner_errors` does.
+/// One error document that contains a second error document, as `inner_errors`
+/// does.
 fn wrapping(code: i64, message: &str, inner: &str) -> String {
     format!(
         r#"{{"code":{code},"message":"{}","inner_errors":[{inner}]}}"#,
@@ -456,14 +467,16 @@ fn escape(message: &str) -> String {
 
 type Answering = Arc<dyn Fn(&Sent) -> Answer + Send + Sync>;
 
-/// A cluster that answers as told and remembers what it was asked.
+/// A cluster that answers as the test tells it, and keeps a record of the
+/// requests.
 struct Cluster {
     proxy: String,
     sent: Arc<Mutex<Vec<Sent>>>,
 }
 
 impl Cluster {
-    /// A client pointed at it, with no retries to confuse the record.
+    /// A client that points at the cluster, with no retries, which make the
+    /// record unclear.
     fn client(&self) -> Client {
         Client::new(&self.proxy).with_retries(RetryPolicy::none())
     }
@@ -484,9 +497,10 @@ fn cluster(answer: impl Fn(&Sent) -> Answer + Send + Sync + 'static) -> Cluster 
 
     let answering: Answering = Arc::new(answer);
     let log = Arc::clone(&sent);
-    // A thread per connection: an error response's body goes unread, so its
-    // connection leaves the pool and the client opens another, which would
-    // wait forever if connections were served in turn.
+    // One thread for each connection. The client does not read the body of an
+    // error response. Thus that connection goes out of the pool and the client
+    // opens a new connection. If the stub serves connections one after the
+    // other, the new connection waits forever.
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { return };
@@ -499,9 +513,10 @@ fn cluster(answer: impl Fn(&Sent) -> Answer + Send + Sync + 'static) -> Cluster 
     Cluster { proxy, sent }
 }
 
-/// Answers every request on one connection, until the client goes away.
+/// Answers each request on one connection until the client closes it.
 fn serve(stream: &TcpStream, answer: &Answering, log: &Mutex<Vec<Sent>>) {
-    // A pooled connection never used again must not hold a thread forever.
+    // A pooled connection that the client does not use again must not hold a
+    // thread forever.
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .expect("sets a timeout");
@@ -514,7 +529,7 @@ fn serve(stream: &TcpStream, answer: &Answering, log: &Mutex<Vec<Sent>>) {
         let (status, error, body) = answer(&request).parts();
         let mut reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
         if let Some(error) = error {
-            // The client reads this header first, whatever the status.
+            // The client reads this header first, for each status.
             reply.push_str(&format!("X-YT-Error: {error}\r\n"));
         }
         reply.push_str("Content-Type: application/x-yt-yson-text\r\n\r\n");
@@ -527,7 +542,7 @@ fn serve(stream: &TcpStream, answer: &Answering, log: &Mutex<Vec<Sent>>) {
     }
 }
 
-/// One request off the wire, or `None` when there are no more.
+/// One request from the wire, or `None` when there are no more requests.
 fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Sent> {
     let mut head = String::new();
     loop {
@@ -539,8 +554,9 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Sent> {
         }
     }
 
-    // The body is read before the reply, or a client still writing it reports
-    // a broken pipe. Every request here declares its length.
+    // The stub reads the body before the reply. If not, a client that continues
+    // to write the body reports a broken pipe. Each request in this file gives
+    // its length.
     if let Some(length) = header(&head, "content-length").and_then(|v| v.parse().ok()) {
         let mut body = vec![0_u8; length];
         reader.read_exact(&mut body).ok()?;
@@ -560,7 +576,8 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Sent> {
     })
 }
 
-/// One header of a request, matched case-insensitively as HTTP says it is.
+/// One header of a request. The comparison of names ignores the case, as in
+/// HTTP.
 fn header(head: &str, name: &str) -> Option<String> {
     head.lines()
         .find(|line| {
@@ -570,8 +587,9 @@ fn header(head: &str, name: &str) -> Option<String> {
         .map(|line| line[line.find(':').unwrap_or(0) + 1..].trim().to_owned())
 }
 
-/// A "worker binary" on disk, named after the test that wants one. Its
-/// contents are arbitrary: only `upload_current_exe` checks for an ELF.
+/// A "worker binary" on disk, with the name of the test that uses it. Its
+/// contents are not important: only `upload_current_exe` does a check for an
+/// ELF.
 fn worker_file(name: &str) -> std::path::PathBuf {
     let directory = std::env::temp_dir().join(format!("ytsaurus-rs-cache-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("creates");

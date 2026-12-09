@@ -284,9 +284,9 @@ fn rejects_a_blob_before_allocating_it() {
 
 #[test]
 fn refuses_a_row_that_decodes_into_far_more_memory_than_its_wire_size() {
-    // repeated_variant8<nothing>: every item is one tag byte on the wire and a
-    // whole Value in memory, and the item loop ends only at the 0xff tag that
-    // this stream never reaches.
+    // repeated_variant8<nothing>: each item is one tag byte on the wire and
+    // a full Value in memory. The item loop stops only at the 0xff tag, and
+    // this stream does not contain that tag.
     let schema = Schema::tuple([Schema {
         wire_type: WireType::RepeatedVariant8,
         name: Some("items".to_owned()),
@@ -322,7 +322,8 @@ fn charges_blobs_against_the_row_limit_as_well_as_the_blob_limit() {
     encoder.write(&row).unwrap();
     let bytes = encoder.into_inner().unwrap();
 
-    // Each blob is well inside the blob limit; together they are not a row.
+    // Each blob is much smaller than the blob limit. Together, the blobs are
+    // larger than the row limit.
     let mut decoder = Decoder::new(Cursor::new(bytes.clone()), format(schema.clone()))
         .with_max_blob_bytes(1024)
         .with_max_row_bytes(1024);
@@ -337,8 +338,9 @@ fn charges_blobs_against_the_row_limit_as_well_as_the_blob_limit() {
 
 #[test]
 fn an_encoder_accepts_exactly_what_a_format_can_declare() {
-    // A tuple root with an unnamed child: a valid Skiff schema, but not a
-    // valid *table* schema, and only a table schema can be sent to a cluster.
+    // A tuple root with a child that has no name is a correct Skiff schema,
+    // but it is not a correct *table* schema. A client can send only a table
+    // schema to a cluster.
     let unnamed = Schema::tuple([Schema::leaf(WireType::Uint64)]);
 
     assert!(matches!(
@@ -400,10 +402,10 @@ fn skipping_a_row_agrees_with_decoding_it_at_every_byte() {
     encoder.write(&row).unwrap();
     let complete = encoder.into_inner().unwrap();
 
-    // The claim skip_row makes is that it accepts exactly what next_row
-    // accepts, so it is worth nothing unless the two are compared on the same
-    // bytes - including every truncation, where a cheaper reader is most
-    // likely to be more forgiving than the real one.
+    // The contract of skip_row is that it accepts only what next_row accepts.
+    // That contract has no value unless a test compares the two on the same
+    // bytes. The bytes include each truncation, where a reader that does less
+    // work most probably accepts more than the real reader.
     for cut in 0..=complete.len() {
         let bytes = complete[..cut].to_vec();
         let decoded = Decoder::new(Cursor::new(bytes.clone()), format(schema.clone())).next_row();

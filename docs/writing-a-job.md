@@ -1,38 +1,42 @@
 # Writing a YTsaurus job in Rust
 
-From an empty file to a running operation. Assumes you can reach a cluster:
-`export YT_PROXY=http://localhost:8000` for the local one in
-[`tests/cluster-e2e/README.md`](../tests/cluster-e2e/README.md).
+This guide starts with an empty file and ends with an operation that runs. You
+must have access to a cluster. For the local cluster in
+[`tests/cluster-e2e/README.md`](../tests/cluster-e2e/README.md), run
+`export YT_PROXY=http://localhost:8000`.
 
-The goal is one static binary that is both launcher and job: it uploads
-itself, starts the operation, and is what the cluster runs. A `cargo run`
-launcher uploads a separately built static worker instead; the `yt` CLI can
-also launch (§5).
+The goal is one static binary that is the launcher and also the job. The
+binary uploads itself and starts the operation, and the cluster runs the same
+binary. A launcher that `cargo run` starts uploads a static worker from a
+different build. The `yt` CLI can also start the operation (§5).
 
 ## 0. What a job actually is
 
-A YTsaurus job is an ordinary executable. The cluster copies it to a node, runs
-it, and:
+A YTsaurus job is an ordinary executable. The cluster copies the executable to
+a node and runs it. The cluster also does these things:
 
-- feeds it input rows on fd 0,
-- collects output table `k` from fd `3k + 1`: table 0 is fd 1 (stdout),
-  table 1 is fd 4, table 2 is fd 7,
-- decides whether the job succeeded from its exit code,
-- shows its stderr in the operation UI.
+- It sends the input rows to fd 0.
+- It gets output table `k` from fd `3k + 1`. Table 0 is fd 1 (stdout),
+  table 1 is fd 4, and table 2 is fd 7.
+- It decides from the exit code if the job is completed or failed.
+- It shows the stderr of the job in the operation UI.
 
-The rows are [YSON](https://ytsaurus.tech/docs/en/user-guide/storage/yson), in
-binary, as a `;`-separated list fragment. `ytsaurus-job` handles all of that.
+The rows are binary
+[YSON](https://ytsaurus.tech/docs/en/user-guide/storage/yson), as a list
+fragment with `;` between the rows. `ytsaurus-job` does all of that work.
 
-Two consequences:
+These facts have two results:
 
-- **stdout belongs to the protocol.** A stray `println!` corrupts output table
-  0. Print diagnostics with `eprintln!`.
-- **A job can be restarted.** YTsaurus reruns failed and speculative jobs, so a
-  job must be a pure function of its input. Do not write to external state.
+- **CAUTION:** Do not print to stdout, because stdout is a part of the
+  protocol. One `println!` that is not a row corrupts output table 0. Print
+  diagnostics with `eprintln!`.
+- **CAUTION:** Do not write to external state, because YTsaurus can start a
+  job again. YTsaurus runs failed jobs and speculative jobs again, so a job
+  must be a pure function of its input.
 
 ## 1. Set up
 
-Add a binary to `examples/` (or your own crate):
+Add a binary to `examples/` (or to your own crate), with these dependencies:
 
 ```toml
 [dependencies]
@@ -44,13 +48,14 @@ serde_bytes = "0.11"
 ytsaurus-client = { version = "0.4", default-features = false }
 ```
 
-`default-features = false` drops TLS, whose stack needs a C toolchain to
-cross-compile to musl; a local cluster is plain HTTP. For an `https://`
-cluster, turn the `tls` feature back on and build the worker on Linux or with a
-musl cross-compiler.
+`default-features = false` removes TLS. A C toolchain is necessary to
+cross-compile the TLS stack to musl, and a local cluster uses HTTP without
+TLS. For an `https://` cluster, set the `tls` feature on again. Then build the
+worker on Linux or with a musl cross-compiler.
 
-`ytsaurus-job` re-exports the codec as `ytsaurus_job::yson`, so a direct
-dependency on `ytsaurus-yson` is needed only without the job runtime.
+`ytsaurus-job` re-exports the codec as `ytsaurus_job::yson`. Thus a direct
+dependency on `ytsaurus-yson` is necessary only if you do not use the job
+runtime.
 
 ## 2. Write a mapper
 
@@ -92,31 +97,32 @@ fn main() {
 }
 ```
 
-`run` installs a panic hook and turns any error into a non-zero exit with the
-message on stderr, where the UI shows it. §3 replaces that `main` with one
-that also launches.
+`run` installs a panic hook. For each error, `run` exits with a non-zero code
+and writes the message to stderr, where the UI shows it. §3 replaces that
+`main` with a `main` that also starts the operation.
 
 ### Choosing column types
 
 | Column | Use | Why |
 | --- | --- | --- |
-| string, known to be text | `&str` / `String` | borrows from the read buffer with `&str` |
-| string, arbitrary bytes | `#[serde(with = "serde_bytes")] &'a [u8]` | YTsaurus strings are byte strings: a `String` field fails the whole job on one non-UTF-8 row |
+| string that you know is text | `&str` / `String` | `&str` borrows from the read buffer. |
+| string of arbitrary bytes | `#[serde(with = "serde_bytes")] &'a [u8]` | YTsaurus strings are byte strings. With a `String` field, one row that is not UTF-8 makes the full job fail. |
 | int64 / uint64 | `i64` / `u64` | |
 | double | `f64` | |
 | boolean | `bool` | |
-| any nullable column | `Option<T>` | a missing or `#` value |
-| anything at all | `ytsaurus_yson::YsonValue` | dynamic access |
+| a nullable column | `Option<T>` | no value, or the value `#` |
+| all types | `ytsaurus_yson::YsonValue` | dynamic access |
 
-Prefer borrowed types (`&'a str`, `&'a [u8]`): they read straight out of the
-reader's buffer and cost nothing to decode, where owned types copy every row.
-Borrowed fields cannot outlive the row, so copy what you keep across rows; the
-compiler points at the spot.
+Use borrowed types (`&'a str`, `&'a [u8]`) if possible. Borrowed types read
+directly from the buffer of the reader, so the decoding of a borrowed field
+has no cost. Owned types copy each row. A borrowed field cannot live longer
+than the row. Thus, copy the data that you keep from one row to the next row.
+If you do not, the compiler shows the location.
 
 ### Output rows can borrow too
 
-A row is serialized before the borrow ends, so an output struct may hold
-references to the input:
+The writer serializes a row before the borrow ends. Thus an output struct can
+contain references to the input:
 
 ```rust
 use serde::Serialize;
@@ -131,13 +137,13 @@ struct Reject<'a> {
 // writer.write(rejects, &Reject { raw: row.raw(), reason })?;
 ```
 
-`raw: Vec<u8>` with `row.raw().to_vec()` is correct too, but copies every
+`raw: Vec<u8>` with `row.raw().to_vec()` is also correct, but it copies each
 rejected row.
 
 ### Reporting why a row was rejected
 
-A row can fail to decode (`JobError`) or break your own rule. Fold both into
-one cheap `&'static str`:
+A row can cause a decoding error (`JobError`), or it can break your own rule.
+Give the two causes as one `&'static str`, which has a low cost:
 
 ```rust
 let outcome: Result<Clean, &'static str> = match row.parse::<Raw>() {
@@ -150,19 +156,19 @@ let outcome: Result<Clean, &'static str> = match row.parse::<Raw>() {
 };
 ```
 
-`JobError::kind()` returns values like `invalid_yson` and `truncated_record`.
-Formatting the error would allocate per bad row and give a message that can
-change between versions.
+For example, `JobError::kind()` returns `invalid_yson` and `truncated_record`.
+If you format the error, each incorrect row causes an allocation. The message
+can also change between versions.
 
 ## 3. One binary, two roles
 
-The cluster starts a job by exec'ing the uploaded binary with `YT_JOB_ID` in its
-environment, so a program can ask which role it is playing:
+To start a job, the cluster does an exec of the uploaded binary with
+`YT_JOB_ID` in the environment. Thus a program can find which role it has:
 
 ```rust
 fn main() {
-    // Inside a job this never returns: it runs the mapper and exits with the
-    // status YTsaurus reads.
+    // In a job this call does not return: it runs the mapper and exits with
+    // the status that YTsaurus reads.
     ytsaurus_job::run_if_inside_job(mapper);
 
     // Only your machine gets here.
@@ -188,19 +194,21 @@ fn launch() -> Result<(), ytsaurus_client::ClientError> {
 }
 ```
 
-For a static launcher that is the whole pattern, with no second artifact to
-forget to rebuild. `upload_current_exe` checks the executable's ELF header
-(Linux, x86-64, statically linked) first, because anything else would fail on
-the node minutes later with an error that names no cause:
+For a static launcher, that is the full pattern. There is no second artifact
+that you must remember to build again. `upload_current_exe` first examines the
+ELF header of the executable (Linux, x86-64, statically linked). Without that
+check, the error for a different binary comes from the node after some
+minutes, and it gives no cause:
 
 ```text
 /…/target/debug/selfrun cannot run on a cluster node: it is not an ELF binary,
 so a Linux node cannot exec it. Build the worker with scripts/build-worker.sh …
 ```
 
-**A launcher built with `cargo run` cannot be the uploaded file**: it is
-Mach-O on macOS and dynamically linked on a typical Linux host. Build the
-static musl worker from the same source and point the host launcher at it:
+A launcher that `cargo run` builds cannot be the uploaded file. It is Mach-O
+on macOS, and it is dynamically linked on a usual Linux host. Build the static
+musl worker from the same source. Then give the path of the worker to the
+launcher on the host:
 
 ```sh
 scripts/build-worker.sh my_job
@@ -209,7 +217,7 @@ YT_WORKER_BINARY=target/x86_64-unknown-linux-musl/release-worker/my_job \
     cargo run -p my-workers --bin my_job
 ```
 
-where the launcher chooses:
+The launcher selects the file:
 
 ```rust
 match std::env::var("YT_WORKER_BINARY") {
@@ -218,14 +226,15 @@ match std::env::var("YT_WORKER_BINARY") {
 }
 ```
 
-On Linux x86-64 you can run the musl build itself instead, and
-`upload_current_exe` needs no help. [`crates/ytsaurus-job/examples/selfrun.rs`](../crates/ytsaurus-job/examples/selfrun.rs)
-is the runnable version of both forms.
+On Linux x86-64, you can run the musl build itself as an alternative. Then
+`upload_current_exe` can upload that binary directly. [`crates/ytsaurus-job/examples/selfrun.rs`](../crates/ytsaurus-job/examples/selfrun.rs)
+is the version of the two forms that you can run.
 
 ### Uploading it only when it changed
 
-A worker is tens of megabytes. The cluster's file cache is keyed by MD5, so an
-unchanged binary is found rather than uploaded:
+A worker has tens of megabytes. The key of the file cache of the cluster is
+the MD5 hash. Thus the client finds a binary that did not change and does not
+upload it again:
 
 ```rust
 let worker = client.upload_worker_cached("target/…/my_job")?;
@@ -233,42 +242,47 @@ let spec = MapSpec::new("./my_job", ["//tmp/in"], ["//tmp/out"])
     .with_local_file_named(&worker.path, &worker.name);
 ```
 
-Pass the name along: a cached node is named after its hash, and `./my_job`
-would find nothing to run without it. `worker.uploaded` says whether this call
-was a miss.
+Give the name to the specification. The name of a cached node comes from its
+hash, so without the name `./my_job` finds no file to run. `worker.uploaded`
+tells you if this call was a cache miss.
 
-`worker.cached` is different. Where `//tmp/yt_wrapper/file_storage` is
-read-only to an ordinary user, the upload into it is answered `Access denied`;
-the client warns, uploads the worker under `//tmp` instead and goes on.
-`cached` is false there, and true both for a hit and for an upload the cache
-accepted. Before you remove the node, examine `cached`, not `uploaded`. On an
-ordinary cluster, that node is the shared cache entry. If you delete it, the
-binary goes out of the cache for all users. `Client::with_file_cache` points
-the cache somewhere writable.
+`worker.cached` is different. On some clusters,
+`//tmp/yt_wrapper/file_storage` is read-only for an ordinary user. There, the
+cluster answers the upload into that directory with `Access denied`. The
+client gives a warning, uploads the worker in `//tmp`, and continues. In
+that condition, `cached` is false. `cached` is true for a cache hit and also
+for an upload that the cache accepted.
+
+**CAUTION:** Before you remove the node, examine `cached`, not `uploaded`. On
+an ordinary cluster, that node is the shared cache entry. If you delete it,
+the binary goes out of the cache for all users.
+
+`Client::with_file_cache` sets the cache to a location where you can write.
 
 ### What the cluster puts in a job's environment
 
-Captured from a job on a local cluster:
+A job on a local cluster gave these values:
 
 | Variable | Example | |
 | --- | --- | --- |
-| `YT_JOB_ID` | `f5627254-f0da1b44-10384-1000001` | what `is_inside_job` tests; `job_id()` returns it |
-| `YT_OPERATION_ID` | `94709bab-331f4beb-103e8-609dd076` | the operation this job belongs to |
-| `YT_JOB_COOKIE` | `0` | stable across a restart of the same job; how vanilla jobs identify themselves |
-| `YT_JOB_INDEX`, `YT_TASK_JOB_INDEX` | `0` | position within the operation and within its task |
-| `YT_START_ROW_INDEX` | `0` | first input row index this job was given |
-| `YT_FIRST_OUTPUT_TABLE_FD` | `1` | the `3k + 1` descriptor rule, stated by the cluster |
-| `YT_NODE_HOST`, `YT_POOL_TREE` | `localhost`, `default` | where it ran |
+| `YT_JOB_ID` | `f5627254-f0da1b44-10384-1000001` | `is_inside_job` examines this variable, and `job_id()` returns it. |
+| `YT_OPERATION_ID` | `94709bab-331f4beb-103e8-609dd076` | the operation of this job |
+| `YT_JOB_COOKIE` | `0` | The value stays the same when the same job starts again. Vanilla jobs use it to identify themselves. |
+| `YT_JOB_INDEX`, `YT_TASK_JOB_INDEX` | `0` | the position in the operation and in its task |
+| `YT_START_ROW_INDEX` | `0` | the index of the first input row that this job got |
+| `YT_FIRST_OUTPUT_TABLE_FD` | `1` | the `3k + 1` rule for descriptors, as the cluster gives it |
+| `YT_NODE_HOST`, `YT_POOL_TREE` | `localhost`, `default` | where the job ran |
 
-The job's argv is exactly the spec's command (`["./selfrun"]`), so a binary can
-also take its role from an argument: `wordcount map` / `wordcount reduce`
-serves both phases of a map-reduce this way. `YT_JOB_ID` is the better signal
-for launcher versus job, because nothing has to remember to pass it.
+The argv of the job is the command of the specification with no change
+(`["./selfrun"]`). Thus a binary can also get its role from an argument. For
+example, `wordcount map` and `wordcount reduce` do the two phases of a
+MapReduce operation with one binary. `YT_JOB_ID` is the better signal to tell
+the launcher from the job, because no code must pass it.
 
 ## 4. Build it for the cluster
 
-Jobs run on Linux x86_64 nodes that may not have your libc. Build a fully static
-musl binary:
+Jobs run on Linux x86_64 nodes that possibly do not have your libc. Build a
+fully static musl binary:
 
 ```sh
 scripts/build-worker.sh my_job
@@ -276,14 +290,15 @@ file target/x86_64-unknown-linux-musl/release-worker/my_job
 # ELF 64-bit LSB pie executable, x86-64, ..., static-pie linked, stripped
 ```
 
-This works on Linux and on macOS, where it links with the toolchain's bundled
-`rust-lld`; no cross-toolchain is needed. You want `static-pie linked` with no
-interpreter; a dynamic binary fails on the node with an obscure missing-loader
-error.
+The script operates on Linux and on macOS. On macOS, it links with the
+`rust-lld` that comes with the toolchain, and no cross-toolchain is necessary.
+The correct result is `static-pie linked` with no interpreter. For a dynamic
+binary, the node gives an error about a missing loader, and that error is not
+clear.
 
 ## 5. Run it
 
-With the `main` from §3, that is just the binary:
+With the `main` from §3, run only the binary:
 
 ```sh
 export YT_PROXY=http://localhost:8000
@@ -292,8 +307,8 @@ cargo run -p my-workers --bin my_job
 
 ### Typed output tables
 
-With a schema the cluster checks every row, and the schema is the struct the
-job already serialises:
+With a schema, the cluster examines each row. The schema is the struct that
+the job serializes:
 
 ```rust
 use ytsaurus_client::TableRow;
@@ -309,27 +324,30 @@ struct Output<'a> {
 client.create_table("//tmp/output", &Output::table_schema())?;
 ```
 
-Needs `ytsaurus-client` with `features = ["derive"]`. A row that leaves out a
-required column is then refused by the cluster with
-`Required column "size" cannot have "null" value` instead of landing in the
-table.
+`ytsaurus-client` with `features = ["derive"]` is necessary. Then, when a row
+has no value for a required column, the cluster refuses the row with
+`Required column "size" cannot have "null" value`. The row does not go into
+the table.
 
-`String` becomes `utf8` and `Vec<u8>` becomes `string`, the same text-versus-
-bytes distinction as §2. A Rust type the derive cannot place is a compile
-error, not a guess; name the column type yourself with
-`#[yt(column_type = "timestamp")]` for types no Rust type implies.
+`String` becomes `utf8` and `Vec<u8>` becomes `string`. That is the same
+difference between text and bytes as in §2. If the derive cannot map a Rust
+type, the result is a compile error, not a guess. For a column type that no
+Rust type implies, give the type yourself with
+`#[yt(column_type = "timestamp")]`.
 
-When the struct gains a field, `client.alter_table(path, &Output::table_schema())?`
-widens the table to match. A table that already holds rows accepts only changes
-that ask less of them: a new optional column is fine; dropping one or adding a
-required one is refused by name. An empty table accepts anything, so trying the
-migration on one proves nothing about the real table.
+When you add a field to the struct,
+`client.alter_table(path, &Output::table_schema())?` changes the table to
+agree. A table that contains rows accepts only changes that make the
+schema less strict for those rows. A new optional column is permitted. If you
+remove a column or add a required column, the cluster refuses the change and
+gives the name of the column. An empty table accepts all changes, so a
+migration on an empty table proves nothing about the actual table.
 
 ### Publishing the result all at once
 
-A launch that fails partway leaves some of its work behind: the output table
-exists, the worker is uploaded, half the rows are replaced. A transaction makes
-it one event:
+When a launch stops with an error before its end, some of its work stays. The
+output table is there, the worker is uploaded, and half of the rows are
+replaced. A transaction makes the launch one event:
 
 ```rust
 let tx = client.start_transaction()?;
@@ -341,19 +359,20 @@ tx.wait_for_operation(&id)?;
 tx.commit()?;                     // until this line, none of it exists
 ```
 
-Nothing outside sees any of it, the upload included, until the commit, and
-dropping the handle aborts, so each `?` above leaves the cluster as it was,
-with no cleanup code. The handle pings the transaction while it lives, so it
-can wrap an hour-long operation; unpinged, the cluster drops it after 30
-seconds.
+Until the commit, only the transaction shows the work, and that includes the
+upload. When the program drops the handle, the transaction
+aborts. Thus each `?` in the example keeps the cluster as it was, and no
+cleanup code is necessary. The handle pings the transaction while the handle
+lives, so the transaction can contain an operation that continues for an hour.
+Without pings, the cluster aborts the transaction after 30 seconds.
 
 ### Or with the `yt` CLI
 
-The CLI needs two packages; `ytsaurus-client` alone fails on binary YSON with
-`YSON bindings required`:
+Two packages are necessary for the CLI. With only `ytsaurus-client`, the CLI
+gives the error `YSON bindings required` for binary YSON:
 
 ```sh
-pip install ytsaurus-client ytsaurus-yson
+uv pip install --system ytsaurus-client ytsaurus-yson
 ```
 
 ```sh
@@ -363,21 +382,22 @@ yt map './my_job' \
     --local-file target/x86_64-unknown-linux-musl/release-worker/my_job
 ```
 
-`--local-file` uploads the binary; `'./my_job'` is the command the node runs.
-`--format '<format=binary>yson'` sets both input and output format, as
-`JobReader::from_stdin` and `JobWriter::descriptors` expect.
+`--local-file` uploads the binary. `'./my_job'` is the command that the node
+runs. `--format '<format=binary>yson'` sets the input format and the output
+format. `JobReader::from_stdin` and `JobWriter::descriptors` read and write
+that format.
 
-Two CLI details:
+Two facts about the CLI:
 
-- `--spec` is YSON, not JSON: `{mapper={memory_limit=536870912}}`, with `=`
-  for key/value, `;` between entries, `%true`/`%false` for booleans. A JSON
-  spec fails with `Unexpected token ":"`.
+- `--spec` is YSON, not JSON: `{mapper={memory_limit=536870912}}`. YSON has
+  `=` between a key and its value, `;` between entries, and `%true`/`%false`
+  for booleans. A JSON specification causes the error `Unexpected token ":"`.
 - `map-reduce` uses `--map-local-file` and `--reduce-local-file`, not
   `--local-file`.
 
 ## 6. Multiple output tables
 
-Declare them by name and address them by handle:
+Declare the tables by name, and use a handle to write to each table:
 
 ```rust
 let (mut writer, [good, bad]) = JobWriter::named(["good", "bad"])?;
@@ -385,38 +405,38 @@ writer.write(good, &kept)?;
 writer.write(bad, &rejected)?;
 ```
 
-`JobWriter::descriptors(2)` and `writer.write(0, …)` still work, but
-transposing `0` and `1` runs happily and fills each table with the other's
-rows.
+`JobWriter::descriptors(2)` and `writer.write(0, …)` continue to operate. But
+if you exchange `0` and `1`, the job runs with no error and fills each table
+with the rows of the other table.
 
 ```sh
 yt map './my_job' --src //tmp/in --dst //tmp/good --dst //tmp/bad ...
 ```
 
-Table `k` goes to fd `3k + 1`. To send everything down one descriptor,
-`JobWriter::table_switches(n)` writes `<table_index=N>#` records instead. Do
-not mix the two: YTsaurus does not define the order of rows reaching one table
-through two descriptors.
+Table `k` goes to fd `3k + 1`. To send all tables through one descriptor, use
+`JobWriter::table_switches(n)`, which writes `<table_index=N>#` records. Do
+not use the two methods together. YTsaurus sets no sequence for the rows that
+go to one table through two descriptors.
 
 ## 7. Knowing which input table a row came from
 
-Ask for it in the spec, then read `row.table_index`:
+Enable the input table index in the specification. Then read `row.table_index`:
 
 ```sh
 --spec '{mapper={enable_input_table_index=%true}}'
 ```
 
-`row_index` and `range_index` work the same way, via
-`job_io.control_attributes.enable_row_index` / `enable_range_index`. Without
-these the fields stay at their defaults: `table_index` is `0` and the others
-are `None`.
+`row_index` and `range_index` are the same, through
+`job_io.control_attributes.enable_row_index` and `enable_range_index`. Without
+these options, the fields keep their defaults: `table_index` is `0` and the
+other fields are `None`.
 
 ## 8. Reduce
 
-A reducer's input is grouped by the `--reduce-by` columns, with a
-`<key_switch=%true>#` record between groups. Enable it. If you do not enable
-it, all the input comes as one group. Then the reducer adds all the keys into
-one row with no error:
+The cluster groups the input of a reducer by the `--reduce-by` columns, with a
+`<key_switch=%true>#` record between groups. Enable the key switch. If you do
+not enable it, all the input comes as one group. Then the reducer adds all the
+keys into one row with no error:
 
 ```sh
 # `reduce` operation: one job type, so the section is `job_io`
@@ -426,10 +446,12 @@ one row with no error:
 --spec '{reduce_job_io={control_attributes={enable_key_switch=%true}}}'
 ```
 
-**On a map-reduce, `job_io` is silently ignored**: the reducer sees no key
-switches and every key is summed into one row.
+**CAUTION:** On a MapReduce operation, the cluster ignores `job_io` and gives
+no error. Then the reducer gets no key switches and adds all the keys into one
+row.
 
-`ReduceSpec` and `MapReduceSpec` each put it in the right place, on by default:
+`ReduceSpec` and `MapReduceSpec` each put the option in the correct section,
+and the option is on by default:
 
 ```rust
 use ytsaurus_client::{ReduceSpec, SortSpec};
@@ -444,9 +466,10 @@ let reduce = ReduceSpec::new("./wordcount reduce", ["//tmp/sorted"], ["//tmp/cou
 client.wait_for_operation(&client.start_reduce(&reduce)?)?;
 ```
 
-Use map-reduce for unsorted data in one pass; sort-then-reduce when the data
-is sorted or reduced more than once. The cluster refuses a reduce whose input
-is not sorted by a column set beginning with `reduce_by`.
+Use a MapReduce operation for unsorted data in one pass. When the data is
+sorted, or when more than one reduce operation reads it, use a sort and a
+reduce. The cluster refuses a reduce operation if its input has no sort on a
+set of columns that starts with `reduce_by`.
 
 ```rust
 // Pass the same columns the operation was given as `reduce_by`.
@@ -464,11 +487,12 @@ while let Some(mut group) = groups.next_group()? {
 }
 ```
 
-YTsaurus does not transmit the key (`key_switch` carries no payload), so
-`groups_by` reads it from the group's first row. `groups()` without columns
-still works and leaves `group.key()` empty.
+YTsaurus does not send the key (`key_switch` has no payload), so `groups_by`
+reads the key from the first row of the group. `groups()` without columns
+continues to operate, and `group.key()` is then empty.
 
-A full map-reduce, with one binary serving both phases:
+This command runs a full MapReduce operation, and one binary does the two
+phases:
 
 ```sh
 yt map-reduce \
@@ -481,12 +505,13 @@ yt map-reduce \
     --spec '{reduce_job_io={control_attributes={enable_key_switch=%true}}}'
 ```
 
-See [`crates/ytsaurus-job/examples/wordcount.rs`](../crates/ytsaurus-job/examples/wordcount.rs).
+Refer to [`crates/ytsaurus-job/examples/wordcount.rs`](../crates/ytsaurus-job/examples/wordcount.rs).
 
 ## 9. Jobs with no input
 
-A vanilla operation runs jobs with nothing on fd 0: a distributed process, a
-side-car computation, or a job that fetches its own input.
+A vanilla operation runs jobs that get no data on fd 0. Examples are a
+distributed process, a side-car computation, and a job that gets its own
+input.
 
 ```rust
 use ytsaurus_client::{VanillaSpec, VanillaTask};
@@ -499,7 +524,7 @@ let spec = VanillaSpec::new(
 client.wait_for_operation(&client.start_vanilla(&spec)?)?;
 ```
 
-The job side is the same runtime minus the reader:
+The job side is the same runtime without the reader:
 
 ```rust
 fn main() {
@@ -512,23 +537,26 @@ fn main() {
 }
 ```
 
-The cluster keeps `job_count` jobs running; dividing the work is yours. Divide
-by `job_cookie()`: it counts from zero and is stable across a restart, so a
-retried job redoes its own share.
+The cluster keeps `job_count` jobs in operation, and your code must divide the
+work. Divide the work by `job_cookie()`. The cookie counts from zero and stays
+the same when a job starts again. Thus a job that runs again does its own part
+of the work again.
 
-The cluster tells a job its cookie but not how many siblings it has, so pass
-that in the command (`"./my_job 3"` above). A task may declare output tables or
-none; `gang_options` and the rest go through `VanillaTask::with_raw`.
+The cluster tells a job its cookie, but not the number of jobs in the task.
+Thus, give that number in the command (`"./my_job 3"` in the example). A task
+can declare output tables or no output tables. `gang_options` and the other
+options go through `VanillaTask::with_raw`.
 
-See [`crates/ytsaurus-job/examples/shards.rs`](../crates/ytsaurus-job/examples/shards.rs) and
+Refer to [`crates/ytsaurus-job/examples/shards.rs`](../crates/ytsaurus-job/examples/shards.rs) and
 `cargo run -p ytsaurus-client --example vanilla`.
 
 ## 10. Reporting your own numbers
 
-The cluster measures CPU, memory and rows in and out, not rows that failed
-validation, dictionary load time or lookup misses. Report those as custom
-statistics. A job that drops rows should, or the operation succeeds and the
-output table is simply shorter.
+The cluster measures CPU, memory, and the input rows and output rows. It does
+not measure rows that the validation rejected, the load time of a dictionary, or
+lookup misses. Report those values as custom statistics. A job that drops rows
+must report them. If it does not, the operation completes with no error and
+the output table is only shorter.
 
 ```rust
 use ytsaurus_job::JobStatistics;
@@ -550,63 +578,67 @@ writer.finish()?;
 stats.finish()?;      // nothing is sent until this
 ```
 
-They go to fd 5, which YTsaurus reserves for them. A job may report at most
-128 distinct names; adding to a recorded one is always fine, and the 129th
-name is refused locally rather than by the cluster rejecting all of them.
+The statistics go to fd 5, which YTsaurus reserves for them. A job can report
+a maximum of 128 different names. You can always add to a name that the job
+reported before. The runtime refuses name number 129 locally, so that the
+cluster does not reject all the statistics.
 
-Outside a job nothing is written: fd 5 belongs to whoever opened it, which
-with §3's one-binary pattern may be the launcher's connection to the cluster.
+When the code does not run in a job, the runtime writes nothing. Then fd 5
+belongs to the code
+that opened it. With the one-binary pattern of §3, that can be the connection
+from the launcher to the cluster.
 
-Reading them back:
+Read the statistics back with the client:
 
 ```rust
 let rejected = client.statistic_sum(&operation_id, "rows/rejected")?;   // Some(3)
 ```
 
-The name keeps its slash (the cluster stores `rows/rejected` as one key), and
-the total is over `completed` jobs, since an aborted job's work is redone by
-its replacement. `Client::custom_statistics` returns the whole tree, with the
-per-job-type breakdown.
+The name keeps its slash (the cluster stores `rows/rejected` as one key). The
+total is for `completed` jobs, because a replacement job does the work of an
+aborted job again. `Client::custom_statistics` returns the full tree, with the
+values for each job type.
 
-See [`crates/ytsaurus-job/examples/counted.rs`](../crates/ytsaurus-job/examples/counted.rs) and
+Refer to [`crates/ytsaurus-job/examples/counted.rs`](../crates/ytsaurus-job/examples/counted.rs) and
 `cargo run -p ytsaurus-client --example statistics`.
 
 ## 11. Test without a cluster
 
-A job is a program that reads a pipe, so run it as one:
+A job is a program that reads a pipe. Thus you can run a job as that type of
+program:
 
 ```sh
 ./my_job < input.bin > table0.bin 4> table1.bin
 ```
 
 [`crates/ytsaurus-job/tests/cat_e2e.rs`](../crates/ytsaurus-job/tests/cat_e2e.rs)
-works this way and catches most protocol mistakes. For the reduce path, [`crates/ytsaurus-job/tests/wordcount_e2e.rs`](../crates/ytsaurus-job/tests/wordcount_e2e.rs)
-simulates the shuffle by sorting the mapper output and inserting key switches.
+uses this method and finds most protocol errors. For the reduce path, [`crates/ytsaurus-job/tests/wordcount_e2e.rs`](../crates/ytsaurus-job/tests/wordcount_e2e.rs)
+simulates the shuffle: it sorts the mapper output and adds key switches.
 
-For a real cluster run, see [`tests/cluster-e2e/README.md`](../tests/cluster-e2e/README.md).
+For a run on an actual cluster, refer to [`tests/cluster-e2e/README.md`](../tests/cluster-e2e/README.md).
 
 ## 12. When something goes wrong
 
-| Symptom | Likely cause |
+| Symptom | Probable cause |
 | --- | --- |
-| `exec format error` on the node | binary is not Linux x86_64; check `file` |
-| output table has garbage rows | something wrote to stdout; use `eprintln!` |
-| output table is short | `writer.finish()` was not called |
-| every reduce key summed together | `enable_key_switch` was not set; on `map-reduce` it goes under `reduce_job_io`, not `job_io` |
-| job fails on some rows only | a `String` column that is not valid UTF-8; use `serde_bytes` |
-| `table_index` always 0 | `enable_input_table_index` was not set |
-| job killed on memory | you are accumulating rows; the reader itself holds ~1 MiB |
-| `YSON bindings required` from the CLI | `pip install ytsaurus-yson` |
-| `Unexpected token ":"` from `--spec` | the spec is JSON; it must be YSON |
-| `Table values cannot have top-level attributes` on write | a column value carries `<...>` attributes; tables cannot store those |
-| output differs from input in an identity job | you decoded and re-encoded, and map keys come back sorted; use `Row::raw()` |
-| `cannot run on a cluster node` from `upload_current_exe` | the launcher is not a Linux x86-64 static binary; build the worker separately and point `YT_WORKER_BINARY` at it (§3) |
-| the job re-runs the launcher on the node | `run_if_inside_job` is not the first thing `main` does, or the uploaded binary is a different build |
-| rows vanish and the operation still succeeds | a mapper is dropping them; count them with a custom statistic (§10) |
-| `not running as a job, so N statistic(s) were not sent` | `JobStatistics::finish` was called outside a job, where fd 5 is not the cluster's |
+| `exec format error` on the node | The binary is not Linux x86_64. Examine it with `file`. |
+| The output table has garbage rows. | Some code wrote to stdout. Use `eprintln!`. |
+| The output table is short. | The job did not call `writer.finish()`. |
+| The reducer adds all the reduce keys together. | The specification did not set `enable_key_switch`. On `map-reduce`, the option goes in `reduce_job_io`, not in `job_io`. |
+| The job fails on some rows only. | A `String` column contains bytes that are not UTF-8. Use `serde_bytes`. |
+| `table_index` is always 0. | The specification did not set `enable_input_table_index`. |
+| The cluster kills the job because of memory. | Your code accumulates rows. The reader itself holds approximately 1 MiB. |
+| `YSON bindings required` from the CLI | `uv pip install --system ytsaurus-yson` |
+| `Unexpected token ":"` from `--spec` | The specification is JSON. It must be YSON. |
+| `Table values cannot have top-level attributes` on write | A column value has `<...>` attributes. Tables cannot store those attributes. |
+| The output is different from the input in an identity job. | Your code decoded the rows and encoded them again, and the map keys come back sorted. Use `Row::raw()`. |
+| `cannot run on a cluster node` from `upload_current_exe` | The launcher is not a static Linux x86-64 binary. Build the worker as a different step and set `YT_WORKER_BINARY` to its path (§3). |
+| The job runs the launcher again on the node. | `run_if_inside_job` is not the first call in `main`, or the uploaded binary is a different build. |
+| Rows go out of the data and the operation completes with no error. | A mapper drops the rows. Count them with a custom statistic (§10). |
+| `not running as a job, so N statistic(s) were not sent` | Your code called `JobStatistics::finish` when it did not run in a job. Then fd 5 does not belong to the cluster. |
 
-Job stderr appears in the operation UI. Set `RUST_BACKTRACE` through the spec to
-get backtraces from a panicking job:
+The stderr of a job shows in the operation UI. To get backtraces from a job
+that panics, set `RUST_BACKTRACE` through the specification:
 
 ```sh
 --spec '{mapper={environment={RUST_BACKTRACE="1"}}}'
@@ -616,7 +648,7 @@ get backtraces from a panicking job:
 
 With [`ytsaurus-client`](../crates/ytsaurus-client/), when an operation
 fails, `wait_for_operation` asks the cluster which jobs failed and what they
-printed, and puts that in the error.
+printed. `wait_for_operation` puts that information in the error.
 
 ```text
 operation 1ba94195-3142e068-103e8-ffe93efc finished as failed: Failed jobs limit exceeded: Process terminated by signal 6
@@ -628,22 +660,24 @@ operation 1ba94195-3142e068-103e8-ffe93efc finished as failed: Failed jobs limit
     boom: this job fails on purpose (row 1, 23 bytes)
 ```
 
-`Process terminated by signal 6` is a Rust panic seen from the cluster: worker
-binaries are built with `panic = "abort"`, so the panic aborts rather than
-unwinds. The message is in the stderr above it.
+`Process terminated by signal 6` is how the cluster sees a Rust panic. The
+build of a worker binary uses `panic = "abort"`, so the panic aborts the
+process and does not unwind. The message of the panic is in the stderr above
+it.
 
-Only the tail of each job's stderr is included, up to a few kilobytes; for the
-whole thing, or for a job that succeeded, use `Client::get_job_stderr`. The
-report costs one `list_jobs` and a few `get_job_stderr` calls per failed
-operation; `Client::with_job_diagnostics(false)` turns it off on installations
+The error contains only the end of the stderr of each job, to a maximum of
+some kilobytes. For the full stderr, or for a job that completed, use
+`Client::get_job_stderr`. For each failed operation, the report costs one
+`list_jobs` call and some `get_job_stderr` calls.
+`Client::with_job_diagnostics(false)` sets the report off on installations
 where `list_jobs` is not welcome.
 
-`cargo run -p ytsaurus-client --example diagnose` shows the whole path on a
+`cargo run -p ytsaurus-client --example diagnose` shows the full path on a
 local cluster with the `boom` worker.
 
 ## Reference
 
 - [YSON](https://ytsaurus.tech/docs/en/user-guide/storage/yson)
 - [Input/output settings](https://ytsaurus.tech/docs/en/user-guide/storage/io-configuration): control attributes
-- [Table switching](https://ytsaurus.tech/docs/en/user-guide/data-processing/operations/table-switch): descriptor numbering
+- [Table switching](https://ytsaurus.tech/docs/en/user-guide/data-processing/operations/table-switch): the numbers of the descriptors
 - [Operation options](https://ytsaurus.tech/docs/en/user-guide/data-processing/operations/operations-options)

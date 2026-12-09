@@ -1,9 +1,11 @@
-//! Heavy-proxy routing where redirect refusal, `/hosts` re-asking, host
-//! validation and host dropping meet: which lookup failures are asked again,
-//! which discovered hosts are kept, and where the token may go.
+//! Heavy-proxy routing where four items interact. The items are the refusal of
+//! a redirect, a second `/hosts` request, the validation of a host and the
+//! removal of a host. The tests show which lookup errors cause a second
+//! request, which discovered hosts the client keeps, and where the token can
+//! go.
 //!
-//! The stub is a listener that stays up, remembers every request, and answers
-//! `/hosts` however the test needs it.
+//! The stub is a listener that stays in operation, keeps a record of each
+//! request, and answers `/hosts` as the test tells it.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -16,11 +18,12 @@ use ytsaurus_client::{Client, ClientError, RetryPolicy};
 
 #[test]
 fn a_cross_origin_hosts_redirect_no_longer_permanently_disables_routing() {
-    // A balancer answers `/hosts` with a cross-origin 307, refused because
-    // the token would be dropped (`ClientError::Redirected`).
-    // `worth_asking_again` counts `Redirected` as worth asking again, so
-    // `base_for` caches `FellBack`, not `Configured`; with the fallback window
-    // at zero, every heavy command asks again.
+    // A balancer answers `/hosts` with a cross-origin 307. The client does not
+    // accept the redirect, because the redirect removes the token
+    // (`ClientError::Redirected`). For `worth_asking_again`, `Redirected` is a
+    // cause to ask again, so `base_for` keeps `FellBack` in the cache, not
+    // `Configured`. With a fallback window of zero, each heavy command asks
+    // again.
     let control = Proxy::new(Hosts::RedirectCrossOrigin);
 
     let client = Client::with_token(&control.url(), "secret-token")
@@ -29,7 +32,7 @@ fn a_cross_origin_hosts_redirect_no_longer_permanently_disables_routing() {
         .with_hosts_retry_after(Duration::ZERO);
 
     for _ in 0..3 {
-        // The upload falls back to the configured address.
+        // The upload uses the configured address as a fallback.
         client
             .write_table("//tmp/t", b"")
             .expect("the upload still succeeds");
@@ -41,7 +44,8 @@ fn a_cross_origin_hosts_redirect_no_longer_permanently_disables_routing() {
         .filter(|line| line.starts_with("GET /hosts"))
         .count();
 
-    // One lookup per command: routing is retried, not disabled for life.
+    // One lookup for each command: the client tries the routing again and does
+    // not disable it permanently.
     assert_eq!(
         hosts_lookups,
         3,
@@ -52,10 +56,10 @@ fn a_cross_origin_hosts_redirect_no_longer_permanently_disables_routing() {
 
 #[test]
 fn the_same_permanence_is_gone_with_a_ten_second_default_too() {
-    // With the default `HOSTS_RETRY_AFTER` window, the client asks once,
-    // falls back, and does not ask again within the window, while every
-    // command still succeeds. The zero-window test above shows the cached
-    // verdict is temporary.
+    // With the default `HOSTS_RETRY_AFTER` window, the client asks one time and
+    // uses the fallback. It does not ask again in the window, and no command
+    // gives an error. The test above, with a window of zero, shows that the
+    // cached result is temporary.
     let control = Proxy::new(Hosts::RedirectCrossOrigin);
 
     let client = Client::with_token(&control.url(), "secret-token")
@@ -68,8 +72,8 @@ fn the_same_permanence_is_gone_with_a_ten_second_default_too() {
             .expect("still succeeds via fallback");
     }
 
-    // One lookup within the window; the configured address serves the rest,
-    // and no command fails.
+    // One lookup in the window. The configured address serves the other
+    // requests, and no command gives an error.
     let hosts_lookups = control
         .requests()
         .iter()
@@ -80,9 +84,9 @@ fn the_same_permanence_is_gone_with_a_ten_second_default_too() {
 
 #[test]
 fn a_same_origin_hosts_redirect_is_now_followed_and_routing_works() {
-    // A same-origin redirect (a balancer canonicalising its own `/hosts` URL)
-    // is followed, token and all: the lookup succeeds, the client learns the
-    // heavy proxy, and the upload reaches it.
+    // The client accepts a same-origin redirect (a balancer that makes its own
+    // `/hosts` URL canonical), with the token. The lookup gives a result, the
+    // client gets the heavy proxy, and the upload gets to the heavy proxy.
     let heavy = Proxy::new(Hosts::naming_itself());
     let control = Proxy::new(Hosts::RedirectSameOriginTo(format!(
         r#"["{}"]"#,
@@ -95,7 +99,7 @@ fn a_same_origin_hosts_redirect_is_now_followed_and_routing_works() {
         .write_table("//tmp/t", b"")
         .expect("writes");
 
-    // The control proxy served the lookup and its redirect; the heavy proxy
+    // The control proxy served the lookup and its redirect. The heavy proxy
     // served the upload.
     assert!(
         control
@@ -118,9 +122,9 @@ fn a_same_origin_hosts_redirect_is_now_followed_and_routing_works() {
 
 #[test]
 fn the_redirected_lookup_is_still_reported_as_a_redirect_when_asked_directly() {
-    // `heavy_proxy()` surfaces the cross-origin refusal as
-    // `ClientError::Redirected` rather than swallowing it; only the router
-    // treats the same error as a reason to fall back.
+    // `heavy_proxy()` returns the cross-origin refusal as
+    // `ClientError::Redirected` and does not hide it. Only the router uses the
+    // same error as a cause to use the fallback.
     let control = Proxy::new(Hosts::RedirectCrossOrigin);
 
     let error = Client::with_token(&control.url(), "secret-token")
@@ -135,18 +139,19 @@ fn the_redirected_lookup_is_still_reported_as_a_redirect_when_asked_directly() {
     );
 }
 
-// -------------------------------------- dropping or keeping a discovered host
+// ----------------------------------------- a discovered host, removed or kept
 
 #[test]
 fn a_discovered_proxy_that_fails_non_retriably_is_not_re_resolved() {
-    // A host is dropped from the pool when `attributable_to_the_host` holds:
-    // `worth_asking_again`, or a rejected certificate (`NotValidForName` names
-    // one host). A failure about the request (cluster code 500, a resolve
-    // error) is not the host's fault and would fail at every host, so the
-    // discovered proxy is kept and not re-resolved. The certificate side is
-    // pinned in
-    // `http::tests::a_rejected_certificate_drops_the_host_and_a_wrong_command_does_not`,
-    // since a stub cannot stage the TLS handshake.
+    // The client removes a host from the pool when `attributable_to_the_host`
+    // is true: `worth_asking_again`, or a rejected certificate
+    // (`NotValidForName` names one host). The host does not cause an error
+    // about the request (cluster code 500, a resolve error), and that error
+    // occurs at each host. Thus the client keeps the discovered proxy and does
+    // not resolve it again.
+    // `http::tests::a_rejected_certificate_drops_the_host_and_a_wrong_command_does_not`
+    // is the test of the certificate case, because a stub cannot do the TLS
+    // handshake.
     let heavy = Proxy::new(Hosts::naming_itself().failing_commands_with(500));
     let control = Proxy::new(Hosts::listing(&heavy.host()));
 
@@ -159,7 +164,8 @@ fn a_discovered_proxy_that_fails_non_retriably_is_not_re_resolved() {
         let _ = client.write_table("//tmp/t", b"");
     }
 
-    // Asked once; the non-retriable failure did not send it back to `/hosts`.
+    // The client asked one time. The non-retriable error did not send it back
+    // to `/hosts`.
     let hosts_lookups = control
         .requests()
         .iter()
@@ -171,7 +177,7 @@ fn a_discovered_proxy_that_fails_non_retriably_is_not_re_resolved() {
         "a non-retriable failure re-resolved: {:?}",
         control.requests()
     );
-    // And every upload went to the one discovered proxy, never elsewhere.
+    // Each upload went to the one discovered proxy and to no other host.
     assert_eq!(
         heavy
             .requests()
@@ -186,8 +192,8 @@ fn a_discovered_proxy_that_fails_non_retriably_is_not_re_resolved() {
 
 #[test]
 fn a_discovered_proxy_that_fails_retriably_is_re_resolved() {
-    // A banned proxy (cluster code 2100) is retriable, so
-    // `worth_asking_again` is true and the client re-asks.
+    // A banned proxy (cluster code 2100) is retriable, so `worth_asking_again`
+    // is true and the client asks again.
     let heavy = Proxy::new(Hosts::naming_itself().failing_commands_with(2100));
     let control = Proxy::new(Hosts::listing(&heavy.host()));
 
@@ -212,13 +218,13 @@ fn a_discovered_proxy_that_fails_retriably_is_re_resolved() {
     );
 }
 
-// ----------------------------------------------------- where the token may go
+// ----------------------------------------------------- where the token can go
 
 #[test]
 fn the_token_reaches_a_validated_discovered_heavy_proxy() {
-    // The token travels to a `/hosts`-named host, as in the C++, Go and
-    // Python clients. The safety is that the host is validated first (next
-    // test), not that the token is withheld.
+    // The token goes to a host that `/hosts` names, as in the C++, Go and
+    // Python clients. The safety comes from the validation of the host first
+    // (the next test), not from a token that the client holds back.
     let heavy = Proxy::new(Hosts::naming_itself());
     let control = Proxy::new(Hosts::listing(&heavy.host()));
 
@@ -242,12 +248,12 @@ fn the_token_reaches_a_validated_discovered_heavy_proxy() {
 
 #[test]
 fn an_at_smuggled_host_is_refused_so_the_token_is_not_sent_to_it() {
-    // A `/hosts` entry `real@evil` is a URL whose host is `evil`. It is
-    // refused (the `@`), the client falls back to the configured address, and
-    // `evil` is never dialled. The upload still succeeds, so the refusal is
-    // safe rather than fatal.
+    // A `/hosts` entry `real@evil` is a URL with the host `evil`. The client
+    // refuses it (the `@`), uses the configured address as a fallback, and does
+    // not connect to `evil`. The upload gives no error, so the refusal is safe
+    // and not fatal.
     let evil = Proxy::new(Hosts::naming_itself());
-    // The configured cluster; the /hosts answer smuggles `evil` behind userinfo.
+    // The configured cluster. The /hosts answer hides `evil` behind userinfo.
     let control = Proxy::new(Hosts::listing(&format!(
         "{}@{}",
         "127.0.0.1:1",
@@ -261,7 +267,7 @@ fn an_at_smuggled_host_is_refused_so_the_token_is_not_sent_to_it() {
         .write_table("//tmp/t", b"")
         .expect("falls back to the configured address");
 
-    // Nothing was ever dialled at the smuggled host.
+    // The client did not connect to the hidden host.
     assert!(
         evil.requests().is_empty(),
         "the token-bearing upload reached the @-smuggled host: {:?}",
@@ -280,13 +286,14 @@ fn an_at_smuggled_host_is_refused_so_the_token_is_not_sent_to_it() {
 
 #[test]
 fn a_plain_http_discovered_host_is_refused_from_an_https_client() {
-    // An `https://` client is not steered onto an `http://` heavy proxy by a
-    // `/hosts` body, which would put the token on the wire in cleartext:
-    // `heavy_base` refuses any name carrying its own scheme. The client here
-    // is configured over http, because a stub cannot serve TLS; the
-    // `http://` entry is refused all the same, and the test checks only that
-    // the http host was never dialled. The https case is pinned in
-    // `http::tests::a_hosts_answer_cannot_send_the_token_somewhere_else`.
+    // A `/hosts` body cannot move an `https://` client to an `http://` heavy
+    // proxy. That move puts the token on the wire in cleartext: `heavy_base`
+    // refuses each name that has its own scheme. The client in this test uses
+    // http, because a stub cannot serve TLS. The client refuses the `http://`
+    // entry also in this configuration. The test makes sure only that the
+    // client did not connect to the http host.
+    // `http::tests::a_hosts_answer_cannot_send_the_token_somewhere_else` is the
+    // test of the https case.
     let evil = Proxy::new(Hosts::naming_itself());
     let control = Proxy::new(Hosts::listing(&format!("http://{}", evil.host())));
 
@@ -305,19 +312,19 @@ fn a_plain_http_discovered_host_is_refused_from_an_https_client() {
 
 // ------------------------------------------------------------------ the stub
 
-/// How a stub proxy answers, given its own address.
+/// The answer of a stub proxy, which gets its own address.
 enum Hosts {
-    /// `/hosts` names `host`; commands succeed.
+    /// `/hosts` names `host`. Commands give no error.
     Listing(String),
-    /// `/hosts` names this listener itself; commands succeed.
+    /// `/hosts` names this listener itself. Commands give no error.
     NamingItself,
-    /// `/hosts` names this listener; every command fails with this cluster code.
+    /// `/hosts` names this listener. Each command gives this cluster code.
     NamingItselfFailing(i64),
-    /// `/hosts` answers 307 to a different origin: refused, as the client
-    /// holds a token.
+    /// `/hosts` answers 307 to a different origin. The client does not accept
+    /// the redirect, because the client holds a token.
     RedirectCrossOrigin,
-    /// `/hosts` answers 307 to the same origin, then serves this list:
-    /// followed.
+    /// `/hosts` answers 307 to the same origin, then serves this list. The
+    /// client accepts the redirect.
     RedirectSameOriginTo(String),
 }
 
@@ -345,12 +352,12 @@ impl Hosts {
             Self::NamingItselfFailing(_) if hosts => ok_body(format!(r#"["{me}"]"#).as_bytes()),
             Self::NamingItselfFailing(code) => cluster_error(*code),
             Self::RedirectCrossOrigin if hosts => {
-                // Port 1 on loopback, which no stub binds, is unambiguously
-                // a different origin.
+                // Port 1 on loopback, which no stub binds, is clearly a
+                // different origin.
                 redirect(307, "http://127.0.0.1:1/hosts")
             }
             Self::RedirectSameOriginTo(list) if head.starts_with("GET /hosts ") => {
-                // Same-origin canonicalisation: `/hosts` to `/hosts/`.
+                // The same-origin canonical form: `/hosts` to `/hosts/`.
                 redirect(307, &format!("http://{me}/hosts/"))
             }
             Self::RedirectSameOriginTo(list) if head.starts_with("GET /hosts/") => {
@@ -361,7 +368,8 @@ impl Hosts {
     }
 }
 
-/// A stand-in proxy that keeps serving and remembers what it was asked.
+/// A substitute proxy that continues to serve and keeps a record of the
+/// requests.
 struct Proxy {
     address: std::net::SocketAddr,
     seen: Arc<Mutex<Vec<String>>>,
@@ -393,7 +401,8 @@ impl Proxy {
         format!("http://{}", self.address)
     }
 
-    /// The address as `/hosts` names one: a bare host and port, no scheme.
+    /// The address as `/hosts` names one: a host and a port only, with no
+    /// scheme.
     fn host(&self) -> String {
         self.address.to_string()
     }
@@ -474,8 +483,8 @@ fn redirect(status: u16, location: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A cluster error in the `X-YT-Error` header, HTTP 200 the way the proxy sends
-/// most of them.
+/// A cluster error in the `X-YT-Error` header, with HTTP 200, as the proxy
+/// sends most of them.
 fn cluster_error(code: i64) -> Vec<u8> {
     let document = format!(r#"{{"code":{code},"message":"stub failure {code}"}}"#);
     format!("HTTP/1.1 200 OK\r\nX-YT-Error: {document}\r\nContent-Length: 0\r\n\r\n").into_bytes()

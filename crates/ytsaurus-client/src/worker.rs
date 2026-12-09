@@ -1,18 +1,20 @@
-//! Can this binary run on a cluster node?
+//! A check that a cluster node can run a binary.
 //!
 //! [`Client::upload_current_exe`](crate::Client::upload_current_exe) uploads
-//! the running executable, and the running executable is often not something a
-//! node can exec: a launcher built on macOS is Mach-O, and one built on a
-//! developer's Linux is dynamically linked against a libc the node does not
-//! have. Both fail on the node, minutes later, with an error that names neither
-//! cause.
+//! the executable of the current process. Frequently a node cannot run that
+//! executable. A launcher from a build on macOS is Mach-O. A launcher from a
+//! build on the Linux of a developer has a dynamic link to a libc that the
+//! node does not have. The two stop on the node after some minutes, and the
+//! error names not one of the two causes.
 //!
-//! So the header is read before the upload. This is a few bytes of ELF, not a
-//! parser: enough to tell "Linux x86-64, no interpreter" from everything else.
+//! Thus the client reads the header before the upload. The code reads a
+//! small number of ELF bytes and is not a parser. The bytes are sufficient to
+//! find if the file is "Linux x86-64, no interpreter" or a different file.
 //! Reference: the ELF-64 header, `e_ident` / `e_machine` / the program header
 //! table.
 
-/// Little-endian 64-bit ELF for x86-64, with no interpreter — or why not.
+/// Makes sure that the binary is a little-endian 64-bit ELF for x86-64 with
+/// no interpreter. If it is not, the error gives the cause.
 pub(crate) fn check_worker_binary(bytes: &[u8]) -> Result<(), String> {
     /// Offsets and constants from the ELF-64 header.
     const HEADER_LEN: usize = 64;
@@ -55,12 +57,12 @@ pub(crate) fn check_worker_binary(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the program header table contains a segment of this type.
+/// Tells if the program header table contains a segment of this type.
 ///
-/// Returns `false` rather than an error on a table that does not fit the file:
-/// this is a sanity check on the way to an upload, not a linter, and refusing a
-/// binary over a header it never reaches would be worse than letting the node
-/// judge it.
+/// Returns `false`, not an error, for a table that does not fit the file.
+/// This function is a basic check before an upload, not a linter. It cannot
+/// read a header that is not in the file. It is better to let the node make
+/// the decision than to refuse the binary because of that header.
 fn has_segment(bytes: &[u8], segment_type: u32) -> bool {
     let offset = usize::try_from(u64::from_le_bytes(
         bytes[0x20..0x28].try_into().expect("64 bytes were checked"),
@@ -74,9 +76,10 @@ fn has_segment(bytes: &[u8], segment_type: u32) -> bool {
     }
 
     (0..count).any(|i| {
-        // Every step is checked: `e_phoff` and `e_phnum` come off disk and may
-        // say anything at all, and overflow here would be a panic in the
-        // launcher over a file it was only inspecting.
+        // The code does a check of each step. `e_phoff` and `e_phnum` come
+        // from the disk and can have all possible values. An overflow here
+        // is a panic in the launcher for a file that the launcher only
+        // examined.
         let Some(start) = i
             .checked_mul(entry_size)
             .and_then(|at| offset.checked_add(at))
@@ -97,8 +100,8 @@ fn has_segment(bytes: &[u8], segment_type: u32) -> bool {
 mod tests {
     use super::*;
 
-    /// A minimal ELF-64 header: x86-64, little-endian, one program header of
-    /// `segment_type` placed straight after the header.
+    /// A minimal ELF-64 header for `machine`: little-endian, one program header
+    /// for each type in `segments` immediately after the header.
     fn elf(machine: u16, segments: &[u32]) -> Vec<u8> {
         const PH_SIZE: usize = 56;
         let mut out = vec![0_u8; 64];
@@ -136,7 +139,7 @@ mod tests {
 
     #[test]
     fn a_mach_o_binary_is_refused() {
-        // What a launcher built on macOS looks like: the Mach-O magic.
+        // The Mach-O magic, which a launcher from a build on macOS has.
         let mut mach_o = vec![0_u8; 128];
         mach_o[..4].copy_from_slice(&0xFEED_FACF_u32.to_le_bytes());
 
@@ -150,7 +153,8 @@ mod tests {
 
     #[test]
     fn an_aarch64_binary_is_refused() {
-        // A Linux ELF built on an arm64 machine: right format, wrong machine.
+        // A Linux ELF from a build on an arm64 machine: the format is
+        // correct and the machine is incorrect.
         let err = check_worker_binary(&elf(0xB7, &[1])).expect_err("aarch64 must fail");
         assert!(err.contains("x86-64"), "{err}");
     }
@@ -163,8 +167,8 @@ mod tests {
 
     #[test]
     fn a_truncated_program_header_table_does_not_panic() {
-        // Claims twenty program headers and provides none. The node can have
-        // the last word; this must not crash the launcher.
+        // The header gives 20 program headers and the file has none. The
+        // node can make the last decision. The launcher must not panic.
         let mut truncated = elf(0x3E, &[]);
         truncated[0x38..0x3A].copy_from_slice(&20_u16.to_le_bytes());
         assert_eq!(check_worker_binary(&truncated), Ok(()));

@@ -1,14 +1,14 @@
-//! The interface as another crate sees it.
+//! The interface as a different crate sees it.
 //!
-//! `#[non_exhaustive]` only bites outside the defining crate, so these are an
-//! integration test. Each `match` names every variant, so without the
-//! attribute its `_` arm is unreachable, which `deny(unreachable_patterns)`
-//! makes a compile error.
+//! `#[non_exhaustive]` has an effect only in a crate that uses this crate,
+//! thus these tests are an integration test. Each `match` names each variant.
+//! Thus, without the attribute, its `_` arm is unreachable, and
+//! `deny(unreachable_patterns)` makes that arm a compile error.
 //!
-//! The struct variants of `SchemaError` and `CodecError` are checked by the
-//! `compile_fail` doctests in `src/non_exhaustive_variants.rs` instead: no
-//! lint, rustc's or clippy's, flags a `..` that a variant pattern does not
-//! need.
+//! The `compile_fail` doctests in `src/non_exhaustive_variants.rs` are the
+//! check of the struct variants of `SchemaError` and `CodecError`. No lint of
+//! rustc or of clippy reports a `..` that is not necessary in a variant
+//! pattern.
 
 #![deny(unreachable_patterns)]
 
@@ -57,7 +57,8 @@ fn codec_error_kind(error: &CodecError) -> &'static str {
     }
 }
 
-/// A `match` on `SchemaError` here needs the `_` arm: variants may be added.
+/// A `match` on `SchemaError` here must have the `_` arm, because a
+/// subsequent version can add variants.
 #[test]
 fn a_match_on_a_schema_error_needs_a_wildcard_arm() {
     let error = Format::new(Vec::new()).unwrap_err();
@@ -65,7 +66,8 @@ fn a_match_on_a_schema_error_needs_a_wildcard_arm() {
     assert_eq!(schema_error_kind(&error), "known");
 }
 
-/// A `match` on `CodecError` here needs the `_` arm: variants may be added.
+/// A `match` on `CodecError` here must have the `_` arm, because a subsequent
+/// version can add variants.
 #[test]
 fn a_match_on_a_codec_error_needs_a_wildcard_arm() {
     let error = CodecError::InvalidSchema(SchemaError::EmptyTableSchemas);

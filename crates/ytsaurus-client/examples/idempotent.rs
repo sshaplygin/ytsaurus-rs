@@ -1,11 +1,11 @@
-//! `idempotent`: a repeated `start_operation` starts one operation.
+//! `idempotent`: a `start_operation` sent two times starts one operation.
 //!
-//! Every mutating command the client sends carries a `mutation_id`; when a
-//! request is repeated, the cluster recognises the ID and returns the first
-//! response instead of applying the change twice. Without it, a 503 on the way
-//! back from a successful `start_operation` would make the retry start a second
-//! operation. The duplicate is forced here by sending the same [`MutationId`]
-//! twice, as a retry does on the wire.
+//! Each mutating command that the client sends has a `mutation_id`. When the
+//! client sends a request again, the cluster identifies the ID. It returns
+//! the first response and does not apply the change two times. Without the
+//! ID, a 503 on the response to a completed `start_operation` makes the
+//! retry start a second operation. The example causes the duplicate: it
+//! sends the same [`MutationId`] two times, as a retry does on the wire.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -18,13 +18,14 @@ use std::process::ExitCode;
 use serde::Serialize;
 use ytsaurus_client::{Client, ClientError, MapSpec, MutationId, OperationType, yson_build};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_idempotent";
 
-/// The worker this launches, as produced by `scripts/build-worker.sh cat`.
+/// The worker that this example starts, as `scripts/build-worker.sh cat`
+/// makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/cat";
 
-/// A couple of rows, so the operation has something to do.
+/// Two rows, thus the operation has work to do.
 const SAMPLE: [Row; 2] = [Row { key: "a", count: 1 }, Row { key: "b", count: 2 }];
 
 fn main() -> ExitCode {
@@ -49,7 +50,7 @@ fn run() -> Result<(), ClientError> {
     }
 
     step("Preparing Cypress");
-    // These mutating commands already carry mutation IDs of their own.
+    // These mutating commands have their own mutation IDs.
     client.remove_tree(BASE)?;
     client.create("map_node", BASE)?;
     client.create("table", &format!("{BASE}/input"))?;
@@ -68,17 +69,18 @@ fn run() -> Result<(), ClientError> {
     let first = client.start_operation_with(OperationType::Map, &spec, &mutation)?;
     done(&format!("first  -> {first}"));
 
-    // The request a retry would send, including the `retry` flag; without it
-    // the cluster refuses the duplicate: `Duplicate request is not marked as
-    // "retry"`.
+    // This is the request that a retry sends, with the `retry` flag. Without
+    // the flag, the cluster does not accept the duplicate: `Duplicate request
+    // is not marked as "retry"`.
     let second = client.start_operation_with(OperationType::Map, &spec, &mutation.as_retry())?;
     done(&format!("second -> {second}"));
 
     check("both calls returned the same operation", first == second)?;
 
     step("And a different ID really does start another one");
-    // Its own output table: on the first one's, it would queue on an
-    // exclusive lock, which says nothing about mutation IDs.
+    // It has its own output table. On the output table of the first
+    // operation, it waits in the queue for an exclusive lock, which shows
+    // nothing about mutation IDs.
     let control = identity_map("control_output");
     let other = client.start_operation_with(OperationType::Map, &control, &MutationId::new())?;
     check(
@@ -96,7 +98,7 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The identity map, writing into `output`.
+/// The identity map, which writes into `output`.
 fn identity_map(output: &str) -> ytsaurus_yson::YsonValue {
     MapSpec::new(
         "./cat",
@@ -109,7 +111,7 @@ fn identity_map(output: &str) -> ytsaurus_yson::YsonValue {
     .to_yson()
 }
 
-/// A row of the input table, serialised by `write_table_rows`.
+/// A row of the input table. `write_table_rows` serializes it.
 #[derive(Serialize)]
 struct Row {
     key: &'static str,

@@ -1,8 +1,9 @@
-//! A [YTsaurus](https://ytsaurus.tech) client over HTTP API v4: static tables,
-//! Cypress, transactions, files, batched commands and operations, with no
-//! Python installation needed. Dynamic tables are reached through
-//! [`create_client`] (or `create_rpc_client` for the RPC proxy), which both
-//! return the transport-independent [`ytsaurus_api::TableClient`].
+//! A [YTsaurus](https://ytsaurus.tech) client through HTTP API v4: static
+//! tables, Cypress, transactions, files, batched commands and operations. A
+//! Python installation is not necessary. [`create_client`] (or
+//! `create_rpc_client` for the RPC proxy) gives access to dynamic tables. The
+//! two functions return [`ytsaurus_api::TableClient`], which is the same
+//! interface for each transport.
 //!
 //! # Example
 //!
@@ -33,37 +34,41 @@
 //! # }
 //! ```
 //!
-//! [`Client::from_env`] lists the environment variables it reads.
-//! [`Client::wait_for_operation`] reports which jobs failed and the tail of
-//! their stderr in [`ClientError::OperationFailed`].
-//! [`Client::attach_operation`] returns an [`Operation`] handle that can pause,
-//! reprice, finish or wait on an operation another process started.
-//! [`Client::start_transaction`] makes a sequence of commands visible all at
-//! once or not at all. Table and file data go to the heavy proxies the cluster
-//! names in `/hosts`; see [`Client::with_proxy_discovery`].
+//! [`Client::from_env`] gives the environment variables that it reads.
+//! [`Client::wait_for_operation`] gives the failed jobs and the end of their
+//! stderr in [`ClientError::OperationFailed`]. [`Client::attach_operation`]
+//! returns an [`Operation`] handle for an operation that a different process
+//! started. The handle can suspend the operation, change its parameters, finish
+//! it or wait for it. With [`Client::start_transaction`], the changes of a
+//! sequence of commands become available at the same time, or not at all. Table
+//! and file data go to the heavy proxies that the cluster gives in `/hosts`
+//! (refer to [`Client::with_proxy_discovery`]).
 //!
 //! # Features
 //!
 //! | Feature | Default | |
 //! | --- | --- | --- |
-//! | `tls` | on | `rustls`, and so `https://` proxies. Off where a worker binary is cross-compiled to musl. |
-//! | `platform-verifier` | off | Trust the operating system's certificate store instead of the Mozilla bundle. |
-//! | `derive` | off | `#[derive(TableRow)]`: a table schema read off the row struct. |
-//! | `rpc` | off | `create_rpc_client`, the RPC proxy as a second transport. Pulls in tokio and prost. |
-//! | `tracing` | off | A span per attempt, and retry messages as `WARN` events. |
+//! | `tls` | on | `rustls`, and thus `https://` proxies. Off where you cross-compile a worker binary to musl. |
+//! | `platform-verifier` | off | The client uses the certificate store of the operating system, not the Mozilla bundle. |
+//! | `derive` | off | `#[derive(TableRow)]`: a table schema that the derive makes from the row struct. |
+//! | `rpc` | off | `create_rpc_client`, the RPC proxy as a second transport. Adds tokio and prost as dependencies. |
+//! | `tracing` | off | A span for each attempt, and retry messages as `WARN` events. |
 //!
-//! `rpc` and `tracing` must stay off in worker builds: a worker should carry
-//! only what it runs on. Sending a `traceparent` ([`TraceContext`]) needs no
-//! feature.
+//! `rpc` and `tracing` must stay off in worker builds: a worker must contain
+//! only the code that it uses. No feature is necessary to send a `traceparent`
+//! ([`TraceContext`]).
 //!
-//! # See also
+//! # More information
 //!
-//! - [The crate README](https://github.com/sshaplygin/ytsaurus-rs/blob/main/crates/ytsaurus-client/README.md),
-//!   which covers each area with an example.
-//! - [The protocol reference](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md):
-//!   the cluster behaviour this client relies on, observed on a cluster.
-//! - [`ytsaurus-job`](https://docs.rs/ytsaurus-job), the runtime for the worker
-//!   side of an operation.
+//! - [The crate
+//!   README](https://github.com/sshaplygin/ytsaurus-rs/blob/main/crates/ytsaurus-client/README.md)
+//!   has an example for each area.
+//! - [The protocol
+//!   reference](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md)
+//!   gives the cluster behavior that this client uses, as observed on a
+//!   cluster.
+//! - [`ytsaurus-job`](https://docs.rs/ytsaurus-job) is the runtime for the
+//!   worker side of an operation.
 
 #![warn(missing_docs)]
 
@@ -76,8 +81,9 @@ mod dynamic;
 // One interface, two transports
 // ---------------------------------------------------------------------------
 
-/// Connects over HTTP API v4, returning the same interface as
-/// `create_rpc_client`. The counterpart of `CreateClient` in the C++ client.
+/// Connects through HTTP API v4 and returns the same interface as
+/// `create_rpc_client`. This function is the equivalent of `CreateClient` in
+/// the C++ client.
 ///
 /// ```no_run
 /// # fn main() -> Result<(), ytsaurus_api::Error> {
@@ -95,7 +101,7 @@ pub fn create_client(
     Ok(Box::new(Client::new(proxy)))
 }
 
-/// Connects over HTTP with a token.
+/// Connects through HTTP with a token.
 pub fn create_client_with_token(
     proxy: &str,
     token: impl Into<String>,
@@ -103,10 +109,10 @@ pub fn create_client_with_token(
     Ok(Box::new(Client::with_token(proxy, token)))
 }
 
-/// Connects to an RPC proxy, returning the same interface as
-/// [`create_client`]. The counterpart of `CreateRpcClient` in the C++ client;
-/// needs the `rpc` feature. The RPC client is pre-release: see
-/// [rpc-compatibility.md](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/rpc-compatibility.md).
+/// Connects to an RPC proxy and returns the same interface as
+/// [`create_client`]. `CreateRpcClient` is its equivalent in the C++ client.
+/// The `rpc` feature is necessary. The RPC client is pre-release (refer to
+/// [rpc-compatibility.md](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/rpc-compatibility.md)).
 ///
 /// ```no_run
 /// # #[cfg(feature = "rpc")]
@@ -124,10 +130,10 @@ pub fn create_client_with_token(
 /// # fn main() {}
 /// ```
 ///
-/// Binds the one RPC proxy at `address`, not an HTTP proxy, and does no
-/// discovery; `discover_proxies` lists them. Calls from several threads are
-/// correct and overlap on its connection, one thread at a time driving its I/O;
-/// for many requests in flight, use the async `ytsaurus_rpc::Client`.
+/// Connects to the one RPC proxy at `address`, not an HTTP proxy, without
+/// discovery (`discover_proxies` gives the list). Calls from many threads are
+/// correct and use its connection together. One thread at a time does its I/O.
+/// The async `ytsaurus_rpc::Client` is for many requests at the same time.
 #[cfg(feature = "rpc")]
 pub fn create_rpc_client(
     address: &str,
@@ -157,9 +163,9 @@ pub mod lock;
 #[cfg(doctest)]
 mod non_exhaustive_variants;
 mod observe;
-/// The operation handle, and what its commands take and answer.
+/// The operation handle, and the input and the result of its commands.
 pub mod operation;
-/// Table paths that carry attributes.
+/// Table paths that have attributes.
 pub mod path;
 mod retry;
 /// Table schemas.
@@ -167,12 +173,13 @@ pub mod schema;
 mod spec;
 /// Streaming table I/O.
 pub mod stream;
-/// The trace a request belongs to.
+/// The trace that a request is a part of.
 pub mod trace;
 mod transaction;
 mod unique;
 mod worker;
-/// Constructors for YSON documents, for specs this crate does not model.
+/// Constructors for YSON documents, for specifications that this crate has no
+/// type for.
 pub mod yson_build;
 
 pub use crate::batch::BatchRequest;
@@ -187,7 +194,7 @@ pub use crate::operation::{
 pub use crate::path::{Key, RowRange, TablePath};
 pub use crate::retry::{MutationId, Repeatable, RetryPolicy};
 pub use crate::schema::{Column, ColumnType, SortOrder, TableRow, TableSchema};
-// The derive and the trait share a name, as `serde::Serialize` does.
+// The derive and the trait have the same name, as with `serde::Serialize`.
 pub use crate::spec::{
     EraseSpec, MapReduceSpec, MapSpec, MergeMode, MergeSpec, OperationType, ReduceSpec,
     RemoteCopySpec, SortSpec, VanillaSpec, VanillaTask,
@@ -207,68 +214,74 @@ use crate::http::{Payload, Transport};
 use ytsaurus_skiff::Decoder as SkiffDecoder;
 use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue, from_slice};
 
-/// Default request timeout.
+/// The default timeout of a request.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// How often [`Client::wait_for_operation`] asks the cluster for progress.
+/// The interval at which [`Client::wait_for_operation`] asks the cluster for
+/// progress.
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// How many failed jobs a failed operation reports: jobs of one operation
-/// usually fail the same way.
+/// The number of failed jobs that a failed operation reports. The jobs of one
+/// operation usually fail for the same cause.
 const REPORTED_JOBS: u32 = 3;
 
-/// How much of a job's stderr, from its tail, goes into the error message.
+/// The quantity of the stderr of a job, from its end, that goes into the error
+/// message.
 const STDERR_EXCERPT: usize = 4096;
 
-/// Where the cluster's file cache lives: the Python wrapper's path, so an
-/// installation's existing cache is shared.
+/// The location of the file cache of the cluster. It is the path of the Python
+/// wrapper, thus the client uses the same cache as an installation that has
+/// one.
 const DEFAULT_FILE_CACHE: &str = "//tmp/yt_wrapper/file_storage/new_cache";
 
-/// Where a worker goes when the file cache refuses it: the users' scratch
-/// directory. A refusal here is reported, not worked around.
+/// The location of a worker when the file cache does not accept it: the scratch
+/// directory of the users. The client reports a refusal in this directory and
+/// does not try a different location.
 const UNCACHED_UPLOAD_DIR: &str = "//tmp";
 
-/// `Access denied`: the code [`Client::upload_worker_cached`] treats as "the
-/// file cache refuses this caller".
+/// `Access denied`: the code that [`Client::upload_worker_cached`] reads as
+/// "the file cache does not accept this caller".
 const ACCESS_DENIED: i64 = 901;
 
-/// The `{value=…}` API v4 wraps a structured answer in. Unknown keys are
-/// ignored.
+/// The `{value=…}` in which API v4 puts a structured answer. The decoder
+/// ignores unknown keys.
 #[derive(serde::Deserialize)]
 struct Envelope<T> {
     value: T,
 }
 
-/// A worker binary on the cluster, as [`Client::upload_worker_cached`] left it.
+/// A worker binary that [`Client::upload_worker_cached`] put on the cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CachedFile {
-    /// Cypress path to reference from a spec.
+    /// The Cypress path to give in a specification.
     pub path: String,
-    /// The name to give it in the job's sandbox.
+    /// The name to give the file in the sandbox of the job.
     ///
-    /// The cached node is named after the file's hash, so a command like
-    /// `./my_job` needs this passed to
+    /// The name of the cached node is the hash of the file. Thus, for a command
+    /// (for example `./my_job`), the caller must give this name to
     /// [`MapSpec::with_local_file_named`].
     pub name: String,
-    /// Whether this call had to upload it. `false` is a cache hit.
+    /// `true` if this call uploaded the file. `false` means that the file was
+    /// in the cache.
     pub uploaded: bool,
-    /// Whether [`CachedFile::path`] is inside the shared file cache: `false`
-    /// only when the cache refused this caller and the worker went up under
-    /// `//tmp` instead.
+    /// `true` if [`CachedFile::path`] is in the shared file cache. It is
+    /// `false` only when the cache did not accept this caller and the worker
+    /// went to `//tmp`.
     ///
-    /// **Branch on this, not on `uploaded`, before removing the node.**
-    /// Removing a cached one evicts a shared entry for everyone; an uncached
-    /// one under `//tmp` never expires and is the caller's to remove.
+    /// **Before you remove the node, make the decision from this field, not
+    /// from `uploaded`.** If you remove a cached node, the shared entry is not
+    /// available to all users. A node in `//tmp` that is not cached does not
+    /// expire, and the caller must remove it.
     pub cached: bool,
 }
 
-/// What an upload through the file cache came to.
+/// The result of an upload through the file cache.
 enum Cached {
-    /// It is in the cache, at this path.
+    /// The file is in the cache, at this path.
     At(String),
-    /// The cache refused this caller; [`Client::upload_worker_cached`] then
-    /// uploads outside it.
+    /// The cache did not accept this caller. [`Client::upload_worker_cached`]
+    /// then uploads to a location that is not in the cache.
     Refused(ClientError),
 }
 
@@ -284,8 +297,8 @@ pub struct Client {
 impl Client {
     /// Connects to `proxy`, with no token.
     ///
-    /// `proxy` may be a bare host (`cluster.example.com`, assumed HTTPS) or
-    /// carry a scheme (`http://localhost:8000`).
+    /// `proxy` can be a host only (`cluster.example.com`, for which the client
+    /// uses HTTPS) or can have a scheme (`http://localhost:8000`).
     #[must_use]
     pub fn new(proxy: &str) -> Self {
         Self {
@@ -296,7 +309,7 @@ impl Client {
         }
     }
 
-    /// Connects to `proxy` using `token` for authentication.
+    /// Connects to `proxy` and uses `token` for authentication.
     #[must_use]
     pub fn with_token(proxy: &str, token: impl Into<String>) -> Self {
         Self {
@@ -307,39 +320,40 @@ impl Client {
         }
     }
 
-    /// Connects using `YT_PROXY`, and whatever token the environment offers.
+    /// Connects with `YT_PROXY` and the token that the environment gives.
     ///
-    /// The token is looked for as the `yt` CLI does, stopping at the first
-    /// source that has one: `YT_TOKEN`, the file named by `YT_TOKEN_PATH`, then
-    /// `~/.yt/token`. A token read from a file is trimmed, so a trailing
-    /// newline does not fail authentication; an unreadable file means no token.
+    /// The token comes from the first source that has one, as in the `yt` CLI:
+    /// `YT_TOKEN`, the file that `YT_TOKEN_PATH` names, then `~/.yt/token`. The
+    /// client trims a token from a file, thus a newline at its end does not
+    /// prevent authentication. A file that it cannot read gives no token.
     ///
-    /// The other variables are inert when unset, as in [`Client::new`]:
+    /// A variable below that is not set has no effect, as in [`Client::new`]:
     ///
     /// | Variable | Effect |
     /// | --- | --- |
-    /// | `YT_PROXY_SUFFIX` | Completes a bare cluster name: `YT_PROXY=hume` with `YT_PROXY_SUFFIX=.yt.example.net` addresses `hume.yt.example.net`. Off unless set, and applied only to a name with no dot, no colon and no `localhost` in it — the gate the Go SDK uses. There is no builder for this one: in Rust, spell the address out. |
-    /// | `YT_CA_BUNDLE` | A PEM file of roots, for a cluster behind a private CA, which otherwise fails with `invalid peer certificate: UnknownIssuer`. Every block must be an X.509 certificate, or the whole file is refused. Read by the transport, so by [`Client::new`] too, and only in a build with the `tls` feature. |
-    /// | `YT_HEAVY_PROXY_DOMAINS` | One more domain — or several, comma- or space-separated — that `/hosts` may name a heavy proxy under. [`Client::with_heavy_proxies_under`]. |
-    /// | `YT_HEAVY_PROXIES_ANYWHERE` | `1`, `true` or `yes` removes the domain rule outright. [`Client::with_heavy_proxies_anywhere`]. |
-    /// | `YT_FILE_CACHE` | Where [`Client::upload_worker_cached`] keeps its files, for an installation whose shared cache is read-only. [`Client::with_file_cache`]. |
+    /// | `YT_PROXY_SUFFIX` | Makes a cluster name that has no domain complete: `YT_PROXY=hume` with `YT_PROXY_SUFFIX=.yt.example.net` gives the address `hume.yt.example.net`. It applies only to a name with no dot, no colon and no `localhost` in it, which is the condition that the Go SDK uses. No builder method sets this suffix: in Rust, write the full address. |
+    /// | `YT_CA_BUNDLE` | A PEM file of root certificates, for a cluster that uses a private CA. Without it, a connection to that cluster gives the error `invalid peer certificate: UnknownIssuer`. Each block must be an X.509 certificate. If one block is not, the client does not accept the file. The transport reads this variable, thus [`Client::new`] reads it too, and only in a build with the `tls` feature. |
+    /// | `YT_HEAVY_PROXY_DOMAINS` | One more domain in which `/hosts` can name a heavy proxy. More than one domain is possible, with commas or spaces between them ([`Client::with_heavy_proxies_under`]). |
+    /// | `YT_HEAVY_PROXIES_ANYWHERE` | `1`, `true` or `yes` removes the domain rule fully ([`Client::with_heavy_proxies_anywhere`]). |
+    /// | `YT_FILE_CACHE` | The location where [`Client::upload_worker_cached`] keeps its files, for an installation of which the shared cache is read-only ([`Client::with_file_cache`]). |
     ///
-    /// `YT_HEAVY_PROXIES_ANYWHERE` is applied after `YT_HEAVY_PROXY_DOMAINS`, so
-    /// the wider wins. The environment can widen the heavy-proxy rule but not
-    /// narrow it: [`Client::with_heavy_proxies_in`] is set only in Rust. Values
-    /// are trimmed, and a variable set to the empty string counts as unset.
+    /// `YT_HEAVY_PROXIES_ANYWHERE` applies after `YT_HEAVY_PROXY_DOMAINS`, thus
+    /// the wider rule applies. The environment can make the heavy-proxy rule
+    /// wider, not narrower: [`Client::with_heavy_proxies_in`] has no variable.
+    /// The client trims each value, and an empty value is the same as no value.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if `YT_PROXY` is unset or empty.
+    /// Returns [`ClientError::Config`] if `YT_PROXY` is not set or is empty.
     pub fn from_env() -> Result<Self> {
         Self::from_lookup(environment_value)
     }
 
-    /// [`Client::from_env`] with the variables handed in, so tests need not
-    /// write the process environment. The token still comes from
-    /// [`token_from_environment`]. Trimming and empty-is-unset live here, on
-    /// the path every caller takes, rather than in the lookup.
+    /// [`Client::from_env`] with the variables as a parameter, thus tests do
+    /// not write the process environment. The token comes from
+    /// [`token_from_environment`] in the two functions. This function trims
+    /// each value and reads an empty value as not set, because each caller goes
+    /// through it. The lookup does not do that work.
     fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let value = |name: &str| {
             lookup(name)
@@ -374,120 +388,126 @@ impl Client {
         Ok(client)
     }
 
-    /// Overrides how often [`Client::wait_for_operation`] polls.
+    /// Sets the poll interval of [`Client::wait_for_operation`].
     #[must_use]
     pub fn with_poll_interval(mut self, interval: Duration) -> Self {
         self.poll_interval = interval;
         self
     }
 
-    /// Overrides the request timeout, which defaults to two minutes.
+    /// Sets the request timeout. The default is two minutes.
     ///
-    /// For a buffered command the limit is per attempt and end to end: the
-    /// redirects of one attempt share it, and a retry gets a fresh one. A
-    /// streaming transfer ([`Client::read_table_streaming`],
-    /// [`Client::write_table_rows`] and their kin) is not cut off mid-table:
-    /// the timeout bounds connecting, sending the request and receiving the
-    /// response headers, not the data.
+    /// For a buffered command, the limit applies to each attempt from start to
+    /// end. The redirects of one attempt use the same limit, and a retry gets a
+    /// new limit. The client does not stop a streaming transfer
+    /// ([`Client::read_table_streaming`], [`Client::write_table_rows`] and the
+    /// related methods) in the middle of a table. There, the
+    /// timeout is a limit on the time to connect, to send the request and to
+    /// receive the response headers, not the data.
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.transport.set_timeout(timeout);
         self
     }
 
-    /// Overrides how a failed request is repeated. The default is five attempts
-    /// with a doubling delay; [`RetryPolicy::none`] turns it off.
+    /// Sets how the client tries a failed request again. The default is five
+    /// attempts with a delay that is two times longer after each attempt.
+    /// [`RetryPolicy::none`] disables retries.
     ///
-    /// Applies to light commands only. Heavy ones (table, file and
-    /// dynamic-table I/O) are sent once whatever the policy, because the
-    /// documentation says they cannot be retried; use a transaction to make one
-    /// atomic.
+    /// The policy applies to light commands only. The client sends a heavy
+    /// command (table, file and dynamic-table I/O) one time with each policy.
+    /// The documentation says that a retry of a heavy command is not
+    /// possible. A transaction makes a heavy command atomic.
     #[must_use]
     pub fn with_retries(mut self, policy: RetryPolicy) -> Self {
         self.transport.set_retries(policy);
         self
     }
 
-    /// Overrides where [`Client::upload_worker_cached`] keeps its files.
+    /// Sets the location where [`Client::upload_worker_cached`] keeps its
+    /// files.
     ///
-    /// Defaults to the Python wrapper's `//tmp/yt_wrapper/file_storage/new_cache`,
-    /// shared with the rest of the installation and subject to its expiry. On a
-    /// managed installation that default is read-only to an ordinary user: an
-    /// upload then degrades to a plain one, but nothing can clear an entry.
-    /// `YT_FILE_CACHE` sets this for [`Client::from_env`].
+    /// The default is the `//tmp/yt_wrapper/file_storage/new_cache` of the
+    /// Python wrapper. The other users of the installation use the same cache,
+    /// and its entries expire as the installation sets. On a managed
+    /// installation, an ordinary user cannot write to that default. An upload
+    /// then becomes a plain upload, but nothing can remove an entry.
+    /// `YT_FILE_CACHE` sets this location for [`Client::from_env`].
     #[must_use]
     pub fn with_file_cache(mut self, path: impl Into<String>) -> Self {
         self.file_cache = path.into();
         self
     }
 
-    /// Overrides whether heavy commands ask the cluster where to go.
+    /// Sets if a heavy command asks the cluster for its destination.
     ///
     /// Heavy commands are table, file and row data: [`Client::write_table`],
     /// [`Client::read_table`], [`Client::write_file`], [`Client::read_file`],
-    /// [`Client::upload_worker`] and their streaming forms, and the four
-    /// dynamic-table methods, such as [`Client::lookup_rows_dynamic`]. A
-    /// control proxy refuses them, so by default the first one asks `/hosts`,
-    /// keeps the answer as a pool and sends each heavy command to a random
-    /// member; light commands stay on the configured address.
+    /// [`Client::upload_worker`], their streaming forms, and the four
+    /// dynamic-table methods (for example [`Client::lookup_rows_dynamic`]). A
+    /// control proxy does not accept them. Thus, by default, the first one asks
+    /// `/hosts`, the client keeps the answer as a pool, and each one goes to a
+    /// random member. Light commands stay on the configured address.
     ///
-    /// - The pool is refreshed lazily ([`Client::with_host_list_refresh_interval`]).
-    /// - A host that fails a command for a reason of its own is dropped. Only
-    ///   an empty pool falls back to the configured address, until
-    ///   [`Client::with_hosts_retry_after`] has passed.
-    /// - A cluster naming no heavy proxy, or on loopback, uses the configured
-    ///   address for everything.
-    /// - A discovered name must share the configured domain, and takes its
-    ///   scheme and port from it ([`Client::with_heavy_proxies_anywhere`]).
+    /// - The refresh is lazy ([`Client::with_host_list_refresh_interval`]).
+    /// - The client drops a host that fails a command for a cause of its own.
+    ///   Only an empty pool uses the configured address, until the time of
+    ///   [`Client::with_hosts_retry_after`] ends.
+    /// - A cluster with no heavy proxy, or on loopback, uses the configured
+    ///   address for all commands.
+    /// - A discovered name must be in the configured domain. Its scheme and
+    ///   port are the configured ones
+    ///   ([`Client::with_heavy_proxies_anywhere`]).
     ///
-    /// `true` asks even on loopback (a port-forward into a real installation);
-    /// `false` pins every command to the configured address (a balancer that
-    /// routes by role). Neither disturbs what a client this was cloned from
-    /// has resolved. [`Client::heavy_proxy`] shows the result; [details](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#where-a-heavy-command-goes).
+    /// With `true`, the client asks on loopback too (a port-forward into a real
+    /// installation). With `false`, each command goes to the configured address
+    /// (a balancer that routes by role). Not one changes the hosts that the
+    /// clone source resolved. [`Client::heavy_proxy`] shows the result (refer to
+    /// [the protocol reference](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#where-a-heavy-command-goes)).
     #[must_use]
     pub fn with_proxy_discovery(mut self, enabled: bool) -> Self {
         self.transport.set_proxy_discovery(enabled);
         self
     }
 
-    /// Lets `/hosts` name a heavy proxy outside the configured domain.
+    /// Lets `/hosts` name a heavy proxy that is not in the configured domain.
     ///
-    /// Off by default: a discovered name is used only if it is the configured
-    /// host or under its parent domain, so `https://cluster.example.net`
-    /// follows `n0132-sas.example.net` and not `n0132-sas.somewhere-else.net`.
-    /// A dotless configured name is matched as a non-leftmost label: `hume`
-    /// follows `n0008-sas.hume.yt.example.net`. Refused names are passed over;
-    /// if a whole `/hosts` answer is refused, heavy commands go to the
-    /// configured address and the client says so once. The symptom is
+    /// Off by default: a discovered name must be the configured host or be in
+    /// its parent domain. `https://cluster.example.net` uses
+    /// `n0132-sas.example.net` and not `n0132-sas.somewhere-else.net`. A
+    /// configured name with no dot must be a label that is not the leftmost
+    /// one: `hume` uses `n0008-sas.hume.yt.example.net`. The client ignores
+    /// other names. If it ignores a full `/hosts` answer, heavy commands go to
+    /// the configured address and it says so one time. The symptom is
     /// `Control proxy may not serve heavy requests with input data` while
     /// [`Client::heavy_proxy`] shows a declined address.
     ///
-    /// The domain rule guards against a typo and an obviously foreign name,
-    /// not the token; [`Client::with_heavy_proxies_in`] is a boundary, and
-    /// [`Client::with_heavy_proxies_under`] widens the rule by one domain. With
-    /// the rule off, the scheme and port still come from the configured
-    /// address, and a name carrying `://`, `/`, `@` or whitespace is refused.
+    /// The rule is a safeguard against a typing error and a clearly foreign
+    /// name, not for the token. [`Client::with_heavy_proxies_in`] is a
+    /// boundary, and [`Client::with_heavy_proxies_under`] adds one domain. With
+    /// the rule off, the configured address gives the scheme and port, and the
+    /// client accepts no name that contains `://`, `/`, `@` or whitespace.
     ///
     /// ```
     /// let client = ytsaurus_client::Client::new("https://cluster.example.net")
     ///     .with_heavy_proxies_anywhere(true);
     /// ```
     ///
-    /// The last of these three setters to be called decides. None disturbs
-    /// what a client this was cloned from has resolved.
+    /// Of these three setters, the last call applies. Not one changes the hosts
+    /// that the clone source resolved.
     #[must_use]
     pub fn with_heavy_proxies_anywhere(mut self, enabled: bool) -> Self {
         self.transport.set_heavy_proxies_anywhere(enabled);
         self
     }
 
-    /// Restricts heavy commands to a list of proxies written out by hand: the
-    /// one setting that is a boundary for the token rather than a heuristic.
+    /// Limits heavy commands to a list of proxies that you write by hand. This
+    /// is the one setting that is a boundary for the token and not a heuristic.
     ///
-    /// Names are compared without their ports and without case. The port still
-    /// comes from the configured address, or from the `/hosts` entry when it
-    /// carries one; the scheme comes from the configured address; a name
-    /// carrying `://`, `/`, `@` or whitespace is refused.
+    /// The client compares names without their ports and without case. The port
+    /// comes from the configured address, or from the `/hosts` entry when the
+    /// entry has one. The scheme comes from the configured address. The client
+    /// does not accept a name that contains `://`, `/`, `@` or whitespace.
     ///
     /// ```
     /// use ytsaurus_client::Client;
@@ -496,11 +516,11 @@ impl Client {
     ///     .with_heavy_proxies_in(["n0132-sas.example.net", "n0133-sas.example.net"]);
     /// ```
     ///
-    /// An empty list admits nothing, so every heavy command stays on the
-    /// configured address, as `with_proxy_discovery(false)` would. The last of
-    /// this, [`Client::with_heavy_proxies_anywhere`] and
-    /// [`Client::with_heavy_proxies_under`] to be called decides. None disturbs
-    /// what a client this was cloned from has resolved.
+    /// An empty list accepts nothing, thus each heavy command stays on the
+    /// configured address, as with `with_proxy_discovery(false)`. Of this
+    /// setter, [`Client::with_heavy_proxies_anywhere`] and
+    /// [`Client::with_heavy_proxies_under`], the last call applies. Not one
+    /// changes the hosts that the clone source resolved.
     #[must_use]
     pub fn with_heavy_proxies_in<I, S>(mut self, names: I) -> Self
     where
@@ -512,30 +532,30 @@ impl Client {
         self
     }
 
-    /// Lets `/hosts` name a heavy proxy under a domain given here, as well as
-    /// under the configured address's own.
+    /// Lets `/hosts` name a heavy proxy in a domain that you give here, and in
+    /// the domain of the configured address.
     ///
-    /// For an installation that publishes its heavy proxies in another zone,
-    /// such as `n0132-sas.rack7.proxy-zone.net` for `cluster.example.net`:
-    /// the default rule refuses them all, and a hand-written list goes stale
-    /// when a proxy rotates.
+    /// This is for an installation that publishes its heavy proxies in a
+    /// different zone, for example `n0132-sas.rack7.proxy-zone.net` for
+    /// `cluster.example.net`. The default rule accepts none of them, and a list
+    /// that you write by hand becomes stale when a proxy changes.
     ///
     /// ```
     /// let client = ytsaurus_client::Client::new("https://cluster.example.net")
     ///     .with_heavy_proxies_under(["proxy-zone.net"]);
     /// ```
     ///
-    /// A domain matches itself and anything under it, without case. Surrounding
-    /// space, a leading or trailing dot, a leading `*`, a scheme and a port are
-    /// all accepted. An entry with no dot (`net`) is dropped, since it would
-    /// admit a whole top-level domain.
+    /// A domain accepts itself and each name below it, without case. Space
+    /// around it, a dot at its start or end, a `*` at its start, a scheme and a
+    /// port are all permitted. The client drops an entry with no dot (`net`),
+    /// because it accepts a full top-level domain.
     ///
-    /// The configured address's own domain still applies, so an empty list is
-    /// the default. A second call replaces the first;
-    /// `with_heavy_proxies_anywhere(false)` after this discards these domains.
-    /// Still a suffix rule, not a boundary ([`Client::with_heavy_proxies_in`]).
-    /// The last of the three setters to be called decides, and none disturbs
-    /// what a client this was cloned from has resolved.
+    /// The domain of the configured address applies too, thus an empty list is
+    /// the default. A second call replaces the first.
+    /// `with_heavy_proxies_anywhere(false)` after this call discards these
+    /// domains. This is a suffix rule, not a boundary
+    /// ([`Client::with_heavy_proxies_in`]). Of the three setters, the last call
+    /// applies, and not one changes the hosts that the clone source resolved.
     #[must_use]
     pub fn with_heavy_proxies_under<I, S>(mut self, domains: I) -> Self
     where
@@ -547,12 +567,13 @@ impl Client {
         self
     }
 
-    /// Overrides the budget for the `/hosts` lookup, which defaults to 800 ms.
+    /// Sets the time limit for the `/hosts` lookup. The default is 800 ms.
     ///
-    /// Independent of [`Client::with_timeout`], and may be set above it. A
-    /// lookup that runs out of budget leaves heavy commands on the configured
-    /// address. The first heavy command is often a client's first request, so
-    /// DNS, TCP and a TLS handshake fall inside this budget.
+    /// This limit is independent of [`Client::with_timeout`] and can be larger
+    /// than it. When a lookup uses all of its time, heavy commands stay on the
+    /// configured address. The first heavy command is frequently the first
+    /// request of a client, thus DNS, TCP and a TLS handshake are in this
+    /// limit.
     ///
     /// ```
     /// use std::time::Duration;
@@ -567,30 +588,31 @@ impl Client {
         self
     }
 
-    /// Overrides how long routing stays off after it falls back, which defaults
-    /// to ten seconds.
+    /// Sets how long routing stays off after a fallback. The default is ten
+    /// seconds.
     ///
-    /// Applies after a `/hosts` lookup fails for a reason that may pass, and
-    /// after every host in the pool has been dropped: heavy commands use the
-    /// configured address and the cluster is asked again after this long. A
-    /// settled answer (no such endpoint, not a list of names, no heavy proxy)
-    /// and a failed refresh wait [`Client::with_host_list_refresh_interval`]
-    /// instead.
+    /// This time applies after a `/hosts` lookup fails for a cause that can go
+    /// away, and after the client dropped each host of the pool. Heavy commands
+    /// use the configured address, and the client asks the cluster again after
+    /// this time. For a settled answer (no such endpoint, not a list of names,
+    /// no heavy proxy) and for a failed refresh, the client waits for
+    /// [`Client::with_host_list_refresh_interval`].
     #[must_use]
     pub fn with_hosts_retry_after(mut self, after: Duration) -> Self {
         self.transport.set_hosts_retry_after(after);
         self
     }
 
-    /// Overrides how old a `/hosts` answer may grow before a heavy command
-    /// re-asks, which defaults to one minute.
+    /// Sets the maximum age of a `/hosts` answer before a heavy command asks
+    /// again. The default is one minute.
     ///
-    /// The default follows the documentation's advice. The refresh is lazy, as
-    /// in the C++ SDK: the heavy command that finds the list stale asks first,
-    /// with no background thread. A failed refresh keeps the previous answer
-    /// for another interval. A refresh also restores a host dropped after a
-    /// failure of its own (a refused connection, a 503, a certificate not
-    /// matching its name).
+    /// The default is the value that the documentation recommends. The refresh
+    /// is lazy, as in the C++ SDK: the heavy command that finds a stale list
+    /// asks first, and there is no background thread. After a failed refresh,
+    /// the client keeps the answer that it has for one more interval. A refresh
+    /// also puts back a host that the client dropped after a failure of that
+    /// host (a refused connection, a 503, a certificate that does not agree
+    /// with its name).
     ///
     /// ```
     /// use std::time::Duration;
@@ -600,51 +622,57 @@ impl Client {
     ///     .with_host_list_refresh_interval(Duration::from_secs(300));
     /// ```
     ///
-    /// `Duration::ZERO` re-asks before every heavy command. `Duration::MAX`
-    /// disables the refresh; a failed host is still dropped, and an emptied
-    /// pool still falls back and re-asks.
+    /// With `Duration::ZERO`, the client asks again before each heavy command.
+    /// `Duration::MAX` disables the refresh. With it, the client continues to
+    /// drop a failed host, and an empty pool continues to use the fallback and
+    /// to ask again.
     #[must_use]
     pub fn with_host_list_refresh_interval(mut self, interval: Duration) -> Self {
         self.transport.set_host_list_refresh_interval(interval);
         self
     }
 
-    /// Turns the failed-job report in [`Client::wait_for_operation`] on or off.
+    /// Enables or disables the failed-job report in
+    /// [`Client::wait_for_operation`].
     ///
-    /// On by default: a failed operation costs one `list_jobs` and a few
-    /// `get_job_stderr` calls. The YTsaurus documentation asks that `list_jobs`
-    /// not be used without an administrator's approval; switch this off where
-    /// that approval was not given.
+    /// The report is on by default: for a failed operation it uses one
+    /// `list_jobs` call and a small number of `get_job_stderr` calls. The
+    /// YTsaurus documentation tells users not to use `list_jobs` without the
+    /// approval of an administrator. Where no administrator gave that approval,
+    /// the report must be off.
     #[must_use]
     pub fn with_job_diagnostics(mut self, enabled: bool) -> Self {
         self.job_diagnostics = enabled;
         self
     }
 
-    /// Binds this client to an existing transaction.
+    /// Binds this client to a transaction that is in progress.
     ///
-    /// Every command it then sends happens inside that transaction, except the
-    /// dynamic-table and queue commands, the `*_rows_dynamic` methods among
-    /// them, which fail with [`ClientError::BoundTransaction`] before they are
-    /// sent. Nothing pings it on this path, so it expires unless its owner or
-    /// [`Client::ping_transaction`] keeps it alive; finish it with
-    /// [`Client::commit_transaction`] or [`Client::abort_transaction`]. No round
-    /// trip and no thread, unlike [`Client::attach_transaction`].
+    /// Each command that the client then sends is in that transaction. The
+    /// exceptions are the dynamic-table and queue commands, and the
+    /// `*_rows_dynamic` methods are in that group. They return
+    /// [`ClientError::BoundTransaction`], and the client does not send them.
+    /// Nothing pings the transaction here, thus it expires unless its owner or
+    /// [`Client::ping_transaction`] pings it. [`Client::commit_transaction`] or
+    /// [`Client::abort_transaction`] finishes it.
+    ///
+    /// This method uses no round trip and no thread.
+    /// [`Client::attach_transaction`] uses the two.
     #[must_use]
     pub fn with_transaction(mut self, id: impl Into<String>) -> Self {
         self.transport.set_transaction(Some(id.into()));
         self
     }
 
-    /// The transaction this client is bound to, if any.
+    /// The transaction that this client is bound to, if there is one.
     #[must_use]
     pub fn transaction_id(&self) -> Option<&str> {
         self.transport.transaction()
     }
 
-    /// Puts every request this client sends into `context`'s trace, by sending
-    /// a `traceparent` header: the proxy's span for each request is placed
-    /// inside that trace. Nothing is emitted from this process.
+    /// Puts each request that this client sends into the trace of `context`.
+    /// The client sends a `traceparent` header, and the proxy puts its span for
+    /// each request in that trace. This process sends no trace data.
     ///
     /// ```
     /// use ytsaurus_client::{Client, TraceContext};
@@ -658,35 +686,35 @@ impl Client {
     /// # }
     /// ```
     ///
-    /// [`TraceContext::new`] starts a trace for a program that was not called
-    /// by anything, and [`TraceContext::yt_trace_id`] spells its id the way the
-    /// cluster's own logs and UI do.
+    /// [`TraceContext::new`] starts a trace for a program that no other program
+    /// called. [`TraceContext::yt_trace_id`] gives the ID of the trace in the
+    /// form that the logs and the UI of the cluster use.
     ///
-    /// A [`Transaction`] started from this client inherits the context, pings
-    /// included.
+    /// A [`Transaction`] that this client starts gets the context, and its
+    /// pings get it too.
     #[must_use]
     pub fn with_trace_context(mut self, context: &TraceContext) -> Self {
         self.transport.set_trace(context);
         self
     }
 
-    /// The `traceparent` header this client sends, if it was given one.
+    /// The `traceparent` header that this client sends, if it got one.
     #[must_use]
     pub fn traceparent(&self) -> Option<&str> {
         self.transport.trace()
     }
 
-    /// The `tracestate` header this client sends, if the context it joined
-    /// carried one. See [`TraceContext::with_tracestate`].
+    /// The `tracestate` header that this client sends, if the context that it
+    /// joined had one (refer to [`TraceContext::with_tracestate`]).
     #[must_use]
     pub fn tracestate(&self) -> Option<&str> {
         self.transport.tracestate()
     }
 
-    /// Starts a transaction, and keeps it alive while the handle lives.
+    /// Starts a transaction and pings it during the life of the handle.
     ///
-    /// Everything sent through the returned [`Transaction`] is invisible to
-    /// everything else until it commits, and is discarded if it does not:
+    /// A change through the returned [`Transaction`] is not available to others
+    /// until it commits. Without a commit, the cluster discards it:
     ///
     /// ```no_run
     /// # use ytsaurus_client::Client;
@@ -699,11 +727,11 @@ impl Client {
     /// # Ok::<(), ytsaurus_client::ClientError>(())
     /// ```
     ///
-    /// The transaction expires 30 seconds after its last ping, the cluster's
-    /// default. The handle pings it every ten, counted from when the start was
-    /// sent, so a start slower than that (a retried one can be) pings once
-    /// before it returns. [`Client::start_transaction_with`] changes the
-    /// timeout. Dropping the handle aborts the transaction.
+    /// The transaction expires 30 seconds after its last ping (the cluster
+    /// default). The handle pings it each ten seconds, counted from the send of
+    /// the start. Thus a start slower than that (a retry can cause it) pings
+    /// one time before it returns. [`Client::start_transaction_with`] changes
+    /// the timeout. A drop of the handle aborts the transaction.
     ///
     /// # Errors
     ///
@@ -714,30 +742,32 @@ impl Client {
 
     /// Starts a transaction that expires `timeout` after its last ping.
     ///
-    /// The handle pings three times per timeout, so `timeout` decides how long
-    /// the locks outlive a process that dies without aborting. Pings are
-    /// counted from when the start was sent, so a start that took a ping
-    /// interval or more, as a retried one can, pings once before it returns:
-    /// the transaction's clock started with the first attempt.
+    /// The handle pings three times in each timeout. Thus `timeout` sets how
+    /// long the locks stay after a process stops and does not abort. The handle
+    /// counts pings from the time when the client sent the start. Thus a start
+    /// that continued for a ping interval or more (a start with a retry can)
+    /// pings one time before it returns. The clock of the transaction started
+    /// with the first attempt.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the start fails, or if the transaction it was
-    /// given back had expired during the start's retries.
+    /// Returns [`ClientError`] if the start fails, or if the transaction that
+    /// the start returned expired during the retries of the start.
     pub fn start_transaction_with(&self, timeout: Duration) -> Result<Transaction> {
         Transaction::start(self, timeout)
     }
 
-    /// Attaches to a transaction something else started, and keeps it alive.
+    /// Attaches to a transaction that other code started, and pings it. This is
+    /// the receiver side of [`Transaction::detach`].
     ///
-    /// The receiving half of [`Transaction::detach`]. Unlike a handle this
-    /// process started, **dropping it detaches rather than aborts**, as in the
-    /// C++ client; [`Transaction::abort`] still aborts. The ping interval comes
-    /// from `#<id>/@timeout`, and this pings once before returning, since the
-    /// timeout says nothing about how much of it is left. Both round trips use
-    /// this client's retry policy. Two attaches to one id are independent
-    /// handles; whichever commits or aborts first decides. For no ping thread,
-    /// use [`Client::with_transaction`] and the bare-id commands.
+    /// **A drop of this handle detaches and does not abort**, as in the C++
+    /// client (a handle that this process started aborts), and an explicit
+    /// [`Transaction::abort`] aborts. The ping interval comes from
+    /// `#<id>/@timeout`. This method pings one time before it returns, because
+    /// the timeout does not tell how much time is left. The two round trips use
+    /// the client retry policy. Two attaches to one ID are independent, and the
+    /// first commit or abort applies. [`Client::with_transaction`] and the
+    /// ID-only commands use no ping thread.
     ///
     /// ```no_run
     /// # let (client, id) = (ytsaurus_client::Client::from_env()?, String::new());
@@ -749,81 +779,87 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the transaction does not exist, has expired,
-    /// or its timeout cannot be read. The error names the id, which the
-    /// cluster's answer may not ([details](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#handing-a-transaction-to-another-process)).
+    /// Returns [`ClientError`] if there is no such transaction, if it expired,
+    /// or if the client cannot read its timeout. The error gives the ID, which
+    /// the cluster answer possibly does not give ([more data](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#handing-a-transaction-to-another-process)).
     pub fn attach_transaction(&self, id: &str) -> Result<Transaction> {
         Transaction::attach(self, id.to_owned())
     }
 
-    /// Tells the cluster a transaction is still wanted, by bare id.
+    /// Tells the cluster to keep a transaction, by ID only.
     ///
-    /// For a process holding only the id, such as between a
-    /// [`Transaction::detach`] and the commit elsewhere: a transaction expires
-    /// its timeout (30 seconds by default) after its last ping. Also the
-    /// cheapest liveness probe.
+    /// This is for a process that has only the ID, for example between a
+    /// [`Transaction::detach`] and the commit in a different process. A
+    /// transaction expires when its timeout (30 seconds by default) ends after
+    /// its last ping. This call is also the check with the lowest cost that a
+    /// transaction is active.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the transaction has expired, was aborted, or
-    /// never existed.
+    /// Returns [`ClientError`] if the transaction expired, if something aborted
+    /// it, or if there was no such transaction.
     pub fn ping_transaction(&self, id: &str) -> Result<()> {
         transaction::ping(self, id)
     }
 
-    /// Publishes everything done in a transaction, by bare id.
+    /// Commits a transaction by ID only, which makes all its changes available.
     ///
-    /// Sent under a mutation ID, because **a commit is not idempotent**: a
-    /// second commit is refused with `No such transaction`. The mutation ID
-    /// makes a retried commit the same commit.
+    /// The client sends the commit with a mutation ID, because **a commit is
+    /// not idempotent**: the cluster answers a second commit with
+    /// `No such transaction`. The mutation ID makes a retry of the commit the
+    /// same commit.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the commit fails — including `No such
-    /// transaction` for one that expired, was aborted, or was already
-    /// committed.
+    /// Returns [`ClientError`] if the commit fails. This includes
+    /// `No such transaction` for a transaction that expired, that something
+    /// aborted, or that committed before.
     pub fn commit_transaction(&self, id: &str) -> Result<()> {
         transaction::commit_by_id(self, id)
     }
 
-    /// Discards everything done in a transaction, by bare id.
+    /// Aborts a transaction by ID only, which discards all its changes.
     ///
-    /// Unlike [`Client::abort_operation`], idempotent: aborting a transaction
-    /// that committed, aborted, expired or never existed succeeds. Safe on any
-    /// cleanup path, and retried freely.
+    /// This call is idempotent, and [`Client::abort_operation`] is not: the
+    /// abort of a transaction that committed, aborted, expired or was not there
+    /// gives no error. It is safe in each cleanup path, and a retry is always
+    /// permitted.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails. The transaction expires
-    /// on its own either way, once nothing is pinging it.
+    /// Returns [`ClientError`] if the request fails. With or without an error,
+    /// the transaction expires when nothing pings it.
     pub fn abort_transaction(&self, id: &str) -> Result<()> {
         transaction::abort_by_id(self, id)
     }
 
-    /// Asks the cluster for the least-loaded heavy proxy, if it has one.
+    /// Asks the cluster for the heavy proxy with the smallest load, if it has
+    /// one.
     ///
-    /// Heavy commands already route themselves (see
-    /// [`Client::with_proxy_discovery`]); this shows the address, or hands it
-    /// to something else. It asks every time, shares nothing with the client's
-    /// own routing, and reports the name as the cluster gave it, before the
-    /// domain checks: a name here that uploads do not use is the symptom
-    /// [`Client::with_heavy_proxies_anywhere`] describes. One attempt, bounded
-    /// by [`Client::with_hosts_timeout`].
+    /// Heavy commands find their route without this method (refer to
+    /// [`Client::with_proxy_discovery`]). This method shows the address, or
+    /// gives it to other code. It asks each time and uses nothing of the
+    /// routing of the client. It reports the name as the cluster gave it,
+    /// before the domain rules. A name here that uploads do not use is the
+    /// symptom that [`Client::with_heavy_proxies_anywhere`] gives. It makes one
+    /// attempt, and [`Client::with_hosts_timeout`] is its time limit.
     ///
     /// # Errors
     ///
     /// Returns [`ClientError`] if the request fails, or if `/hosts` does not
-    /// answer with a list of host names, and [`ClientError::ResponseTooLarge`]
-    /// if the answer decodes past the 512 MiB cap on every response held in
-    /// memory. `Ok(None)` means the cluster named no heavy proxy.
+    /// answer with a list of host names. Returns
+    /// [`ClientError::ResponseTooLarge`] if the decoded answer is larger than
+    /// the 512 MiB limit on each response that the client holds in memory.
+    /// `Ok(None)` means that the cluster named no heavy proxy.
     pub fn heavy_proxy(&self) -> Result<Option<String>> {
-        // The transport's parser and budget, shared with automatic routing.
+        // The parser and the time limit of the transport, which automatic
+        // routing also uses.
         Ok(self.transport.heavy_hosts()?.into_iter().next())
     }
 
     // ------------------------------------------------------------- Cypress
 
-    /// Whether a Cypress node exists.
+    /// Returns `true` if there is a Cypress node at `path`.
     ///
     /// # Errors
     ///
@@ -837,16 +873,17 @@ impl Client {
             Payload::None,
             Repeatable::Freely,
         )?;
-        // `{"value"=%false;}`: the key is `value`, not the command's name.
+        // `{"value"=%false;}`: the key is `value`, not the name of the command.
         Ok(matches!(
             self.value_field(&body, "value")?.node,
             YsonNode::Boolean(true)
         ))
     }
 
-    /// Creates a Cypress node, e.g. `table`, `file` or `map_node`.
+    /// Makes a Cypress node, for example `table`, `file` or `map_node`.
     ///
-    /// Creates missing parents and succeeds if the node already exists.
+    /// Makes the parents that are missing, and gives no error if the node is
+    /// there before the call.
     ///
     /// # Errors
     ///
@@ -868,7 +905,7 @@ impl Client {
         Ok(())
     }
 
-    /// Creates a table with a schema.
+    /// Makes a table with a schema.
     ///
     /// ```no_run
     /// # use ytsaurus_client::{Client, Column, ColumnType, TableSchema};
@@ -883,16 +920,18 @@ impl Client {
     /// # }
     /// ```
     ///
-    /// Unlike [`Client::create`], this **fails if the path already exists**:
-    /// the cluster ignores the attributes of a create it skips, so the old
-    /// schema would survive. [`Client::alter_table`] changes an existing one.
+    /// This method **returns an error if there is a node at the path**, which
+    /// [`Client::create`] does not. The cluster ignores the attributes of a
+    /// `create` that it does not do, thus the schema from before stays.
+    /// [`Client::alter_table`] changes the schema of a table that is there.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if the schema is one the cluster would
-    /// refuse, or [`ClientError`] if the request fails.
+    /// Returns [`ClientError::Config`] if the schema is one that the cluster
+    /// does not accept, or [`ClientError`] if the request fails.
     pub fn create_table(&self, path: &str, schema: &TableSchema) -> Result<()> {
-        // Locally first, so the error names the column in one sentence.
+        // The local check comes first, thus the error names the column in one
+        // sentence.
         schema
             .validate()
             .map_err(|reason| ClientError::Config(format!("{path}: {reason}")))?;
@@ -901,8 +940,8 @@ impl Client {
             ("path", yson_build::string(path)),
             ("type", yson_build::string("table")),
             ("recursive", yson_build::boolean(true)),
-            // The schema goes inside `attributes`: a top-level `schema` is
-            // answered 200 and silently ignored.
+            // The schema goes in `attributes`: the cluster answers a top-level
+            // `schema` with 200 and ignores it with no message.
             (
                 "attributes",
                 yson_build::map([("schema", schema.to_yson())]),
@@ -919,7 +958,7 @@ impl Client {
         Ok(())
     }
 
-    /// Changes the schema of a table that already exists.
+    /// Changes the schema of a table that is on the cluster.
     ///
     /// ```no_run
     /// # use ytsaurus_client::{Client, Column, ColumnType, TableSchema};
@@ -931,19 +970,19 @@ impl Client {
     /// # Ok::<(), ytsaurus_client::ClientError>(())
     /// ```
     ///
-    /// **A table with rows accepts only changes that ask less of them**: adding
-    /// an optional column anywhere, making a column optional, and `strict` to
-    /// non-strict. Adding a required column, removing or renaming one, changing
-    /// a type, becoming sorted and non-strict to `strict` are refused, naming
-    /// the column. An empty table accepts every change, so a rehearsal on one
-    /// proves nothing. A non-strict schema can never gain a named column.
-    /// [Details](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#changing-a-schema).
+    /// **A table with rows accepts only changes that ask less of the rows.** It
+    /// accepts a new optional column in each position, a column that becomes
+    /// optional, and `strict` to non-strict. It does not accept a new required
+    /// column, or the removal or a new name of a column. It also does not
+    /// accept a different type, a change to sorted, or non-strict to `strict`,
+    /// and each refusal names the column. An empty table accepts each change,
+    /// thus a test on one proves nothing. A non-strict schema cannot get a
+    /// named column ([more data](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#changing-a-schema)).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if the schema is one the cluster would
-    /// refuse outright, or [`ClientError`] if the change is rejected as
-    /// incompatible.
+    /// [`ClientError::Config`] if the cluster accepts the schema for no table,
+    /// or [`ClientError`] if it finds that the change is not compatible.
     pub fn alter_table(&self, path: &str, schema: &TableSchema) -> Result<()> {
         schema
             .validate()
@@ -951,7 +990,7 @@ impl Client {
 
         let params = yson_build::map([
             ("path", yson_build::string(path)),
-            // Top-level here; `create` wants it inside `attributes`.
+            // The schema is top-level here. `create` gets it in `attributes`.
             ("schema", schema.to_yson()),
         ]);
         self.transport.call(
@@ -964,10 +1003,11 @@ impl Client {
         Ok(())
     }
 
-    /// The schema of a table, as the cluster stores it.
+    /// The schema of a table, as the cluster keeps it.
     ///
-    /// Returns the raw YSON, in which every column carries `required`, `type`
-    /// and `type_v3` whichever was written, with keys in alphabetical order.
+    /// Returns the raw YSON. In it, each column has `required`, `type` and
+    /// `type_v3`, independently of which one the writer gave, and the keys are
+    /// in alphabetical order.
     ///
     /// # Errors
     ///
@@ -978,21 +1018,22 @@ impl Client {
 
     /// Removes a Cypress node.
     ///
-    /// The node must exist, and a map node must be empty, so a mistyped path
-    /// fails. [`Client::remove_tree`] removes a subtree.
+    /// The node must be there, and a map node must be empty, thus a path with a
+    /// typing error gives an error. [`Client::remove_tree`] removes a subtree.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the node does not exist, is a non-empty map
-    /// node, or the request fails.
+    /// Returns [`ClientError`] if there is no such node, if it is a map node
+    /// that is not empty, or if the request fails.
     pub fn remove(&self, path: &str) -> Result<()> {
         self.remove_with(path, false, false)
     }
 
-    /// Removes a Cypress node and everything under it. Succeeds if it is
-    /// already absent.
+    /// Removes a Cypress node and all the nodes below it. Gives no error if
+    /// there is no such node.
     ///
-    /// `recursive` plus `force`: makes the path not exist, whatever is there.
+    /// `recursive` with `force`: the call makes the path empty, with no
+    /// condition on the node that is there.
     ///
     /// # Errors
     ///
@@ -1017,15 +1058,15 @@ impl Client {
         Ok(())
     }
 
-    /// The names of a node's children.
+    /// The names of the children of a node.
     ///
-    /// **Not sorted**: the order is the cluster's own.
+    /// **Not sorted**: the sequence is that of the cluster.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails, if the path does not exist
-    /// or is not a map node (`"List" method is not supported`), or if the
-    /// cluster marks the answer `incomplete`.
+    /// Returns [`ClientError`] if the request fails, or if the cluster marks
+    /// the answer `incomplete`. Also returns it if there is no such path or the
+    /// path is not a map node (`"List" method is not supported`).
     pub fn list(&self, path: &str) -> Result<Vec<String>> {
         let params = yson_build::map([("path", yson_build::string(path))]);
         let body = self.transport.call(
@@ -1039,10 +1080,10 @@ impl Client {
         child_names(&self.value_field(&body, "value")?, path)
     }
 
-    /// Copies a node, creating missing parents.
+    /// Copies a node, and makes the parents that are missing.
     ///
-    /// Fails if `destination` exists; [`Client::copy_replacing`] is the one that
-    /// overwrites.
+    /// Gives an error if `destination` is there. [`Client::copy_replacing`] is
+    /// the method that overwrites.
     ///
     /// # Errors
     ///
@@ -1051,7 +1092,7 @@ impl Client {
         self.transfer("copy", source, destination, false)
     }
 
-    /// Copies a node over whatever is at `destination`.
+    /// Copies a node and replaces the node at `destination`, if there is one.
     ///
     /// # Errors
     ///
@@ -1060,11 +1101,11 @@ impl Client {
         self.transfer("copy", source, destination, true)
     }
 
-    /// Moves a node, creating missing parents.
+    /// Moves a node, and makes the parents that are missing.
     ///
-    /// Fails if `destination` exists; [`Client::move_replacing`] overwrites,
-    /// which publishes a staging table over the live one. Named `move_node`
-    /// because `move` is a Rust keyword.
+    /// Gives an error if `destination` is there. [`Client::move_replacing`]
+    /// overwrites, which publishes a staging table in the place of the live
+    /// table. The name is `move_node` because `move` is a Rust keyword.
     ///
     /// # Errors
     ///
@@ -1073,7 +1114,7 @@ impl Client {
         self.transfer("move", source, destination, false)
     }
 
-    /// Moves a node over whatever is at `destination`.
+    /// Moves a node and replaces the node at `destination`, if there is one.
     ///
     /// # Errors
     ///
@@ -1099,13 +1140,14 @@ impl Client {
         Ok(())
     }
 
-    /// Creates a link at `link_path` pointing at `target`.
+    /// Makes a link at `link_path` that points to `target`.
     ///
-    /// A link resolves to its target, attributes included:
-    /// `//tmp/latest/@row_count` is the target's. A `&` after the path asks
-    /// about the link itself: `//tmp/latest&/@target_path`.
+    /// A link resolves to its target, with the attributes:
+    /// `//tmp/latest/@row_count` is that of the target. A `&` after the path
+    /// refers to the link itself: `//tmp/latest&/@target_path`.
     ///
-    /// Fails if `link_path` exists; [`Client::link_replacing`] repoints one.
+    /// Gives an error if `link_path` is there. [`Client::link_replacing`]
+    /// points a link to a new target.
     ///
     /// # Errors
     ///
@@ -1114,10 +1156,12 @@ impl Client {
         self.link_inner(target, link_path, false)
     }
 
-    /// Points a link at `target`, replacing whatever is at `link_path`.
+    /// Points a link to `target`, and replaces the node at `link_path`, if
+    /// there is one.
     ///
-    /// Publish under a dated name, then repoint `//tmp/thing/latest`: readers
-    /// see the old version until this call and the new one after it.
+    /// A publisher writes a version with a date in its name, then points
+    /// `//tmp/thing/latest` to it. Readers get the version from before until
+    /// this call, and the new version after it.
     ///
     /// # Errors
     ///
@@ -1143,39 +1187,43 @@ impl Client {
         Ok(())
     }
 
-    /// Takes a lock, or fails because somebody else holds one.
+    /// Gets a lock, or returns an error because a different transaction holds
+    /// one.
     ///
-    /// Only inside a transaction, which the lock lives as long as. A refusal
-    /// names the transaction that holds the lock:
+    /// A lock is possible only in a transaction, and stays for the life of that
+    /// transaction. A refusal names the transaction that holds the lock:
     ///
     /// ```text
     /// Cannot take "exclusive" lock for node //tmp/live since "exclusive" lock
     /// is taken by concurrent transaction 4-dac2-10001-eb1b
     /// ```
     ///
-    /// [`Client::lock_waiting`] queues for it instead of failing.
+    /// [`Client::lock_waiting`] goes into the queue for the lock and does not
+    /// return an error.
     ///
     /// # Errors
     ///
     /// Returns [`ClientError::Config`] if this client is not in a transaction,
-    /// or [`ClientError`] if the lock is refused.
+    /// or [`ClientError`] if the cluster does not give the lock.
     pub fn lock(&self, path: &str, mode: LockMode) -> Result<Lock> {
         self.lock_inner(path, mode, false)
     }
 
-    /// Queues for a lock, and waits until it is held.
+    /// Goes into the queue for a lock, and waits until the transaction holds
+    /// it.
     ///
-    /// The cluster answers a waitable lock at once as `pending`; this polls
-    /// until it is `acquired`, and gives up after `wait_for`. A lock can wait
-    /// forever without the cluster saying so: a transaction holding a snapshot
-    /// lock on the node queues behind itself for an exclusive one.
+    /// The cluster answers a waitable lock immediately as `pending`. This
+    /// method polls until the lock is `acquired`, and stops after `wait_for`. A
+    /// lock can wait with no end, and the cluster does not say so. A
+    /// transaction that holds a snapshot lock on the node waits behind itself
+    /// in the queue for an exclusive lock.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if this client is not in a transaction or
-    /// the wait ran out, or [`ClientError`] if a request fails. A lock that is
-    /// still queued when the wait runs out stays queued until the transaction
-    /// ends.
+    /// Returns [`ClientError::Config`] if this client is not in a transaction
+    /// or the wait time ended, or [`ClientError`] if a request fails. A lock
+    /// that is in the queue when the wait time ends stays in the queue until
+    /// the transaction ends.
     pub fn lock_waiting(&self, path: &str, mode: LockMode, wait_for: Duration) -> Result<Lock> {
         let lock = self.lock_inner(path, mode, true)?;
         let deadline = Instant::now() + wait_for;
@@ -1221,7 +1269,7 @@ impl Client {
             Repeatable::WithMutationId,
         )?;
 
-        let envelope = self.strip_envelope(&body, "lock")?;
+        let envelope = self.parse_envelope(&body, "lock")?;
         let text = |key: &str| -> Result<String> {
             match &self.field_of(&envelope, key)?.node {
                 YsonNode::String(bytes) => Ok(String::from_utf8_lossy(bytes).into_owned()),
@@ -1238,7 +1286,7 @@ impl Client {
         })
     }
 
-    /// Reads a node attribute, such as `@row_count`.
+    /// Reads an attribute of a node, for example `@row_count`.
     ///
     /// # Errors
     ///
@@ -1255,11 +1303,12 @@ impl Client {
         self.value_field(&body, "value")
     }
 
-    /// Number of rows in a table.
+    /// The number of rows in a table.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails or the attribute is absent.
+    /// Returns [`ClientError`] if the request fails or the table does not have
+    /// the attribute.
     pub fn row_count(&self, path: &str) -> Result<i64> {
         let value = self.get(&format!("{path}/@row_count"))?;
         value.as_i64().ok_or_else(|| ClientError::Decode {
@@ -1270,8 +1319,8 @@ impl Client {
 
     // ------------------------------------------------------------- batches
 
-    /// Executes a [`BatchRequest`] in one round trip: a `Result` per part, in part order, each
-    /// `Err` a [`ClientError::Cluster`].
+    /// Sends a [`BatchRequest`] in one round trip. It returns a `Result` for each part, in the
+    /// sequence of the parts, and each `Err` is a [`ClientError::Cluster`].
     ///
     /// ```no_run
     /// # let client = ytsaurus_client::Client::new("localhost:8000");
@@ -1281,29 +1330,30 @@ impl Client {
     /// # Ok::<(), ytsaurus_client::ClientError>(())
     /// ```
     ///
-    /// Parts run in parallel. Read-only batches retry freely, mutating ones under a mutation
-    /// id, ones with a [`BatchRequest::raw`] part never; a bound transaction is stamped on
-    /// each part. Parts past [`BatchRequest::with_max_part_size`] go as further requests.
+    /// The parts run in parallel. The client tries a read-only batch again freely, and a batch that
+    /// changes data with a mutation ID. It does not try a batch with a [`BatchRequest::raw`] part
+    /// again. Each part gets the bound transaction. The parts above the limit of
+    /// [`BatchRequest::with_max_part_size`] go as more requests.
     ///
     /// # Errors
     ///
-    /// [`ClientError::Config`] for an empty batch; [`ClientError::BatchInterrupted`] when a
-    /// split batch stops after earlier requests ran, with their answers (no rollback; sending
-    /// it again reapplies them); [`ClientError::Decode`] for a malformed answer;
-    /// [`ClientError::Redirected`] on a cross-origin redirect; otherwise as any command. A
-    /// request refused while executing (a part naming an unknown command, or with tabular
-    /// output) returns no results but has run every part; one refused while its parameters
-    /// are parsed has run none ([details](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands)).
+    /// [`ClientError::Config`] for an empty batch. [`ClientError::BatchInterrupted`] when a split
+    /// batch stops after the requests before it ran, with their answers (there is no rollback, and
+    /// a second send applies them again). [`ClientError::Decode`] for a malformed answer, and
+    /// [`ClientError::Redirected`] on a cross-origin redirect. Other errors are as for each
+    /// command. A request that the cluster refuses during its run (a part names an unknown command,
+    /// or has tabular output) returns no results, but each part ran. For a request that the cluster
+    /// refuses while it parses the parameters, no part ran ([more data](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#batched-commands)).
     pub fn execute_batch(&self, batch: &BatchRequest) -> Result<Vec<Result<YsonValue>>> {
         self.execute_batch_with(batch, None)
     }
 
-    /// As [`Client::execute_batch`], with a caller-supplied [`MutationId`].
+    /// As [`Client::execute_batch`], with a [`MutationId`] from the caller.
     ///
-    /// Persist the id, and a batch replayed after a crash is deduplicated part
-    /// by part: the cluster gives part *k* the batch's id plus *k*. The id is
-    /// stamped even on an all-read batch, but does not make a send-once batch
-    /// retriable in-process; see [`Client::raw_command_with`].
+    /// If you store the ID, the cluster deduplicates a batch sent again after a
+    /// crash, part by part. Part *k* gets the batch ID plus *k*. An all-read
+    /// batch gets the ID too, but the ID does not make a send-once batch safe
+    /// for a retry in this process ([`Client::raw_command_with`]).
     ///
     /// ```no_run
     /// # use ytsaurus_client::{BatchRequest, Client, MutationId};
@@ -1320,9 +1370,9 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// As [`Client::execute_batch`], and [`ClientError::Config`] when the batch
-    /// would be split into more than one request, which one id cannot cover:
-    /// raise [`BatchRequest::with_max_part_size`] or send it without an id.
+    /// As [`Client::execute_batch`], and [`ClientError::Config`] when more than
+    /// one request is necessary for the batch, which one ID cannot cover. A
+    /// larger [`BatchRequest::with_max_part_size`] or no ID prevents it.
     pub fn execute_batch_with(
         &self,
         batch: &BatchRequest,
@@ -1355,13 +1405,15 @@ impl Client {
         let mut results = Vec::with_capacity(batch.len());
 
         for chunk in batch.parts().chunks(max_part_size) {
-            // The parts go in the body as `requests=[{command=…; parameters={…};
-            // input=…}]`, answered `{results=[{output=…}|{error=…}]}`
+            // The parts go in the body as
+            // `requests=[{command=…; parameters={…}; input=…}]`, and the answer
+            // is `{results=[{output=…}|{error=…}]}`
             // ([reference](https://ytsaurus.tech/docs/en/api/commands#execute_batch)).
-            // Not in the `X-YT-Parameters` header: the proxy merges a POST's
-            // body parameters with the header's (`TContext::CaptureParameters`),
-            // and the C++ client's `THttpRawBatchRequest::ExecuteBatch` does
-            // the same.
+            // They do not go in the `X-YT-Parameters` header. The proxy merges
+            // the body parameters of a POST with the parameters of the header
+            // (`TContext::CaptureParameters`), and
+            // `THttpRawBatchRequest::ExecuteBatch` of the C++ client does the
+            // same.
             let answered = batch::render_chunk(chunk, batch.concurrency(), self.transaction_id())
                 .and_then(|body| {
                     self.transport.call_with(
@@ -1377,9 +1429,10 @@ impl Client {
 
             match answered {
                 Ok(answers) => results.extend(answers),
-                // Nothing has been applied yet: no prefix to report.
+                // The cluster applied nothing: there is no prefix to report.
                 Err(cause) if results.is_empty() => return Err(cause),
-                // Earlier requests have run, so their answers are reported.
+                // The requests before this one ran, thus the error reports
+                // their answers.
                 Err(cause) => {
                     return Err(ClientError::BatchInterrupted {
                         answered: results,
@@ -1395,14 +1448,15 @@ impl Client {
 
     // ---------------------------------------------------------------- data
 
-    /// Uploads a local file to Cypress, marking it executable.
+    /// Uploads a local file to Cypress and marks it executable.
     ///
-    /// Without the `executable` attribute a node refuses to exec the binary,
-    /// with a permission error that does not mention the attribute.
+    /// Without the `executable` attribute, a node does not start the binary.
+    /// Its permission error does not name the attribute.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the file cannot be read or the upload fails.
+    /// Returns [`ClientError`] if the client cannot read the file or the upload
+    /// fails.
     pub fn upload_worker(&self, local: impl AsRef<std::path::Path>, remote: &str) -> Result<()> {
         let local = local.as_ref();
         let bytes = std::fs::read(local).map_err(|source| ClientError::Io {
@@ -1413,22 +1467,25 @@ impl Client {
         self.upload_executable(remote, &bytes)
     }
 
-    /// Uploads the **running executable** to Cypress, marked executable.
+    /// Uploads the **executable of this process** to Cypress, marked
+    /// executable.
     ///
-    /// For one program that both launches the operation and runs as its job,
-    /// telling the two apart with [`ytsaurus_job::is_inside_job`].
+    /// For one program that starts the operation and also runs as its job.
+    /// [`ytsaurus_job::is_inside_job`] tells the program which of the two it
+    /// is.
     ///
-    /// The ELF header is checked first: the executable must be Linux, x86-64
-    /// and statically linked. Otherwise (on macOS, or a dynamically linked
-    /// launcher) build the worker with `scripts/build-worker.sh` and use
+    /// The method examines the ELF header first: the executable must be Linux,
+    /// x86-64 and statically linked. If it is not (on macOS, or with a
+    /// dynamically linked launcher), the alternative is to build the worker
+    /// with `scripts/build-worker.sh` and to upload it with
     /// [`Client::upload_worker`].
     ///
     /// [`ytsaurus_job::is_inside_job`]: https://docs.rs/ytsaurus-job/latest/ytsaurus_job/fn.is_inside_job.html
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::NotAWorker`] if the running executable cannot run
-    /// on a node, or [`ClientError`] if the upload fails.
+    /// Returns [`ClientError::NotAWorker`] if the executable of this process
+    /// cannot run on a node, or [`ClientError`] if the upload fails.
     pub fn upload_current_exe(&self, remote: &str) -> Result<()> {
         let exe = std::env::current_exe().map_err(|source| ClientError::Io {
             path: "the running executable".to_owned(),
@@ -1450,11 +1507,11 @@ impl Client {
         self.upload_executable(remote, &bytes)
     }
 
-    /// Uploads a worker, or finds it already on the cluster.
+    /// Uploads a worker, or finds it on the cluster.
     ///
-    /// Keyed by the file's MD5 in the file cache ([`Client::with_file_cache`]),
-    /// so an unchanged binary is uploaded once. The node is named after the
-    /// hash: pass [`CachedFile::name`] to [`MapSpec::with_local_file_named`].
+    /// The file cache ([`Client::with_file_cache`]) uses the MD5 of the file as
+    /// the key, thus the same binary uploads one time. The hash is the node
+    /// name: [`MapSpec::with_local_file_named`] gets [`CachedFile::name`].
     ///
     /// ```no_run
     /// # use ytsaurus_client::MapSpec; let client = ytsaurus_client::Client::from_env()?;
@@ -1464,17 +1521,17 @@ impl Client {
     /// # Ok::<(), ytsaurus_client::ClientError>(())
     /// ```
     ///
-    /// If the cluster answers `Access denied` to creating the cache directory,
-    /// creating the staging node in it, or `put_file_to_cache`, the worker goes
-    /// up under `//tmp` instead, with a warning on stderr (a `WARN` event with
-    /// the `tracing` feature) naming [`Client::with_file_cache`]; every such
-    /// launch re-sends the binary and leaves a node no expiry collects.
-    /// Read [`CachedFile::cached`] before removing [`CachedFile::path`].
+    /// The worker goes to `//tmp` if the cluster answers `Access denied` to one
+    /// of three writes: the cache directory, the staging node in it, or
+    /// `put_file_to_cache`. A warning on stderr (a `WARN` event with the
+    /// `tracing` feature) names [`Client::with_file_cache`]. Each such launch
+    /// sends the binary again and adds a node that does not expire. Read
+    /// [`CachedFile::cached`] before you remove [`CachedFile::path`].
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the file cannot be read or the upload fails,
-    /// including on `Access denied` to anything but those three cache writes.
+    /// Returns [`ClientError`] if the client cannot read the file or the upload
+    /// fails. This includes `Access denied` to other writes than those three.
     pub fn upload_worker_cached(&self, local: impl AsRef<std::path::Path>) -> Result<CachedFile> {
         let local = local.as_ref();
         let bytes = std::fs::read(local).map_err(|source| ClientError::Io {
@@ -1499,8 +1556,8 @@ impl Client {
 
         let (path, cached) = match self.upload_into_cache(&bytes, &digest)? {
             Cached::At(path) => {
-                // Set on the cached path too, in case the attribute did not
-                // survive the handover.
+                // The client sets the attribute on the cached path too, because
+                // the handover possibly does not keep it.
                 self.set_attribute(&path, "executable", yson_build::boolean(true))?;
                 (path, true)
             }
@@ -1518,22 +1575,22 @@ impl Client {
         })
     }
 
-    /// Everything in [`Client::upload_worker_cached`] that touches the cache.
+    /// The part of [`Client::upload_worker_cached`] that uses the cache.
     ///
-    /// An `Access denied` on creating the cache directory, creating the staging
-    /// node inside it, or `put_file_to_cache` comes back as [`Cached::Refused`].
-    /// Nothing else is caught: a refusal while writing the node just created is
-    /// about that node, and another path would earn the same answer.
+    /// An `Access denied` when the client makes the cache directory, makes the
+    /// staging node in it, or calls `put_file_to_cache` comes back as
+    /// [`Cached::Refused`]. The function catches no other error. A refusal to a
+    /// write of the node that the client made applies to that node, and a
+    /// different path gets the same answer.
     fn upload_into_cache(&self, bytes: &[u8], digest: &str) -> Result<Cached> {
-        // Created here rather than in the lookup, so a lookup works against a
-        // cache the caller may only read.
+        // The client makes the directory here and not in the lookup, thus a
+        // lookup operates on a cache that the caller can only read.
         if let Err(denial) = self.create("map_node", &self.file_cache) {
             return refused_or_reported(denial);
         }
 
-        // Staged inside the cache node, so cache expiry also collects an
-        // interrupted upload. The nonce keeps two processes uploading the same
-        // binary from sharing, and removing, one staging node.
+        // The staging node is in the cache node. The nonce prevents that two
+        // processes with the same binary use, and remove, one staging node.
         let staging = format!("{}/staged_{digest}_{}", self.file_cache, MutationId::new());
         if let Err(denial) = self.create("file", &staging) {
             return refused_or_reported(denial);
@@ -1544,32 +1601,36 @@ impl Client {
             .and_then(|()| self.set_attribute(&staging, "executable", yson_build::boolean(true)))
             .and_then(|()| self.put_file_to_cache(&staging, digest));
 
-        // Removed either way. On success the cache may have taken the node
-        // itself, and `remove_tree` tolerates its absence; on failure, cache
-        // expiry would not collect it.
+        // The client removes the staging node in the two cases. After a correct
+        // upload, the cache possibly moved the node itself, and `remove_tree`
+        // accepts that the node is not there. After an error, the cache expiry
+        // does not remove the staging node.
         let removed = self.remove_tree(&staging);
 
         match cached {
             Ok(path) => {
-                // A failed cleanup is reported only when nothing else failed.
+                // The function reports a failed cleanup only when nothing else
+                // failed.
                 removed?;
                 Ok(Cached::At(path))
             }
-            // Refused at the handover: the bytes are sent again outside the
-            // cache. A failed removal is ignored, since a cache that refuses
-            // the handover may refuse the cleanup too.
+            // The cache did not accept the handover: the client sends the bytes
+            // again to a location that is not in the cache. The function
+            // ignores a failed removal, because a cache that does not accept
+            // the handover can prevent the cleanup too.
             Err(denial) if denied(&denial, "put_file_to_cache") => Ok(Cached::Refused(denial)),
             Err(failed) => Err(failed),
         }
     }
 
-    /// Uploads the worker outside the cache, for a cluster whose cache this
-    /// caller may not write to.
+    /// Uploads the worker to a location that is not in the cache, for a cluster
+    /// with a cache that this caller cannot write to.
     ///
-    /// A new path per launch (the nonce keeps concurrent launchers of one
-    /// binary off one node), never expired. It is an ordinary `//tmp` node with
-    /// `//tmp`'s ACL and a name that is unique, not unpredictable: a co-tenant
-    /// who can list `//tmp` can rewrite the worker before it runs.
+    /// Each launch gets a new path (the nonce keeps launchers of one binary
+    /// that run at the same time off one node), and the path does not expire.
+    /// It is an ordinary `//tmp` node with the ACL of `//tmp` and a name that
+    /// is unique but that someone can predict. A co-tenant who can list `//tmp`
+    /// can replace the worker before it runs.
     fn upload_uncached(&self, digest: &str, bytes: &[u8]) -> Result<String> {
         let remote = format!(
             "{UNCACHED_UPLOAD_DIR}/ytsaurus_rs_worker_{digest}_{}",
@@ -1579,11 +1640,11 @@ impl Client {
         Ok(remote)
     }
 
-    /// Looks up a file in the cluster's file cache by its MD5.
+    /// Finds a file in the file cache of the cluster by its MD5.
     ///
-    /// `None` means nothing is cached under that hash, including when the cache
-    /// directory does not exist. Sends no mutation, so it works against a cache
-    /// the caller may only read.
+    /// `None` means that the cache has nothing for that hash. This includes a
+    /// cache directory that is not there. The method sends no mutation, thus it
+    /// operates on a cache that the caller can only read.
     ///
     /// # Errors
     ///
@@ -1593,7 +1654,8 @@ impl Client {
             ("md5", yson_build::string(md5)),
             ("cache_path", yson_build::string(&self.file_cache)),
         ]);
-        // A missing `cache_path` is answered as a miss, not a resolve error.
+        // The cluster answers a missing `cache_path` as a miss, not as a
+        // resolve error.
         let body = self.transport.call(
             Method::Get,
             "get_file_from_cache",
@@ -1605,11 +1667,11 @@ impl Client {
         self.cached_path(&body, "get_file_from_cache")
     }
 
-    /// Hands a file already written to Cypress to the file cache.
+    /// Gives a file that is in Cypress to the file cache.
     ///
-    /// The cluster verifies that the node's MD5 is the one given, which is why
-    /// it must have been written with `compute_md5`. Returns the path the file
-    /// now lives at.
+    /// The cluster makes sure that the MD5 of the node is the given one. For
+    /// that, the write of the node must use `compute_md5`. Returns the path
+    /// where the file is after the call.
     ///
     /// # Errors
     ///
@@ -1635,12 +1697,12 @@ impl Client {
             })
     }
 
-    /// Reads the path out of a file-cache response.
+    /// Reads the path from a file-cache response.
     ///
-    /// These commands answer with a bare string, and a miss with an empty one;
-    /// a `{path=…}` envelope is accepted too.
+    /// These commands answer with a string only, and a miss gives an empty
+    /// string. The function also accepts a `{path=…}` envelope.
     fn cached_path(&self, body: &[u8], command: &str) -> Result<Option<String>> {
-        let value = self.strip_envelope(body, command)?;
+        let value = self.parse_envelope(body, command)?;
         let value = match &value.node {
             YsonNode::Map(_) => self.field_of(&value, "path")?,
             _ => value,
@@ -1658,14 +1720,14 @@ impl Client {
         }
     }
 
-    /// Writes `bytes` to `remote` as a file a node is allowed to run.
+    /// Writes `bytes` to `remote` as a file that a node has permission to run.
     fn upload_executable(&self, remote: &str, bytes: &[u8]) -> Result<()> {
         self.create("file", remote)?;
         self.write_file(remote, bytes)?;
         self.set_attribute(remote, "executable", yson_build::boolean(true))
     }
 
-    /// Writes raw bytes to a Cypress file, replacing its contents.
+    /// Writes raw bytes to a Cypress file, and replaces its contents.
     ///
     /// # Errors
     ///
@@ -1674,8 +1736,8 @@ impl Client {
         self.write_file_inner(path, contents, false)
     }
 
-    /// As `write_file`, asking the cluster to record the file's MD5 — which is
-    /// what `put_file_to_cache` then checks against.
+    /// As `write_file`, and asks the cluster to record the MD5 of the file.
+    /// `put_file_to_cache` then compares with that MD5.
     fn write_file_computing_md5(&self, path: &str, contents: &[u8]) -> Result<()> {
         self.write_file_inner(path, contents, true)
     }
@@ -1696,31 +1758,31 @@ impl Client {
         Ok(())
     }
 
-    /// Reads a whole Cypress file into memory. [`Client::read_file_streaming`]
-    /// moves the same bytes without holding them.
+    /// Reads a full Cypress file into memory. [`Client::read_file_streaming`]
+    /// moves the same bytes and does not hold them.
     ///
-    /// **At most 512 MiB is held**, counted in decoded bytes; a larger file is
-    /// refused, not truncated. The process may briefly hold about 1.5× that
-    /// while the buffer grows ([limits](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#response-size-limits)).
+    /// **The client holds a maximum of 512 MiB**, counted in decoded bytes. A
+    /// larger file gives an error and is not truncated. For a short time, the
+    /// process can hold approximately 1.5× that as the buffer grows ([limits](https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/protocol-reference.md#response-size-limits)).
     ///
-    /// `path` is a plain node path such as `//tmp/worker`. Limits on a rich
-    /// path are ignored and the whole file is read; a `[#0:#10]` range reads
-    /// the whole file and then fails the size check.
+    /// `path` is a plain node path, for example `//tmp/worker`. The limits of a
+    /// rich YPath have no effect. With a `[#0:#10]` range, the client reads the
+    /// full file, and the size check then gives an error.
     ///
-    /// After the read, the body's length is checked against the node's
-    /// `@uncompressed_data_size`, since a truncated file looks like a shorter
-    /// one. The two requests are not atomic: a concurrent rewrite can fail the
-    /// check, or rarely let a truncated body pass. Read under a
-    /// [`LockMode::Snapshot`] lock in a transaction to pin the file.
+    /// After the read, the client compares the body length with the
+    /// `@uncompressed_data_size` of the node, because a truncated file looks
+    /// like a shorter file. The two requests are not atomic: a rewrite at the
+    /// same time can make the check fail, or rarely let a truncated body pass.
+    /// A [`LockMode::Snapshot`] lock in a transaction pins the file.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails, including a missing path
-    /// (`Error getting basic attributes of user objects`);
-    /// [`ClientError::ResponseTooLarge`] past 512 MiB, never retried or blamed
-    /// on the proxy; and
-    /// [`ClientError::Decode`] if the node's size cannot be read or differs
-    /// from the body's length.
+    /// Returns [`ClientError`] if the request fails, which includes a missing
+    /// path (`Error getting basic attributes of user objects`). Returns
+    /// [`ClientError::ResponseTooLarge`] for more than 512 MiB: the client does
+    /// not try again and does not blame the proxy. Returns
+    /// [`ClientError::Decode`] if the client cannot read the size of the node
+    /// or the size is different from the length of the body.
     pub fn read_file(&self, path: &str) -> Result<Vec<u8>> {
         let params = yson_build::map([("path", yson_build::string(path))]);
         let body = self.transport.call(
@@ -1731,7 +1793,8 @@ impl Client {
             Repeatable::Heavy,
         )?;
 
-        // After the body, so the size is the file's when the transfer ended.
+        // The size request comes after the body, thus the size is that of the
+        // file when the transfer ended.
         let recorded = self.file_size(path)?;
         if recorded != body.len() as i64 {
             return Err(ClientError::Decode {
@@ -1748,12 +1811,13 @@ impl Client {
         Ok(body)
     }
 
-    /// The byte count Cypress records for a file's content:
-    /// `@uncompressed_data_size`, the logical length whatever the node's
-    /// `compression_codec`. A non-integer answer is refused, so the check in
-    /// [`Client::read_file`] cannot silently stop checking. Failures are
-    /// reported as `read_file`, saying the bytes arrived but the size could
-    /// not be read: the caller never sent a `get`.
+    /// The byte count that Cypress records for the content of a file:
+    /// `@uncompressed_data_size`, which is the logical length for each
+    /// `compression_codec` of the node. The function does not accept an answer
+    /// that is not an integer, thus the check in [`Client::read_file`] cannot
+    /// stop without a message. The function reports errors as `read_file` and
+    /// says that the bytes arrived but that it could not read the size. The
+    /// caller did not send a `get`.
     fn file_size(&self, path: &str) -> Result<i64> {
         let size = self
             .get(&format!("{path}/@uncompressed_data_size"))
@@ -1774,9 +1838,9 @@ impl Client {
         })
     }
 
-    /// Reads a file as a stream, without holding it.
+    /// Reads a file as a stream, and does not hold it.
     ///
-    /// The bytes [`Client::read_file`] returns, as a plain `Read`:
+    /// The bytes that [`Client::read_file`] returns, as a plain `Read`:
     ///
     /// ```no_run
     /// # use ytsaurus_client::Client;
@@ -1788,22 +1852,23 @@ impl Client {
     /// # }
     /// ```
     ///
-    /// Unlike [`Client::read_file`], this does not check the length, and a
-    /// file cut short mid-stream simply ends. To be sure, compare
-    /// [`bytes_read`](ResponseReader::bytes_read) with the node's
-    /// `@uncompressed_data_size`; see [`FileReader`].
+    /// This method does not examine the length, which [`Client::read_file`]
+    /// does, and a file that stops in the middle of the stream only ends. A
+    /// comparison of [`bytes_read`](ResponseReader::bytes_read) with the
+    /// `@uncompressed_data_size` of the node finds that condition (refer to
+    /// [`FileReader`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails. Failures *during* the
-    /// read arrive from the reader, not from here.
+    /// Returns [`ClientError`] if the request fails. Errors *during* the read
+    /// come from the reader, not from this method.
     pub fn read_file_streaming(&self, path: &str) -> Result<FileReader> {
         let params = yson_build::map([("path", yson_build::string(path))]);
         let body = self.transport.open(Method::Get, "read_file", &params)?;
         Ok(FileReader::new(body))
     }
 
-    /// Sets a node attribute.
+    /// Sets an attribute of a node.
     ///
     /// # Errors
     ///
@@ -1829,35 +1894,35 @@ impl Client {
         Ok(())
     }
 
-    /// Writes rows to a table, replacing its contents.
+    /// Writes rows to a table, and replaces its contents.
     ///
-    /// `rows` must be a binary YSON list fragment — exactly what a
-    /// `ytsaurus-job` worker writes.
+    /// `rows` must be a binary YSON list fragment, which is the same data that
+    /// a `ytsaurus-job` worker writes.
     ///
-    /// A path carrying a read selection ([`TablePath::columns`],
-    /// [`TablePath::range`], or rich YPath syntax in the string) is **refused
-    /// locally**: the cluster would ignore it and replace the whole table. See
-    /// [`TablePath`].
+    /// A path with a read selection ([`TablePath::columns`],
+    /// [`TablePath::range`], or rich YPath syntax in the string) **gets a local
+    /// error**: the cluster ignores the selection and replaces the full table
+    /// (refer to [`TablePath`]).
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if the path carries a read selection,
-    /// or [`ClientError`] if the request fails.
+    /// Returns [`ClientError::Config`] if the path has a read selection, or
+    /// [`ClientError`] if the request fails.
     pub fn write_table(&self, path: impl Into<TablePath>, rows: &[u8]) -> Result<()> {
         self.write_table_with_format(path, rows, &DataFormat::binary_yson())
     }
 
-    /// Writes rows to a table using a shared [`DataFormat`], replacing its
+    /// Writes rows to a table with a shared [`DataFormat`], and replaces its
     /// contents.
     ///
     /// YSON data is a list fragment in the selected representation. Skiff data
-    /// is a complete schema-described stream; direct table I/O requires exactly
-    /// one schema with named non-system fields.
+    /// is a complete stream that obeys a schema. Direct table I/O must have
+    /// one schema only, with named fields that are not system fields.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the format is unsupported, the data is not a
-    /// complete Skiff stream, or the request fails.
+    /// Returns [`ClientError`] if the client cannot use the format, the data is
+    /// not a complete Skiff stream, or the request fails.
     pub fn write_table_with_format(
         &self,
         path: impl Into<TablePath>,
@@ -1888,12 +1953,13 @@ impl Client {
         Ok(())
     }
 
-    /// Writes a complete Skiff stream to one table, replacing its contents.
+    /// Writes a complete Skiff stream to one table, and replaces its contents.
     ///
-    /// `format` must have exactly one table schema. Its named fields are sent
-    /// as the rich-path `columns` projection, matching the Go SDK; this is how
-    /// the proxy maps the positional Skiff tuple to table columns. `rows` is
-    /// checked against that schema before the request is made.
+    /// `format` must have one table schema only. The client sends its named
+    /// fields as the `columns` projection of the rich YPath, as the Go SDK
+    /// does. With this projection, the proxy maps the positional Skiff tuple to
+    /// table columns. The client examines `rows` against that schema before it
+    /// makes the request.
     ///
     /// # Errors
     ///
@@ -1915,8 +1981,8 @@ impl Client {
         format: &SkiffFormat,
     ) -> Result<()> {
         refuse_selection_on_write(path)?;
-        // The path first, so a multi-table format is refused as such rather
-        // than as a tag mismatch in the stream.
+        // The path comes first, thus the error for a multi-table format says so
+        // and is not a tag mismatch in the stream.
         let path_value = skiff_table_path(path, format)?;
         check_complete_skiff_stream(rows, format).map_err(|reason| ClientError::Encode {
             command: "write_table".to_owned(),
@@ -1934,10 +2000,11 @@ impl Client {
         Ok(())
     }
 
-    /// Reads a whole table as a binary YSON list fragment.
+    /// Reads a full table as a binary YSON list fragment.
     ///
-    /// Reads it into memory; [`Client::read_table_streaming`] does not.
-    /// [`TablePath::columns`] and [`TablePath::range`] select on the cluster:
+    /// Reads the table into memory, which [`Client::read_table_streaming`] does
+    /// not. [`TablePath::columns`] and [`TablePath::range`] select on the
+    /// cluster:
     ///
     /// ```no_run
     /// # use ytsaurus_client::{Client, TablePath};
@@ -1948,8 +2015,9 @@ impl Client {
     /// # }
     /// ```
     ///
-    /// The result is checked to be a complete list fragment, since the proxy
-    /// reports a mid-stream failure in a trailer this client cannot read.
+    /// The client makes sure that the result is a complete list fragment. The
+    /// cause is that the proxy reports an error in the middle of a stream in a
+    /// trailer that this client cannot read.
     ///
     /// # Errors
     ///
@@ -1958,16 +2026,16 @@ impl Client {
         self.read_table_with_format(path, &DataFormat::binary_yson())
     }
 
-    /// Reads a whole table using a shared [`DataFormat`].
+    /// Reads a full table with a shared [`DataFormat`].
     ///
     /// The returned bytes are a YSON list fragment or a complete Skiff stream,
-    /// according to `format`. The response is checked for truncated records
-    /// before it is returned.
+    /// as `format` sets. The client examines the response for truncated records
+    /// before it returns the response.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the format is unsupported, the response is
-    /// incomplete, or the request fails.
+    /// Returns [`ClientError`] if the client cannot use the format, the
+    /// response is incomplete, or the request fails.
     pub fn read_table_with_format(
         &self,
         path: impl Into<TablePath>,
@@ -2005,21 +2073,23 @@ impl Client {
 
     /// Reads one table as a complete Skiff stream.
     ///
-    /// `format` must have exactly one table schema, whose named fields become
-    /// the path's `columns`. A path that also selects columns, by
-    /// [`TablePath::columns`] or `{…}` in its string, is refused: the cluster
-    /// would silently discard the caller's selection. So is a path string
-    /// opening with `<…>`, which this client cannot parse. Row ranges combine
-    /// with the schema's columns and are accepted.
+    /// `format` must have one table schema only, and its named fields become
+    /// the `columns` of the path. The client does not accept a path that also
+    /// selects columns, with [`TablePath::columns`] or `{…}` in its string. The
+    /// cluster discards the selection of the caller with no message. The client
+    /// also does not accept a path string that starts with `<…>`, which this
+    /// client cannot parse. Row ranges combine with the columns of the schema,
+    /// and the client accepts them.
     ///
-    /// The response is decoded to its end, so a truncated stream is an error.
+    /// The client decodes the response to its end, thus a truncated stream is
+    /// an error.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the format is not a direct-table format, the
-    /// path also selects columns — through [`TablePath::columns`] or as `{…}`
-    /// in its string — the path string opens with an attribute block, the
-    /// response is incomplete, or the request fails.
+    /// Returns [`ClientError`] if the format is not a direct-table format, if
+    /// the response is incomplete, or if the request fails. Also returns it if
+    /// the path selects columns (through [`TablePath::columns`] or as `{…}` in
+    /// its string), or if the path string starts with an attribute block.
     pub fn read_skiff_table(
         &self,
         path: impl Into<TablePath>,
@@ -2050,8 +2120,8 @@ impl Client {
         Ok(body)
     }
 
-    /// Writes rows to a table from anything that yields them:
-    /// [`Client::write_table`] with Rust values for rows.
+    /// Writes rows to a table from an iterator: [`Client::write_table`] with
+    /// Rust values for rows.
     ///
     /// ```no_run
     /// # let client = ytsaurus_client::Client::from_env()?;
@@ -2066,15 +2136,15 @@ impl Client {
     /// # Ok::<(), ytsaurus_client::ClientError>(())
     /// ```
     ///
-    /// Rows are serialised a bufferful at a time as the connection takes them,
-    /// so memory stays at one buffer. Replaces the table's contents, and
-    /// refuses a path carrying a read selection, as `write_table` does.
+    /// The client serializes rows one buffer at a time as the connection
+    /// accepts them, thus memory stays at one buffer. As `write_table`, it
+    /// replaces the table contents and does not accept a read selection.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if the path carries a read selection,
-    /// [`ClientError::Decode`] naming the row if one cannot be serialised (the
-    /// write then fails as a whole), or [`ClientError`] if the request fails.
+    /// Returns [`ClientError::Config`] for a path with a read selection,
+    /// [`ClientError::Decode`] that names a row that it cannot serialize
+    /// (the full write then fails), or [`ClientError`] if the request fails.
     pub fn write_table_rows<T, I>(&self, path: impl Into<TablePath>, rows: I) -> Result<()>
     where
         T: serde::Serialize,
@@ -2092,8 +2162,8 @@ impl Client {
             .transport
             .upload(Method::Put, "write_table", &params, &mut stream);
 
-        // Checked first: the transport reports an encoding failure only as a
-        // body that ended early.
+        // This check comes first: the transport reports an encoding error only
+        // as a body that ended early.
         if let Some(reason) = stream.failed {
             return Err(ClientError::Decode {
                 command: "write_table".to_owned(),
@@ -2103,9 +2173,9 @@ impl Client {
         sent.map(|_| ())
     }
 
-    /// Reads a whole table as typed rows: [`Client::read_table`] with the
-    /// decoding done. Rows are owned and the whole table is read first;
-    /// [`Client::read_table_streaming`] streams instead.
+    /// Reads a full table as typed rows: [`Client::read_table`] with the
+    /// decoding done. The rows are owned, and the client reads the full table
+    /// first. [`Client::read_table_streaming`] is the streaming alternative.
     ///
     /// ```no_run
     /// # use ytsaurus_client::{Client, TablePath};
@@ -2126,7 +2196,7 @@ impl Client {
     /// # Errors
     ///
     /// Returns [`ClientError`] if the request fails, the stream is truncated,
-    /// or a row does not match `T`.
+    /// or a row does not agree with `T`.
     pub fn read_table_rows<T: serde::de::DeserializeOwned>(
         &self,
         path: impl Into<TablePath>,
@@ -2137,8 +2207,8 @@ impl Client {
 
     /// Reads a node, or an attribute, into a Rust type.
     ///
-    /// [`Client::get`] returns a [`YsonValue`]; this deserialises into `T`.
-    /// Attributes `T` does not name are ignored:
+    /// [`Client::get`] returns a [`YsonValue`], and this method deserializes
+    /// into `T`. The decoder ignores attributes that `T` does not name:
     ///
     /// ```no_run
     /// # use ytsaurus_client::Client;
@@ -2158,8 +2228,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails or the answer does not fit
-    /// `T`.
+    /// Returns [`ClientError`] if the request fails or the answer does not
+    /// agree with `T`.
     pub fn get_as<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         let params = yson_build::map([("path", yson_build::string(path))]);
         let body = self.transport.call(
@@ -2170,8 +2240,8 @@ impl Client {
             Repeatable::Freely,
         )?;
 
-        // Decoded straight from the response in one pass, rather than through
-        // `get`'s `YsonValue` tree.
+        // The client decodes directly from the response in one pass, not
+        // through the `YsonValue` tree of `get`.
         let envelope: Envelope<T> =
             from_slice(&body, YsonFormat::Text).map_err(|e| ClientError::Decode {
                 command: "get".to_owned(),
@@ -2184,10 +2254,10 @@ impl Client {
         Ok(envelope.value)
     }
 
-    /// Reads a table as a stream, without holding it.
+    /// Reads a table as a stream, and does not hold it.
     ///
-    /// The binary YSON list fragment [`Client::read_table`] returns, as it
-    /// arrives: what a job reads on fd 0, so the same decoder handles both.
+    /// The binary YSON list fragment of [`Client::read_table`], as it arrives.
+    /// A job reads the same on fd 0, thus one decoder reads the two.
     ///
     /// ```no_run
     /// # let client = ytsaurus_client::Client::from_env()?;
@@ -2201,14 +2271,14 @@ impl Client {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// A fragment cut short leaves a record that does not parse, so the
-    /// decoder fails on it; see [`TableReader`]. The path can carry
-    /// [`TablePath::columns`] and [`TablePath::range`].
+    /// A fragment that stops early has a record that does not parse, thus the
+    /// decoder gives an error on it (refer to [`TableReader`]). The path can
+    /// have [`TablePath::columns`] and [`TablePath::range`].
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails. Failures *during* the read
-    /// arrive from the reader, not from here.
+    /// Returns [`ClientError`] if the request fails. Errors *during* the read
+    /// come from the reader, not from this method.
     pub fn read_table_streaming(&self, path: impl Into<TablePath>) -> Result<TableReader> {
         let path = path.into();
         refuse_mixed_selection_on_read(&path)?;
@@ -2220,9 +2290,10 @@ impl Client {
         Ok(TableReader::new(body))
     }
 
-    /// Writes a table from a stream, without holding it.
+    /// Writes a table from a stream, and does not hold it.
     ///
-    /// `rows` is any `Read` of a binary YSON list fragment, sent as it is read.
+    /// `rows` is a `Read` of a binary YSON list fragment, and the client sends
+    /// the data as it reads the data.
     ///
     /// ```no_run
     /// # use ytsaurus_client::Client;
@@ -2234,14 +2305,14 @@ impl Client {
     /// # }
     /// ```
     ///
-    /// One attempt, since a consumed reader cannot be sent again; a
-    /// transaction makes such a write safe to fail.
+    /// The client makes one attempt, because it cannot send a consumed reader
+    /// again. A transaction makes such a write safe when it fails.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if the path carries a read selection —
-    /// see [`Client::write_table`] — or [`ClientError`] if the request fails,
-    /// including when `rows` itself fails to read.
+    /// Returns [`ClientError::Config`] if the path has a read selection (refer
+    /// to [`Client::write_table`]), or [`ClientError`] if the request fails.
+    /// This includes an error from the read of `rows` itself.
     pub fn write_table_streaming(
         &self,
         path: impl Into<TablePath>,
@@ -2260,7 +2331,7 @@ impl Client {
 
     // ---------------------------------------------------------- operations
 
-    /// Starts a map operation, returning its ID.
+    /// Starts a map operation and returns its ID.
     ///
     /// # Errors
     ///
@@ -2270,7 +2341,7 @@ impl Client {
         self.start_operation(OperationType::Map, &spec.to_yson())
     }
 
-    /// Starts a map-reduce operation, returning its ID.
+    /// Starts a MapReduce operation and returns its ID.
     ///
     /// # Errors
     ///
@@ -2280,11 +2351,11 @@ impl Client {
         self.start_operation(OperationType::MapReduce, &spec.to_yson())
     }
 
-    /// Starts a reduce operation over sorted input, returning its ID.
+    /// Starts a reduce operation on sorted input and returns its ID.
     ///
-    /// The input tables must already be sorted by a column set beginning with
-    /// the spec's `reduce_by`; the cluster refuses the operation otherwise.
-    /// [`Client::start_sort`] is how they get that way.
+    /// The sort columns of the input tables must start with the `reduce_by` of
+    /// the specification. If they do not, the cluster does not accept the
+    /// operation. [`Client::start_sort`] sorts the tables.
     ///
     /// # Errors
     ///
@@ -2294,7 +2365,7 @@ impl Client {
         self.start_operation(OperationType::Reduce, &spec.to_yson())
     }
 
-    /// Starts a sort operation, returning its ID.
+    /// Starts a sort operation and returns its ID.
     ///
     /// # Errors
     ///
@@ -2303,17 +2374,17 @@ impl Client {
         self.start_operation(OperationType::Sort, &spec.to_yson())
     }
 
-    /// Starts a vanilla operation, returning its ID.
+    /// Starts a vanilla operation and returns its ID.
     ///
-    /// Jobs with no input tables.
+    /// A vanilla operation has jobs with no input tables.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if two tasks share a name, and
+    /// Returns [`ClientError::Config`] if two tasks have the same name, and
     /// [`ClientError`] if the request fails.
     pub fn start_vanilla(&self, spec: &VanillaSpec) -> Result<String> {
-        // The spec keys tasks by name, so the cluster would silently run only
-        // one of two tasks sharing a name.
+        // The specification has the tasks by name as the key. Thus the cluster
+        // runs only one of two tasks with the same name and gives no message.
         if let Some(name) = spec.duplicate_task() {
             return Err(ClientError::Config(format!(
                 "two vanilla tasks are both called {name:?}; a spec keys its tasks \
@@ -2326,21 +2397,21 @@ impl Client {
         self.start_operation(OperationType::Vanilla, &spec.to_yson())
     }
 
-    /// Starts a merge operation, returning its ID.
+    /// Starts a merge operation and returns its ID.
     ///
-    /// A [`MergeMode::Sorted`] merge without [`MergeSpec::with_merge_by`] takes
-    /// its key from the inputs' sort columns, and the output is sorted by them.
-    /// Name the columns to merge by fewer of them.
+    /// A [`MergeMode::Sorted`] merge without [`MergeSpec::with_merge_by`] gets
+    /// its key from the sort columns of the inputs, and the output has the same
+    /// sort columns. A merge by a smaller number of them must name the columns.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails — including when a sorted
-    /// merge's inputs are not sorted, which only the cluster can tell.
+    /// Returns [`ClientError`] if the request fails. This includes inputs of a
+    /// sorted merge that are not sorted, which only the cluster can find.
     pub fn start_merge(&self, spec: &MergeSpec) -> Result<String> {
         self.start_operation(OperationType::Merge, &spec.to_yson())
     }
 
-    /// Starts an erase operation, returning its ID.
+    /// Starts an erase operation and returns its ID.
     ///
     /// # Errors
     ///
@@ -2349,7 +2420,7 @@ impl Client {
         self.start_operation(OperationType::Erase, &spec.to_yson())
     }
 
-    /// Starts a remote-copy operation, returning its ID.
+    /// Starts a remote-copy operation and returns its ID.
     ///
     /// # Errors
     ///
@@ -2358,10 +2429,11 @@ impl Client {
         self.start_operation(OperationType::RemoteCopy, &spec.to_yson())
     }
 
-    /// Starts an operation from a spec built by hand.
+    /// Starts an operation from a specification that you make by hand.
     ///
-    /// The escape hatch for anything [`MapSpec`] and [`MapReduceSpec`] do not
-    /// model; build the spec with [`yson_build`].
+    /// This is the alternative for each item that [`MapSpec`] and
+    /// [`MapReduceSpec`] have no model of. [`yson_build`] builds the
+    /// specification.
     ///
     /// # Errors
     ///
@@ -2370,11 +2442,11 @@ impl Client {
         self.start_operation_inner(kind, spec, None)
     }
 
-    /// Starts an operation under a mutation ID you control.
+    /// Starts an operation with a mutation ID that you control.
     ///
-    /// `start_operation` already retries under its own [`MutationId`]. Persist
-    /// this one, and after a crash the same call returns the operation already
-    /// started. The cluster remembers a mutation ID for five to ten minutes.
+    /// `start_operation` tries again with its own [`MutationId`]. If you store
+    /// this ID, the same call after a crash returns the operation that started
+    /// before. The cluster keeps a mutation ID for five to ten minutes.
     ///
     /// # Errors
     ///
@@ -2417,23 +2489,24 @@ impl Client {
         }
     }
 
-    /// Stops an operation that is still running.
+    /// Stops an operation that is in progress.
     ///
-    /// `reason` goes into the operation's error document, under the cluster's
-    /// `Operation aborted by user request`. When this returns, the operation is
-    /// already `aborted`.
+    /// `reason` goes into the error document of the operation, below the
+    /// `Operation aborted by user request` of the cluster. When this method
+    /// returns, the operation is `aborted`.
     ///
-    /// **Not idempotent, unlike [`Transaction::abort`]**: the scheduler lets go
-    /// of the operation once the first abort is accepted, and answers a second
-    /// with `No such operation`. An operation that finished by itself can
-    /// still be aborted for a short while. **Sent once, never retried**: the
-    /// master's mutation cache does not cover scheduler commands, so a
-    /// transport error means the abort may or may not have arrived.
+    /// **Not idempotent, which [`Transaction::abort`] is**: the scheduler
+    /// releases the operation when it accepts the first abort, and answers a
+    /// second abort with `No such operation`. An abort of an operation that
+    /// finished by itself is possible for a short time. **The client sends the
+    /// abort one time and does not try again**: the mutation cache of the
+    /// master does not cover scheduler commands. Thus after a transport error,
+    /// the caller cannot know if the abort arrived.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails, including when the
-    /// scheduler no longer has the operation.
+    /// Returns [`ClientError`] if the request fails. This includes a scheduler
+    /// that does not have the operation.
     pub fn abort_operation(&self, id: &str, reason: Option<&str>) -> Result<()> {
         let mut params = yson_build::map([("operation_id", yson_build::string(id))]);
         if let Some(reason) = reason {
@@ -2445,28 +2518,29 @@ impl Client {
             "abort_operation",
             &params,
             Payload::None,
-            // Not `WithMutationId`: a replayed id goes to the scheduler, not
-            // the master's cache, and is answered `No such operation`.
+            // Not `WithMutationId`: an ID sent again goes to the scheduler, not
+            // to the cache of the master, and the answer is
+            // `No such operation`.
             Repeatable::Never,
         )?;
         Ok(())
     }
 
-    /// Pauses a running operation.
+    /// Suspends an operation that is in progress.
     ///
-    /// No new jobs are scheduled. Running jobs continue unless
-    /// `abort_running_jobs`, in which case their work is redone after
-    /// [`Client::resume_operation`].
+    /// The scheduler schedules no new jobs. The jobs in progress continue,
+    /// unless `abort_running_jobs` is set. In that case the operation does
+    /// their work again after [`Client::resume_operation`].
     ///
-    /// **Suspension is not a state**: [`Client::operation_state`] still says
-    /// `running`; [`Client::operation_suspended`] reads the separate
-    /// attribute. Idempotent while the scheduler has the operation, so it is
-    /// retried.
+    /// **Suspension is not a state**: [`Client::operation_state`] continues to
+    /// say `running`, and [`Client::operation_suspended`] reads the different
+    /// attribute. The call is idempotent while the scheduler has the operation,
+    /// thus the client tries it again.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails, including when the
-    /// scheduler no longer has the operation.
+    /// Returns [`ClientError`] if the request fails. This includes a scheduler
+    /// that does not have the operation.
     pub fn suspend_operation(&self, id: &str, abort_running_jobs: bool) -> Result<()> {
         let params = yson_build::map([
             ("operation_id", yson_build::string(id)),
@@ -2480,7 +2554,8 @@ impl Client {
             "suspend_operation",
             &params,
             Payload::None,
-            // Mutating, but a second suspend is accepted, so a retry is safe.
+            // The call changes data, but the scheduler accepts a second
+            // suspend, thus a retry is safe.
             Repeatable::Freely,
         )?;
         Ok(())
@@ -2488,14 +2563,15 @@ impl Client {
 
     /// Lets a suspended operation run again.
     ///
-    /// **Sent once, never retried**: an operation that is not suspended
-    /// answers code 201, `Operation is in "running" state`, so a retry would
-    /// report a resume that worked as a failure.
+    /// **The client sends this one time and does not try again**: an operation
+    /// that is not suspended answers code 201,
+    /// `Operation is in "running" state`. Thus a retry reports a correct resume
+    /// as an error.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails, including when the
-    /// operation was not suspended.
+    /// Returns [`ClientError`] if the request fails. This includes an operation
+    /// that was not suspended.
     pub fn resume_operation(&self, id: &str) -> Result<()> {
         let params = yson_build::map([("operation_id", yson_build::string(id))]);
         self.transport.call(
@@ -2508,17 +2584,18 @@ impl Client {
         Ok(())
     }
 
-    /// Finishes an operation early, keeping what it has produced.
+    /// Finishes an operation early, and keeps its output.
     ///
-    /// Unlike [`Client::abort_operation`], the output is published: the
-    /// operation ends as `completed` and [`Client::wait_for_operation`] returns
-    /// `Ok`. **Sent once, never retried**: a second one is answered `No such
-    /// operation`.
+    /// The cluster publishes the output, which [`Client::abort_operation`] does
+    /// not do: the operation ends as `completed` and
+    /// [`Client::wait_for_operation`] returns `Ok`. **The client sends this one
+    /// time and does not try again**: the answer to a second one is
+    /// `No such operation`.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails, including when the
-    /// scheduler no longer has the operation.
+    /// Returns [`ClientError`] if the request fails. This includes a scheduler
+    /// that does not have the operation.
     pub fn complete_operation(&self, id: &str) -> Result<()> {
         let params = yson_build::map([("operation_id", yson_build::string(id))]);
         self.transport.call(
@@ -2531,9 +2608,9 @@ impl Client {
         Ok(())
     }
 
-    /// Changes a running operation's scheduling parameters.
+    /// Changes the scheduling parameters of an operation that is in progress.
     ///
-    /// See [`OperationParameters`].
+    /// The parameters are in [`OperationParameters`].
     ///
     /// ```no_run
     /// # use ytsaurus_client::{Client, OperationParameters};
@@ -2546,15 +2623,16 @@ impl Client {
     /// # Ok::<(), ytsaurus_client::ClientError>(())
     /// ```
     ///
-    /// Retried, since it assigns rather than increments. If the operation ends
-    /// before a retry, the retry is answered `No such operation` and this
-    /// returns an error for an update that was applied.
+    /// The client tries this call again, because it assigns and does not
+    /// increment. If the operation ends before a retry, the answer to the retry
+    /// is `No such operation`. This method then returns an error for an update
+    /// that the cluster applied.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::Config`] if `parameters` would change nothing
-    /// (the cluster accepts an empty update and does nothing), and
-    /// [`ClientError`] if the request fails.
+    /// Returns [`ClientError::Config`] if `parameters` changes nothing (the
+    /// cluster accepts an empty update and does nothing), and [`ClientError`]
+    /// if the request fails.
     pub fn update_operation_parameters(
         &self,
         id: &str,
@@ -2583,7 +2661,7 @@ impl Client {
         Ok(())
     }
 
-    /// Lists operations the cluster knows about.
+    /// Lists the operations that the cluster knows.
     ///
     /// ```no_run
     /// # use ytsaurus_client::{Client, OperationFilter};
@@ -2600,13 +2678,14 @@ impl Client {
     /// # }
     /// ```
     ///
-    /// Older operations are only in the operations archive, which
-    /// [`OperationFilter::with_archive`] asks for and a local cluster lacks.
+    /// Operations from before are only in the operations archive.
+    /// [`OperationFilter::with_archive`] asks for the archive, and a local
+    /// cluster does not have one.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails or the response cannot be
-    /// decoded.
+    /// Returns [`ClientError`] if the request fails or the client cannot decode
+    /// the response.
     pub fn list_operations(&self, filter: &OperationFilter) -> Result<OperationList> {
         let body = self.transport.call(
             Method::Get,
@@ -2616,18 +2695,19 @@ impl Client {
             Repeatable::Freely,
         )?;
 
-        // No one-key envelope: the answer is `operations` plus counters.
-        operation::parse_operations(&self.strip_envelope(&body, "list_operations")?)
+        // There is no one-key envelope: the answer is `operations` and
+        // counters.
+        operation::parse_operations(&self.parse_envelope(&body, "list_operations")?)
     }
 
-    /// An operation's event log.
+    /// The event log of an operation.
     ///
     /// **Empty, not an error, on a cluster with no operations archive.**
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails or the response cannot be
-    /// decoded.
+    /// Returns [`ClientError`] if the request fails or the client cannot decode
+    /// the response.
     pub fn list_operation_events(&self, id: &str) -> Result<Vec<OperationEvent>> {
         let params = yson_build::map([("operation_id", yson_build::string(id))]);
         let body = self.transport.call(
@@ -2638,16 +2718,16 @@ impl Client {
             Repeatable::Freely,
         )?;
 
-        // A bare list, with no envelope; `operation::parse_events` accepts one
-        // too.
-        operation::parse_events(&self.strip_envelope(&body, "list_operation_events")?)
+        // A list only, with no envelope. `operation::parse_events` accepts an
+        // envelope too.
+        operation::parse_events(&self.parse_envelope(&body, "list_operation_events")?)
     }
 
-    /// A handle on an operation that is already running.
+    /// A handle on an operation that is in progress.
     ///
-    /// Like C++'s `AttachOperation` and Go's `Track(id)`. Nothing is sent, so
-    /// this cannot fail; the first command through the handle finds out
-    /// whether the operation exists.
+    /// As `AttachOperation` of C++ and `Track(id)` of Go. The method sends
+    /// nothing, thus it cannot fail. The first command through the handle finds
+    /// if there is such an operation.
     ///
     /// ```no_run
     /// # use ytsaurus_client::Client;
@@ -2660,7 +2740,8 @@ impl Client {
     /// # }
     /// ```
     ///
-    /// **The id is trimmed**, so one read from a file written by `echo` works.
+    /// **The method trims the ID**, thus an ID read from a file that `echo`
+    /// wrote is correct.
     #[must_use]
     pub fn attach_operation(&self, id: impl Into<String>) -> Operation {
         let mut id = id.into();
@@ -2670,11 +2751,12 @@ impl Client {
         Operation::new(self.clone(), id)
     }
 
-    /// The whole document the cluster keeps about an operation.
+    /// The full document that the cluster keeps about an operation.
     ///
-    /// `attributes` names what to fetch, such as `state`, `progress`,
-    /// `result`, `runtime_parameters` or `spec`. **An empty slice asks for
-    /// everything**, which is large: 119 KB for a trivial vanilla operation.
+    /// `attributes` names the attributes to get, for example `state`,
+    /// `progress`, `result`, `runtime_parameters` or `spec`. **An empty slice
+    /// asks for all attributes**, which is large: 119 KB for a trivial vanilla
+    /// operation.
     ///
     /// ```no_run
     /// # use ytsaurus_client::Client;
@@ -2688,8 +2770,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails or the answer cannot be
-    /// decoded.
+    /// Returns [`ClientError`] if the request fails or the client cannot decode
+    /// the answer.
     pub fn get_operation(&self, id: &str, attributes: &[&str]) -> Result<YsonValue> {
         self.get_operation_inner(
             yson_build::map([("operation_id", yson_build::string(id))]),
@@ -2697,18 +2779,19 @@ impl Client {
         )
     }
 
-    /// The same, for an operation found by the alias its spec gave it.
+    /// The same, for an operation found by the alias from its specification.
     ///
-    /// An alias is set in the spec's `alias` field and must start with `*`,
-    /// such as `*nightly-load`. It is resolved from what the scheduler holds,
-    /// then from the operations archive, so an alias of an operation finished
-    /// long ago is found only where there is an archive. Sent with
-    /// `include_runtime`, without which the cluster refuses the lookup.
+    /// The `alias` field of the specification sets an alias, which must start
+    /// with `*`, for example `*nightly-load`. The cluster resolves it from the
+    /// data of the scheduler, then from the operations archive. Thus the alias
+    /// of an operation that finished long before resolves only where there is
+    /// an archive. The client sends `include_runtime`, without which the
+    /// cluster does not accept the lookup.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails — including when no
-    /// operation has that alias — or if the answer cannot be decoded.
+    /// Returns [`ClientError`] if the request fails, which includes an alias
+    /// that no operation has, or if the client cannot decode the answer.
     pub fn get_operation_by_alias(&self, alias: &str, attributes: &[&str]) -> Result<YsonValue> {
         self.get_operation_inner(
             yson_build::map([
@@ -2721,15 +2804,16 @@ impl Client {
 
     fn get_operation_inner(&self, params: YsonValue, attributes: &[&str]) -> Result<YsonValue> {
         let body = self.get_operation_body(params, attributes)?;
-        self.strip_envelope(&body, "get_operation")
+        self.parse_envelope(&body, "get_operation")
     }
 
-    /// The bytes of a `get_operation` answer, before they are parsed.
+    /// The bytes of a `get_operation` answer, before the client parses them.
     ///
-    /// Split out for [`Client::operation_error`], which reports the raw body
-    /// when it cannot be parsed.
+    /// This is its own function for [`Client::operation_error`], which reports
+    /// the raw body when the client cannot parse it.
     fn get_operation_body(&self, mut params: YsonValue, attributes: &[&str]) -> Result<Vec<u8>> {
-        // Omitted rather than sent empty: `attributes=[]` asks for nothing.
+        // The client omits the key and does not send it empty: `attributes=[]`
+        // asks for nothing.
         if !attributes.is_empty() {
             yson_build::insert(
                 &mut params,
@@ -2747,11 +2831,12 @@ impl Client {
         )
     }
 
-    /// Fetches an operation's current state, e.g. `running` or `completed`.
+    /// Gets the state of an operation at this time, for example `running` or
+    /// `completed`.
     ///
-    /// **A suspended operation still reports `running`.** See
-    /// [`Client::operation_suspended`], or [`Client::operation_status`] for
-    /// both in one request.
+    /// **A suspended operation continues to report `running`.**
+    /// [`Client::operation_suspended`] gives the suspension, and
+    /// [`Client::operation_status`] gives the two in one request.
     ///
     /// # Errors
     ///
@@ -2760,11 +2845,11 @@ impl Client {
         operation::state_of(&self.get_operation(id, &["state"])?)
     }
 
-    /// Whether an operation is paused.
+    /// Returns `true` if an operation is suspended.
     ///
-    /// [`Client::operation_state`] says `running` for a paused operation too.
-    /// A document without the attribute, as from the operations archive, means
-    /// not suspended.
+    /// [`Client::operation_state`] says `running` for a suspended operation
+    /// too. A document without the attribute, as from the operations archive,
+    /// means not suspended.
     ///
     /// # Errors
     ///
@@ -2774,7 +2859,7 @@ impl Client {
         operation::suspended_of(&self.get_operation(id, &["suspended"])?)
     }
 
-    /// An operation's state and whether it is paused, in one request.
+    /// The state of an operation and if it is suspended, in one request.
     ///
     /// ```no_run
     /// # use ytsaurus_client::Client;
@@ -2791,8 +2876,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails or the answer cannot be
-    /// decoded.
+    /// Returns [`ClientError`] if the request fails or the client cannot decode
+    /// the answer.
     pub fn operation_status(&self, id: &str) -> Result<OperationStatus> {
         let document = self.get_operation(id, &["state", "suspended"])?;
         Ok(OperationStatus {
@@ -2801,12 +2886,12 @@ impl Client {
         })
     }
 
-    /// The custom statistics an operation's jobs reported.
+    /// The custom statistics that the jobs of an operation reported.
     ///
-    /// The `custom` subtree of the job statistics, keyed by the names the jobs
-    /// used, each leaf an aggregate (`sum`, `count`, `min`, `max`) over the
-    /// jobs. Empty if no job reported anything. [`Client::statistic_sum`] reads
-    /// one total.
+    /// The `custom` subtree of the job statistics. Its keys are the names that
+    /// the jobs used, and each leaf is an aggregate (`sum`, `count`, `min`,
+    /// `max`) across the jobs. It is empty if no job reported a statistic.
+    /// [`Client::statistic_sum`] reads one total.
     ///
     /// # Errors
     ///
@@ -2819,10 +2904,10 @@ impl Client {
         }))
     }
 
-    /// Everything the scheduler recorded about an operation's jobs.
+    /// All the data that the scheduler recorded about the jobs of an operation.
     ///
-    /// The whole `job_statistics` tree, custom and built-in alike.
-    /// [`Client::job_statistic_sum`] reads one number.
+    /// The full `job_statistics` tree, with the custom and the built-in
+    /// statistics. [`Client::job_statistic_sum`] reads one number.
     ///
     /// # Errors
     ///
@@ -2833,20 +2918,21 @@ impl Client {
         ))
     }
 
-    /// The total of one **built-in** job statistic, e.g. `time/exec`.
+    /// The total of one **built-in** job statistic, for example `time/exec`.
     ///
     /// Built-in statistics nest by path component, with `$$` as the state
-    /// separator; custom ones keep the slash in one key, with `$`. Both
-    /// separators are accepted:
+    /// separator. Custom statistics keep the slash in one key, with `$`. The
+    /// method accepts the two separators:
     ///
     /// ```text
     /// custom:    {"rows/rejected" = {"$"  = {completed = {map = {sum=3}}}}}
     /// built-in:  {time = {exec    = {"$$" = {completed = {map = {sum=744}}}}}}
     /// ```
     ///
-    /// Totalled over `completed` jobs across job types, as
-    /// [`Client::statistic_sum`] does. `None`, not zero, when the cluster
-    /// reports nothing under the path (a local cluster has no `user_job/cpu`).
+    /// The total is for `completed` jobs of all job types, as in
+    /// [`Client::statistic_sum`]. The result is `None`, not zero, when the
+    /// cluster reports nothing at the path (a local cluster has no
+    /// `user_job/cpu`).
     ///
     /// # Errors
     ///
@@ -2864,12 +2950,13 @@ impl Client {
         Ok(completed_total(node))
     }
 
-    /// The total of one custom statistic over an operation's completed jobs.
+    /// The total of one custom statistic for the completed jobs of an
+    /// operation.
     ///
-    /// `name` is exactly what the job called it, slashes included
-    /// (`rows/rejected`). Only `completed` jobs count, since an aborted job's
-    /// work is redone by its replacement; job types are summed together.
-    /// `None`, not zero, if no job reported the name.
+    /// `name` is the same name that the job used, with the slashes
+    /// (`rows/rejected`). Only `completed` jobs count, because the replacement
+    /// of an aborted job does its work again. The total is the sum of all job
+    /// types. The result is `None`, not zero, if no job reported the name.
     ///
     /// # Errors
     ///
@@ -2879,18 +2966,19 @@ impl Client {
         Ok(jobs::field(&statistics, name).and_then(completed_total))
     }
 
-    /// Polls until the operation reaches a terminal state.
+    /// Polls until the operation gets to a terminal state.
     ///
     /// Prints a progress line to stderr when the state changes. A suspended
-    /// operation waits until it is resumed, and the progress line says it is
-    /// suspended.
+    /// operation waits until something resumes it, and the progress line says
+    /// that it is suspended.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError::OperationFailed`] if it ends as anything other
-    /// than `completed`, or [`ClientError`] if polling itself fails. Unless
-    /// [`Client::with_job_diagnostics`] turned it off, the error carries the
-    /// first few failed jobs and the tail of their stderr:
+    /// Returns [`ClientError::OperationFailed`] if the operation ends as a
+    /// state other than `completed`, or [`ClientError`] if a poll request
+    /// fails. Unless [`Client::with_job_diagnostics`] disabled the report, the
+    /// error has the first small number of failed jobs and the end of their
+    /// stderr:
     ///
     /// ```text
     /// operation 1ba94195-… finished as failed: Failed jobs limit exceeded: Process terminated by signal 6
@@ -2903,8 +2991,8 @@ impl Client {
         let mut last_reported = String::new();
 
         loop {
-            // Both attributes in one request: the state alone says `running`
-            // for a paused operation.
+            // The two attributes come in one request: the state alone says
+            // `running` for a suspended operation.
             let OperationStatus { state, suspended } = self.operation_status(id)?;
 
             let reported = if suspended {
@@ -2923,9 +3011,9 @@ impl Client {
             match state.as_str() {
                 "completed" => return Ok(()),
                 "failed" | "aborted" => {
-                    // The diagnostics are best-effort and sent once: on an
-                    // unhealthy cluster the default backoff would delay a
-                    // failure that is already known.
+                    // The diagnostics are best-effort and the client sends them
+                    // one time: on a cluster with problems, the default backoff
+                    // delays an error that is known.
                     let quick = self.without_retries();
                     return Err(ClientError::OperationFailed {
                         id: id.to_owned(),
@@ -2939,33 +3027,33 @@ impl Client {
         }
     }
 
-    /// Why an operation ended as it did, in the cluster's words.
+    /// The cause of the end state of an operation, in the words of the cluster.
     ///
-    /// `None` for one that succeeded or has not finished. What
-    /// [`ClientError::OperationFailed`] carries, including the `reason` given to
-    /// [`Client::abort_operation`]. Flattened to the outer message plus the
-    /// innermost one, since the outer one is only a category.
+    /// `None` for an operation that completed or did not finish. This is the
+    /// text that [`ClientError::OperationFailed`] has, with the `reason` given
+    /// to [`Client::abort_operation`]. The text is the outer message plus the
+    /// innermost message, because the outer message is only a category.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the operation cannot be looked up, or if its
-    /// answer cannot be decoded.
+    /// Returns [`ClientError`] if the client cannot find the operation, or
+    /// cannot decode its answer.
     pub fn operation_result_error(&self, id: &str) -> Result<Option<String>> {
-        // Through `get_operation`, not Cypress: an operation is not a node
-        // under //sys/operations on every cluster.
+        // Through `get_operation`, not Cypress: on some clusters, an operation
+        // is not a node in //sys/operations.
         Ok(operation::result_error_of(
             &self.get_operation(id, &["result"])?,
         ))
     }
 
-    /// Best-effort fetch of a failed operation's error document.
+    /// Gets the error document of a failed operation, best-effort.
     ///
-    /// Prefers the flattened message, falling back to the raw body. Swallows
-    /// errors: it runs while building [`ClientError::OperationFailed`], whose
-    /// failure it must not replace.
+    /// Uses the flattened message if possible, and the raw body if not. Ignores
+    /// errors: it runs while the client builds
+    /// [`ClientError::OperationFailed`], and it must not replace that error.
     fn operation_error(&self, id: &str) -> Option<String> {
-        // The raw body, so a body that does not parse at all can still be
-        // reported.
+        // The raw body, thus the function can report a body that does not parse
+        // at all.
         let body = self
             .get_operation_body(
                 yson_build::map([("operation_id", yson_build::string(id))]),
@@ -2974,7 +3062,7 @@ impl Client {
             .ok()?;
 
         let summary = self
-            .strip_envelope(&body, "get_operation")
+            .parse_envelope(&body, "get_operation")
             .ok()
             .and_then(|document| {
                 jobs::field(&document, "result")
@@ -2986,14 +3074,14 @@ impl Client {
 
     // ---------------------------------------------------------------- jobs
 
-    /// Lists an operation's jobs.
+    /// Lists the jobs of an operation.
     ///
-    /// `state` filters by job state — `failed`, `completed`, `running`, … — and
-    /// `limit` caps how many come back.
+    /// `state` is a filter by job state (`failed`, `completed`, `running`, …),
+    /// and `limit` is the maximum number of jobs in the answer.
     ///
-    /// The YTsaurus documentation asks that `list_jobs`, which can load a
-    /// cluster heavily, not be part of a workflow without an administrator's
-    /// approval.
+    /// `list_jobs` can put a heavy load on a cluster. The YTsaurus
+    /// documentation tells users not to make it a part of a workflow without
+    /// the approval of an administrator.
     ///
     /// # Errors
     ///
@@ -3021,18 +3109,18 @@ impl Client {
             Repeatable::Freely,
         )?;
 
-        let envelope = self.strip_envelope(&body, "list_jobs")?;
+        let envelope = self.parse_envelope(&body, "list_jobs")?;
         Ok(jobs::parse_jobs(&self.field_of(&envelope, "jobs")?))
     }
 
-    /// Fetches one job of an operation.
+    /// Gets one job of an operation.
     ///
-    /// The [`JobInfo`] [`Client::list_jobs`] would report for it, by id.
+    /// The [`JobInfo`] that [`Client::list_jobs`] reports for the job, by ID.
     ///
     /// # Errors
     ///
     /// Returns [`ClientError`] if the request fails, or if the answer names no
-    /// job — which is what an unknown job id looks like.
+    /// job, which is the answer for an unknown job ID.
     pub fn get_job(&self, operation_id: &str, job_id: &str) -> Result<JobInfo> {
         let params = yson_build::map([
             ("operation_id", yson_build::string(operation_id)),
@@ -3046,25 +3134,25 @@ impl Client {
             Repeatable::Freely,
         )?;
 
-        let document = self.strip_envelope(&body, "get_job")?;
+        let document = self.parse_envelope(&body, "get_job")?;
         jobs::parse_job(&document).ok_or_else(|| ClientError::Decode {
             command: "get_job".to_owned(),
             reason: "the answer names no job".to_owned(),
         })
     }
 
-    /// Streams the input a job was given.
+    /// Returns the input of a job as a stream.
     ///
-    /// The rows the cluster fed to that job, in the format its spec asked for.
-    /// A heavy command, streamed.
+    /// The rows that the cluster gave to that job, in the format that its
+    /// specification set. This is a heavy command, and the answer is a stream.
     ///
-    /// **A job with no input, such as a vanilla job's, never answers**: the
-    /// request waits without a byte.
+    /// **A job with no input, for example a vanilla job, gives no answer**: the
+    /// request waits and gets no byte.
     ///
     /// # Errors
     ///
-    /// Returns [`ClientError`] if the request fails. Failures *during* the read
-    /// arrive from the reader, for the reason [`ResponseReader`] describes.
+    /// Returns [`ClientError`] if the request fails. Errors *during* the read
+    /// come from the reader, for the cause that [`ResponseReader`] gives.
     pub fn get_job_input(&self, operation_id: &str, job_id: &str) -> Result<ResponseReader> {
         let params = yson_build::map([
             ("operation_id", yson_build::string(operation_id)),
@@ -3074,11 +3162,11 @@ impl Client {
         Ok(ResponseReader::new(body))
     }
 
-    /// Fetches what a job wrote to stderr.
+    /// Gets the data that a job wrote to stderr.
     ///
-    /// Raw bytes, not necessarily UTF-8; empty if the cluster saved nothing.
-    /// Stderr is kept for successful jobs as well as failed ones. A heavy
-    /// command.
+    /// Raw bytes, which are not always UTF-8. Empty if the cluster saved
+    /// nothing. The cluster keeps stderr for completed jobs and for failed
+    /// jobs. This is a heavy command.
     ///
     /// # Errors
     ///
@@ -3097,9 +3185,10 @@ impl Client {
         )
     }
 
-    /// Best-effort report of why an operation's jobs failed.
+    /// A best-effort report of the cause of the failed jobs of an operation.
     ///
-    /// Every step may fail quietly, so the failure being reported survives.
+    /// Each step can fail with no message, thus the error that the client
+    /// reports stays.
     fn failed_jobs(&self, operation_id: &str) -> Vec<JobFailure> {
         if !self.job_diagnostics {
             return Vec::new();
@@ -3118,9 +3207,10 @@ impl Client {
             .collect()
     }
 
-    /// The tail of a job's stderr, bounded and decoded lossily.
+    /// The end of the stderr of a job, with a limit on its length and a lossy
+    /// decoding.
     ///
-    /// Asks even when `stderr_size` is zero, which is only a hint.
+    /// Asks when `stderr_size` is zero too, because that value is only a hint.
     fn stderr_excerpt(&self, operation_id: &str, job: &JobInfo) -> Option<String> {
         let raw = self.get_job_stderr(operation_id, &job.id).ok()?;
         if raw.is_empty() {
@@ -3134,10 +3224,10 @@ impl Client {
 
     // ------------------------------------------------------------------ raw
 
-    /// Sends a command this crate does not model, and hands back the answer.
+    /// Sends a command that this crate has no method for. Returns the answer.
     ///
-    /// `params` is the `X-YT-Parameters` dict, built with [`yson_build`];
-    /// `payload` is the request body, if any. Returns the response body as
+    /// `params` is the `X-YT-Parameters` dict from [`yson_build`], and
+    /// `payload` is the optional request body. Returns the response body as
     /// sent: most commands answer a one-key dict, `{key=…}`, in text YSON.
     ///
     /// ```no_run
@@ -3150,15 +3240,15 @@ impl Client {
     /// ```
     ///
     /// The token, timeout, TLS, the `X-YT-Error` check ([`ClientError::Cluster`])
-    /// and the client's transaction apply (scheduler commands and one naming its own
-    /// transaction are not stamped). [`Method`] gives the rule for the verb.
-    /// **Sent once, to the configured address** ([`Repeatable::Never`]); for a
-    /// heavy command, pass [`Repeatable::Heavy`] to [`Client::raw_command_with`].
+    /// and the client transaction apply (not to a scheduler command or one with
+    /// its own transaction). [`Method`] gives the rule for the verb. **The client
+    /// sends it one time, to the configured address** ([`Repeatable::Never`]).
+    /// Heavy commands use [`Repeatable::Heavy`] in [`Client::raw_command_with`].
     ///
     /// # Errors
     ///
     /// [`ClientError::Config`] if `command` is not a bare name, `params` is not
-    /// a dict, or a body is passed with [`Method::Get`]; else as any command.
+    /// a dict, or [`Method::Get`] has a body. Other errors: as each command.
     pub fn raw_command(
         &self,
         method: Method,
@@ -3169,19 +3259,23 @@ impl Client {
         self.raw_command_with(method, command, params, payload, Repeatable::Never, None)
     }
 
-    /// As [`Client::raw_command`], saying how the command may be repeated.
+    /// As [`Client::raw_command`], with the rule for a retry of the command.
     ///
-    /// Follow the command's declaration in the cluster's registry:
-    /// [`Repeatable::Freely`] for a read, [`Repeatable::WithMutationId`] for a
-    /// light mutation the master's mutation cache covers, [`Repeatable::Heavy`]
-    /// for table or file data (which also routes it to a heavy proxy), and
-    /// [`Repeatable::Never`] otherwise. Scheduler commands are not covered by
-    /// the master's cache (verified for `abort_operation`); prefer `Never` when
-    /// in doubt.
+    /// The rule comes from the declaration of the command in the registry of
+    /// the cluster. [`Repeatable::Freely`] is for a read.
+    /// [`Repeatable::WithMutationId`] is for a light mutation that the mutation
+    /// cache of the master covers. [`Repeatable::Heavy`] is for table or file
+    /// data, and also sends the command to a heavy proxy. [`Repeatable::Never`]
+    /// is for other commands.
     ///
-    /// `mutation_id`, if given, is stamped whatever `repeatable` says:
-    /// `repeatable` decides whether this call may be resent, the id whether a
-    /// later call after a restart is the same mutation. See [`MutationId`].
+    /// The cache of the master does not cover scheduler commands (verified for
+    /// `abort_operation`). `Never` is the safe value when the rule is not
+    /// known.
+    ///
+    /// The client sends `mutation_id`, if given, for each value of
+    /// `repeatable`. `repeatable` decides if the client can send this call
+    /// again. The ID decides if a call after the process starts again is the
+    /// same mutation (refer to [`MutationId`]).
     ///
     /// # Errors
     ///
@@ -3208,8 +3302,9 @@ impl Client {
             .call_with(method, command, params, payload, repeatable, mutation_id)
     }
 
-    /// Sends a command this crate does not model and hands back its response
-    /// **unread**, for a command whose answer is the data.
+    /// Sends a command that this crate has no method for and returns its
+    /// response **not read**. This is for a command of which the answer is the
+    /// data.
     ///
     /// ```no_run
     /// # use ytsaurus_client::{Client, Method, yson_build};
@@ -3221,16 +3316,17 @@ impl Client {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
-    /// Treated as [`Repeatable::Heavy`]: sent once, to a heavy proxy, with no
-    /// request body ([`Client::raw_command_upload`] sends one). The transfer is
-    /// not on the request clock; see [`Client::with_timeout`].
+    /// The command is [`Repeatable::Heavy`]: the client sends it one time, to a
+    /// heavy proxy, with no request body ([`Client::raw_command_upload`] sends
+    /// a body). The request timeout does not apply to the transfer (refer to
+    /// [`Client::with_timeout`]).
     ///
     /// # Errors
     ///
     /// Returns [`ClientError::Config`] if `command` is not a bare command name
     /// or `params` is not a dict, and [`ClientError`] if the request fails.
-    /// Failures during the read come from the reader, and a body cut short
-    /// ends quietly; see [`ResponseReader`].
+    /// Errors during the read come from the reader, and a body that stops early
+    /// ends with no error (refer to [`ResponseReader`]).
     pub fn raw_command_streaming(
         &self,
         method: Method,
@@ -3243,18 +3339,19 @@ impl Client {
         Ok(ResponseReader::new(body))
     }
 
-    /// Sends a command this crate does not model, streaming its request body.
+    /// Sends a command that this crate has no method for, and streams its
+    /// request body.
     ///
-    /// For a command with an input data stream (a PUT command). `body` is sent
-    /// as it is read, once, to a heavy proxy; a transaction makes such a write
-    /// safe to fail.
+    /// For a command with an input data stream (a PUT command). The client
+    /// sends `body` as it reads `body`, one time, to a heavy proxy. A
+    /// transaction makes such a write safe when it fails.
     ///
     /// # Errors
     ///
     /// Returns [`ClientError::Config`] if `command` is not a bare command name,
-    /// `params` is not a dict, or the verb is [`Method::Get`]. Otherwise
-    /// [`ClientError`] if the request fails, including when `body` itself fails
-    /// to read.
+    /// `params` is not a dict, or the verb is [`Method::Get`]. For other cases,
+    /// returns [`ClientError`] if the request fails, which includes an error
+    /// from the read of `body` itself.
     pub fn raw_command_upload(
         &self,
         method: Method,
@@ -3270,15 +3367,18 @@ impl Client {
 
     // -------------------------------------------------------------- helpers
 
-    /// A copy of this client that sends each request once.
+    /// A copy of this client that sends each request one time.
     ///
-    /// For best-effort work, where a backoff only delays a decided result.
+    /// For best-effort work, where a backoff only delays a result that is
+    /// known.
     fn without_retries(&self) -> Self {
         self.clone().with_retries(RetryPolicy::none())
     }
 
-    /// API v4 wraps every structured response in a dict. Unwraps one level.
-    fn strip_envelope(&self, body: &[u8], command: &str) -> Result<YsonValue> {
+    /// API v4 puts each structured response in a dict. This function parses
+    /// the body and returns the full value. [`Client::field_of`] and
+    /// [`Client::value_field`] remove one level.
+    fn parse_envelope(&self, body: &[u8], command: &str) -> Result<YsonValue> {
         from_slice(body, YsonFormat::Text).map_err(|e| ClientError::Decode {
             command: command.to_owned(),
             reason: format!(
@@ -3310,14 +3410,14 @@ impl Client {
     }
 
     fn value_field(&self, body: &[u8], key: &str) -> Result<YsonValue> {
-        let envelope = self.strip_envelope(body, key)?;
+        let envelope = self.parse_envelope(body, key)?;
         self.field_of(&envelope, key)
     }
 }
 
-/// A refused `create` in the cache directory as [`Cached::Refused`]; any other
-/// failure as an error. Called only for the two creates in
-/// [`Client::upload_into_cache`].
+/// Returns a `create` that the cache directory did not accept as
+/// [`Cached::Refused`], and each other failure as an error. Only the two
+/// `create` calls in [`Client::upload_into_cache`] use it.
 fn refused_or_reported(error: ClientError) -> Result<Cached> {
     if denied(&error, "create") {
         return Ok(Cached::Refused(error));
@@ -3325,12 +3425,14 @@ fn refused_or_reported(error: ClientError) -> Result<Cached> {
     Err(error)
 }
 
-/// Whether `error` is the cluster refusing `command` on ACL grounds.
+/// Returns `true` if `error` is a refusal of `command` by the cluster because
+/// of an ACL.
 ///
-/// Both the command and the code must match: the code alone would catch
-/// denials no fallback addresses, the command alone failures of other kinds.
-/// The code is looked for anywhere in the error document, as
-/// [`retry::is_retriable`] does, since an outer code is often a category.
+/// The command and the code must agree. The code alone also catches denials
+/// that no fallback helps, and the command alone catches failures of other
+/// types. The function looks for the code in all of the error document, as
+/// [`retry::is_retriable`] does, because an outer code is frequently a
+/// category.
 fn denied(error: &ClientError, command: &str) -> bool {
     matches!(
         error,
@@ -3344,11 +3446,12 @@ fn denied(error: &ClientError, command: &str) -> bool {
     )
 }
 
-/// Refuses a command name that would address something other than a command.
+/// Gives an error for a command name that addresses an item other than a
+/// command.
 ///
-/// The name goes into `/api/v4/{command}`, so `/`, `?`, `#` or whitespace
-/// would change the URL. Accepts ASCII letters, digits and underscores, a
-/// superset of the registry's names.
+/// The name goes into `/api/v4/{command}`, thus `/`, `?`, `#` or whitespace
+/// changes the URL. The function accepts ASCII letters, digits and underscores,
+/// which is a superset of the names in the registry.
 fn check_command_name(command: &str) -> Result<()> {
     if command.is_empty() {
         return Err(ClientError::Config(
@@ -3370,11 +3473,11 @@ fn check_command_name(command: &str) -> Result<()> {
     Ok(())
 }
 
-/// Refuses parameters that are not a dict.
+/// Gives an error for parameters that are not a dict.
 ///
-/// `X-YT-Parameters` is always a dict ([`yson_build::empty_map`] for none),
-/// and the client inserts a transaction id and a mutation id into it, which
-/// would panic on anything else.
+/// `X-YT-Parameters` is always a dict ([`yson_build::empty_map`] for no
+/// parameters). The client inserts a transaction ID and a mutation ID into it,
+/// and that insert panics on a value of a different type.
 fn refuse_non_dict_parameters(command: &str, params: &YsonValue) -> Result<()> {
     if !matches!(params.node, YsonNode::Map(_)) {
         return Err(ClientError::Config(format!(
@@ -3386,10 +3489,10 @@ fn refuse_non_dict_parameters(command: &str, params: &YsonValue) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a request body on a verb that does not carry one.
+/// Gives an error for a request body on a verb that has no body.
 ///
-/// `Transport::dispatch` sends a GET without a body, so a payload would be
-/// dropped silently. See [`Method`].
+/// `Transport::dispatch` sends a GET without a body, thus it drops a payload
+/// with no message (refer to [`Method`]).
 fn refuse_body_on_get(method: Method, command: &str, has_body: bool) -> Result<()> {
     if has_body && matches!(method, Method::Get) {
         return Err(ClientError::Config(format!(
@@ -3402,18 +3505,21 @@ fn refuse_body_on_get(method: Method, command: &str, has_body: bool) -> Result<(
 
 /// One variable, as the process has it.
 ///
-/// Trimming and the empty-is-unset rule are in [`Client::from_lookup`].
+/// [`Client::from_lookup`] trims the value and applies the rule that an empty
+/// value is not set.
 fn environment_value(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// A bare cluster name completed by the suffix this machine was given.
+/// A cluster name with no domain, made complete with the suffix that this
+/// machine got.
 ///
-/// `hume` plus `.yt.example.net` is `hume.yt.example.net`. The gate is the Go
-/// SDK's (`yt/go/config.go`): a name with no colon, no dot and not containing
-/// `localhost`, so `mylocalhostcluster` is left alone. Unlike Go, no suffix is
-/// compiled in. Leading and trailing dots come off the suffix; a trailing one
-/// would fail the heavy-proxy domain comparison.
+/// `hume` plus `.yt.example.net` is `hume.yt.example.net`. The condition is
+/// that of the Go SDK (`yt/go/config.go`): a name with no colon, no dot and no
+/// `localhost` in it. Thus `mylocalhostcluster` does not change. No suffix is
+/// compiled in, which is different from Go. The function removes the dots at
+/// the start and the end of the suffix. A dot at the end makes the domain
+/// comparison for heavy proxies fail.
 fn expanded_proxy(proxy: &str, suffix: Option<&str>) -> String {
     let proxy = proxy.trim();
     let Some(suffix) = suffix else {
@@ -3426,9 +3532,9 @@ fn expanded_proxy(proxy: &str, suffix: Option<&str>) -> String {
     format!("{proxy}.{}", suffix.trim_matches('.'))
 }
 
-/// The domains out of `YT_HEAVY_PROXY_DOMAINS`.
+/// The domains from `YT_HEAVY_PROXY_DOMAINS`.
 ///
-/// Separated by commas or whitespace; empty entries are dropped.
+/// Commas or whitespace divide them, and the function drops empty entries.
 fn split_domains(value: &str) -> Vec<String> {
     value
         .split([',', ' ', '\t', '\n'])
@@ -3438,9 +3544,9 @@ fn split_domains(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether a variable spells yes.
+/// Returns `true` if a variable means yes.
 ///
-/// `1`, `true` or `yes`, without case. Anything else is not.
+/// `1`, `true` or `yes`, without case. Each other value means no.
 fn truthy(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
@@ -3448,10 +3554,10 @@ fn truthy(value: &str) -> bool {
     )
 }
 
-/// Finds a token the way the `yt` CLI finds one.
+/// Finds a token as the `yt` CLI finds one.
 ///
-/// `YT_TOKEN`, then `YT_TOKEN_PATH`, then `~/.yt/token`; the first non-empty
-/// one wins. Nothing here fails.
+/// `YT_TOKEN`, then `YT_TOKEN_PATH`, then `~/.yt/token`. The first one that is
+/// not empty applies. This function gives no error.
 fn token_from_environment() -> Option<String> {
     if let Some(token) = std::env::var("YT_TOKEN").ok().and_then(clean_token) {
         return Some(token);
@@ -3469,14 +3575,15 @@ fn token_from_environment() -> Option<String> {
     read_token_file(&std::path::Path::new(&home).join(".yt").join("token"))
 }
 
-/// Reads a token out of a file, if there is one to read.
+/// Reads a token from a file, if the file has one.
 fn read_token_file(path: &std::path::Path) -> Option<String> {
     std::fs::read_to_string(path).ok().and_then(clean_token)
 }
 
-/// A token with the whitespace taken off, or nothing if that leaves nothing.
+/// A token without the whitespace at its ends, or nothing if the result is
+/// empty.
 ///
-/// `echo token > ~/.yt/token` leaves a newline that fails authentication.
+/// `echo token > ~/.yt/token` adds a newline that makes authentication fail.
 fn clean_token(raw: String) -> Option<String> {
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -3484,7 +3591,7 @@ fn clean_token(raw: String) -> Option<String> {
 
 /// Decodes a binary YSON list fragment into typed rows.
 ///
-/// Shared by [`Client::read_table_rows`] and the row-encoder tests.
+/// [`Client::read_table_rows`] and the row-encoder tests use this function.
 fn decode_rows<T: serde::de::DeserializeOwned>(bytes: &[u8], path: &str) -> Result<Vec<T>> {
     let mut rows = Vec::new();
     let mut stream = ytsaurus_yson::StreamDeserializer::<T>::new(bytes, true);
@@ -3503,10 +3610,10 @@ fn decode_rows<T: serde::de::DeserializeOwned>(bytes: &[u8], path: &str) -> Resu
     }
 }
 
-/// Reads the child names out of a `list` answer.
+/// Reads the child names from a `list` answer.
 ///
-/// A truncated answer, marked by an `<incomplete=%true>` attribute, is an
-/// error rather than a short list.
+/// A truncated answer, which an `<incomplete=%true>` attribute marks, is an
+/// error and not a short list.
 fn child_names(value: &YsonValue, path: &str) -> Result<Vec<String>> {
     if matches!(
         value.attr("incomplete").map(|v| &v.node),
@@ -3540,18 +3647,18 @@ fn child_names(value: &YsonValue, path: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-/// Totals one custom statistic over the jobs that completed.
+/// Calculates the total of one custom statistic for the completed jobs.
 ///
-/// A statistic is filed as `$` → job state → job type → aggregate; this adds
-/// the `sum` of `completed` across job types:
+/// The structure of a statistic is `$` → job state → job type → aggregate. This
+/// function adds the `sum` of `completed` for all job types:
 ///
 /// ```text
 /// {"rows/rejected"={"$"={completed={map={count=1;max=3;min=3;sum=3}}}}}
 /// ```
 ///
-/// A bare aggregate is accepted too.
+/// The function also accepts an aggregate alone.
 fn completed_total(statistic: &YsonValue) -> Option<i64> {
-    // `$` under a custom statistic, `$$` under a built-in one.
+    // `$` below a custom statistic, `$$` below a built-in statistic.
     let by_state = jobs::field(statistic, "$").or_else(|| jobs::field(statistic, "$$"));
     let Some(by_state) = by_state else {
         return jobs::field(statistic, "sum").and_then(YsonValue::as_i64);
@@ -3571,15 +3678,15 @@ fn completed_total(statistic: &YsonValue) -> Option<i64> {
     total
 }
 
-/// Verifies that `data` is a whole binary YSON list fragment.
+/// Makes sure that `data` is a complete binary YSON list fragment.
 ///
-/// Walks record boundaries without decoding.
+/// Goes through the record boundaries and does not decode.
 #[cfg(test)]
 fn check_complete_fragment(data: &[u8]) -> std::result::Result<(), String> {
     check_complete_yson_fragment(data, YsonFormat::Binary)
 }
 
-/// Verifies that `data` is a whole YSON list fragment in `format`.
+/// Makes sure that `data` is a complete YSON list fragment in `format`.
 fn check_complete_yson_fragment(
     mut data: &[u8],
     format: YsonFormat,
@@ -3623,8 +3730,9 @@ fn unsupported_data_format() -> ClientError {
     )
 }
 
-/// Refuses a spec whose Skiff format does not describe the tables it will
-/// meet, which would otherwise fail part-way through, after writing output.
+/// Gives an error for a specification with a Skiff format that does not agree
+/// with the tables that it gets. Without this check, the operation fails after
+/// it wrote a part of the output.
 fn refuse_skiff_table_mismatch(mismatch: Option<String>) -> Result<()> {
     match mismatch {
         Some(reason) => Err(ClientError::Config(reason)),
@@ -3632,12 +3740,13 @@ fn refuse_skiff_table_mismatch(mismatch: Option<String>) -> Result<()> {
     }
 }
 
-/// Refuses a write whose path carries a read selection, before it is sent.
+/// Gives an error for a write to a path with a read selection, before the
+/// client sends it.
 ///
-/// The cluster ignores `columns` and `ranges` on a write and replaces the
-/// whole table with a 200; the [rich YPath
-/// reference](https://ytsaurus.tech/docs/en/user-guide/storage/ypath) lists
-/// both for read commands only. The rule lives on [`TablePath`].
+/// The cluster ignores `columns` and `ranges` on a write and replaces the full
+/// table with a 200. The [rich YPath
+/// reference](https://ytsaurus.tech/docs/en/user-guide/storage/ypath) lists the
+/// two for read commands only. The rule is in [`TablePath`].
 fn refuse_selection_on_write(path: &TablePath) -> Result<()> {
     match path.write_refusal() {
         Some(reason) => Err(ClientError::Config(reason)),
@@ -3645,10 +3754,11 @@ fn refuse_selection_on_write(path: &TablePath) -> Result<()> {
     }
 }
 
-/// Refuses a read that spells the same kind of selection both in the path
-/// string and through the typed API, where the cluster would silently discard
-/// the string's. Rows and columns compose; a string opening with `<…>` is
-/// refused because this client cannot parse the block.
+/// Gives an error for a read that has the same type of selection in the path
+/// string and through the typed API. For such a read, the cluster discards the
+/// selection of the string with no message. Rows and columns compose. The
+/// function does not accept a string that starts with `<…>`, because this
+/// client cannot parse the block.
 fn refuse_mixed_selection_on_read(path: &TablePath) -> Result<()> {
     match path.read_refusal() {
         Some(reason) => Err(ClientError::Config(reason)),
@@ -3656,10 +3766,10 @@ fn refuse_mixed_selection_on_read(path: &TablePath) -> Result<()> {
     }
 }
 
-/// The rich table path for direct Skiff table I/O: the single table schema's
-/// fields as `columns`, as the Go SDK derives them, beside the path's own
-/// attributes (append, ranges). Job I/O, with several schemas and a Variant16
-/// table prefix, is configured through operation specs instead.
+/// The rich YPath for direct Skiff table I/O. It has the fields of the one
+/// table schema as `columns`, as the Go SDK makes them, with the attributes of
+/// the path itself (append, ranges). Operation specifications configure job
+/// I/O, which has more than one schema and a Variant16 table prefix.
 fn skiff_table_path(path: &TablePath, format: &SkiffFormat) -> Result<YsonValue> {
     if path.selected_columns().is_some() {
         return Err(ClientError::Config(format!(
@@ -3669,8 +3779,9 @@ fn skiff_table_path(path: &TablePath, format: &SkiffFormat) -> Result<YsonValue>
             path.as_str()
         )));
     }
-    // The same rule for the string spelling: `//tmp/t{a}` would be silently
-    // overridden by the synthesised `columns`. A string row range composes.
+    // The same rule for the selection in the string: the synthesized `columns`
+    // replaces `//tmp/t{a}` with no message. A row range in the string
+    // composes.
     if let Some(reason) = path.selection_conflict(
         true,
         false,
@@ -3706,7 +3817,8 @@ fn skiff_table_path(path: &TablePath, format: &SkiffFormat) -> Result<YsonValue>
         })
         .collect::<Result<Vec<_>>>()?;
 
-    // The path's own attributes, plus the format's fields as `columns`.
+    // The attributes of the path itself, plus the fields of the format as
+    // `columns`.
     let mut value = path.to_yson();
     value
         .attributes
@@ -3715,10 +3827,10 @@ fn skiff_table_path(path: &TablePath, format: &SkiffFormat) -> Result<YsonValue>
     Ok(value)
 }
 
-/// Checks that a returned or submitted Skiff stream is a whole number of rows.
+/// Makes sure that a returned or submitted Skiff stream has only complete rows.
 ///
-/// `skip_row` applies the decoder's framing, schema and limit checks without
-/// building or allocating rows.
+/// `skip_row` applies the framing, schema and limit checks of the decoder, and
+/// does not build or allocate rows.
 fn check_complete_skiff_stream(
     data: &[u8],
     format: &SkiffFormat,
@@ -3745,13 +3857,13 @@ mod tests {
     use ytsaurus_skiff::{Encoder as SkiffEncoder, Schema, SchemaRef, Value, WireType};
 
     /// A real `get_operation` answer, captured from the local cluster for an
-    /// operation that was completed early.
+    /// operation that a caller completed early.
     const GET_OPERATION: &str = include_str!("../tests/fixtures/get_operation.yson");
 
     /// The readers behind `operation_state`, `operation_suspended`,
-    /// `operation_status` and `operation_result_error`, run on a document a
-    /// cluster sent. The capture has no `progress`, so `job_statistics` is
-    /// tested separately below.
+    /// `operation_status` and `operation_result_error`, on a document that a
+    /// cluster sent. The capture has no `progress`, thus a different test below
+    /// is for `job_statistics`.
     #[test]
     fn the_narrow_readers_agree_with_a_document_a_cluster_sent() {
         let document = from_slice(GET_OPERATION.as_bytes(), YsonFormat::Text).expect("valid YSON");
@@ -3765,7 +3877,7 @@ mod tests {
             "suspension is read from its own attribute, not from the state"
         );
 
-        // A succeeded operation still has an error document, code 0 with an
+        // A completed operation also has an error document, code 0 with an
         // empty message, which must not read as `Some("")`.
         assert_eq!(
             operation::result_error_of(&document),
@@ -3774,8 +3886,9 @@ mod tests {
         );
     }
 
-    /// `progress` → `job_statistics`, which the captured document lacks: an
-    /// assumed shape, written out so a change to the reader breaks a test.
+    /// `progress` → `job_statistics`, which the captured document does not
+    /// have: an assumed structure, written here so that a change to the reader
+    /// breaks a test.
     #[test]
     fn job_statistics_are_read_from_under_progress() {
         let document = from_slice(
@@ -3790,7 +3903,7 @@ mod tests {
             "the subtree, not the progress node that holds it: {statistics:?}"
         );
 
-        // An operation that has not run a job yet: empty, not missing.
+        // An operation that ran no job: empty, not missing.
         let empty = from_slice(br#"{"progress"={}}"#, YsonFormat::Text).expect("valid YSON");
         assert!(matches!(
             operation::statistics_of(&empty).node,
@@ -3798,7 +3911,8 @@ mod tests {
         ));
     }
 
-    /// Inserting the client's own parameters into a non-dict would panic.
+    /// An insert of the parameters of the client into a value that is not a
+    /// dict panics.
     #[test]
     fn raw_parameters_that_are_not_a_dict_are_refused() {
         let client = Client::new("http://localhost:8000").with_retries(RetryPolicy::none());
@@ -3812,7 +3926,7 @@ mod tests {
         assert!(refuse_non_dict_parameters("c", &yson_build::empty_map()).is_ok());
     }
 
-    /// An id read from a file written by `echo` keeps its newline.
+    /// An ID read from a file that `echo` wrote keeps its newline.
     #[test]
     fn an_attached_id_is_trimmed() {
         let client = Client::new("http://localhost:8000");
@@ -3823,8 +3937,8 @@ mod tests {
 
     #[test]
     fn a_get_answer_decodes_straight_into_the_type_asked_for() {
-        // What `get_as` does with the response body: attributes the type does
-        // not name are skipped.
+        // What `get_as` does with the response body: the decoder ignores
+        // attributes that the type does not name.
         #[derive(serde::Deserialize)]
         struct Node {
             account: String,
@@ -3847,8 +3961,8 @@ mod tests {
             account: String,
         }
 
-        // No `account` at all: silently defaulting it would hand the caller a
-        // node that does not exist.
+        // No `account` at all: a default with no message gives the caller a
+        // node that is not on the cluster.
         let body = br#"{"value"={"type"="table"}}"#;
         assert!(from_slice::<Envelope<Node>>(body, YsonFormat::Text).is_err());
     }
@@ -3896,13 +4010,13 @@ mod tests {
 
     #[test]
     fn a_skiff_path_refuses_a_column_selection_spelled_into_its_string() {
-        // The synthesised `columns` would silently override `{found}`.
+        // The synthesized `columns` replaces `{found}` with no message.
         let refused = skiff_table_path(&TablePath::from("//tmp/table{found}"), &skiff_format());
         assert!(
             matches!(&refused, Err(ClientError::Config(reason)) if reason.contains("already selects columns")),
             "a string column selection was not refused: {refused:?}"
         );
-        // A leading attribute block cannot be read here to see whether it
+        // The client cannot read an attribute block at the start to find if it
         // names `columns`.
         for path in [
             "<columns=[found]>//tmp/table",
@@ -3915,8 +4029,7 @@ mod tests {
             );
         }
 
-        // A row range composes with the columns, spelled in the string or
-        // typed.
+        // A row range composes with the columns, in the string or typed.
         let ranged = skiff_table_path(&TablePath::from("//tmp/table[#0:#2]"), &skiff_format())
             .expect("a string row range is not a column selection");
         assert_eq!(
@@ -3927,8 +4040,8 @@ mod tests {
             skiff_table_path(&TablePath::from("//tmp/table").range(0..2), &skiff_format()).is_ok()
         );
 
-        // An escaped bracket is part of a node name, and that table is
-        // readable as Skiff like any other.
+        // An escaped bracket is part of a node name, and Skiff can read that
+        // table as it reads each other table.
         assert!(skiff_table_path(&TablePath::from(r"//tmp/t\[x\]"), &skiff_format()).is_ok());
         assert!(skiff_table_path(&TablePath::from(r"//tmp/t\{x\}"), &skiff_format()).is_ok());
     }
@@ -4061,7 +4174,7 @@ mod tests {
 
         let headers = String::from_utf8_lossy(&request);
         assert!(headers.contains("x-yt-parameters: {}"), "{headers}");
-        // Handed back as it arrived, undecoded.
+        // The client returns the body as it arrived, not decoded.
         assert_eq!(body, br#"{"value"={};}"#);
     }
 
@@ -4086,7 +4199,8 @@ mod tests {
             "{headers}"
         );
         assert!(request.ends_with(b"payload"), "{headers}");
-        // A raw command inside a transaction is in it.
+        // A raw command through a client in a transaction is in the
+        // transaction.
         assert!(
             headers.contains(r#"transaction_id="3-5d231-10001-db88""#),
             "{headers}"
@@ -4095,8 +4209,8 @@ mod tests {
 
     #[test]
     fn a_raw_command_is_sent_once_unless_the_caller_says_otherwise() {
-        // Sent once whatever the retry policy: the listener serves one request,
-        // so a retry would hang here.
+        // The client sends it one time with each retry policy: the listener
+        // serves one request, thus a retry waits here with no end.
         let (proxy, request) = one_request_proxy(Vec::new());
         let client = Client::new(&proxy).with_retries(RetryPolicy::none());
         client
@@ -4107,7 +4221,8 @@ mod tests {
 
     #[test]
     fn a_mutation_id_is_sent_even_when_the_command_is_not_retried() {
-        // A caller's mutation ID is sent even under `Repeatable::Never`.
+        // The client sends the mutation ID of a caller with `Repeatable::Never`
+        // too.
         let id = MutationId::new().as_retry();
         let (proxy, request) = one_request_proxy(Vec::new());
         Client::new(&proxy)
@@ -4130,7 +4245,8 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&request)
         );
-        // The cluster refuses a duplicate not marked as a retry.
+        // The cluster does not accept a duplicate that is not marked as a
+        // retry.
         assert_eq!(
             parameter(&sent, "retry").map(|v| &v.node),
             Some(&YsonNode::Boolean(true)),
@@ -4141,8 +4257,9 @@ mod tests {
 
     /// The `X-YT-Parameters` document of a captured request, decoded.
     ///
-    /// Compares values, not spellings: text YSON quotes a generated mutation
-    /// ID or not depending on its first hex digit (`ser::is_safe_unquoted`).
+    /// Compares values, not their text: text YSON puts a generated mutation ID
+    /// in quotation marks or not, as its first hex digit sets
+    /// (`ser::is_safe_unquoted`).
     fn sent_parameters(request: &[u8]) -> YsonValue {
         let head = String::from_utf8_lossy(request);
         let line = head
@@ -4192,13 +4309,14 @@ mod tests {
 
         assert!(check_command_name("get_supported_features").is_ok());
         assert!(check_command_name("start_tx").is_ok());
-        // A digit is fine: `v3`-era names carry them and a future command may.
+        // A digit is permitted: names from the `v3` time have digits, and a
+        // future command can have them.
         assert!(check_command_name("read_table_partition2").is_ok());
     }
 
     #[test]
     fn a_payload_on_a_get_is_refused_rather_than_dropped() {
-        // A GET would drop the body and succeed.
+        // A GET drops the body and completes with no error.
         let error = Client::new("http://localhost:8000")
             .raw_command(
                 Method::Get,
@@ -4216,9 +4334,10 @@ mod tests {
 
     #[test]
     fn read_file_refuses_a_body_it_will_not_hold() {
-        // Through the public method, at the cap the transport was built with
-        // rather than the 512 MiB default: a read that ignored it would fail
-        // later, on the size `get` this listener never answers.
+        // Through the public method, at the limit that this test sets on the
+        // transport and not the 512 MiB default. A read that ignores the limit
+        // fails after that, on the size `get` that this listener does not
+        // answer.
         let (proxy, served) = one_gzip_request_proxy(vec![0_u8; 40_000]);
         let mut client = Client::new(&proxy);
         client.transport.set_response_limit(4_096);
@@ -4232,14 +4351,15 @@ mod tests {
             "{error:?}"
         );
 
-        // Named, numbered, and pointed at the half that would have worked.
+        // The message gives the command, the limit, and the method that can
+        // read this file.
         let message = error.to_string();
         assert!(message.contains("read_file"), "{message}");
         assert!(message.contains("4096"), "{message}");
         assert!(message.contains("read_file_streaming"), "{message}");
 
-        // One request, and it was the read: refused where the bytes arrive,
-        // not after a second round trip.
+        // One request, which was the read: the error comes where the bytes
+        // arrive, not after a second round trip.
         let request = served.join().unwrap();
         assert!(
             request.starts_with(b"GET /api/v4/read_file HTTP/1.1\r\n"),
@@ -4248,9 +4368,9 @@ mod tests {
         );
     }
 
-    /// `one_request_proxy`, with the body gzipped and announced as such.
+    /// `one_request_proxy`, with a gzip body that the headers declare.
     ///
-    /// Shows that the cap counts decoded bytes, not wire bytes.
+    /// Shows that the limit counts decoded bytes, not wire bytes.
     fn one_gzip_request_proxy(payload: Vec<u8>) -> (String, thread::JoinHandle<Vec<u8>>) {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(&payload).unwrap();
@@ -4332,7 +4452,7 @@ mod tests {
         let one = b"{\x01\x02a=\x02\x02}";
         let mut data = one.to_vec();
         data.push(b';');
-        data.extend_from_slice(&one[..4]); // second record cut short
+        data.extend_from_slice(&one[..4]); // the second record stops early
 
         let err = check_complete_fragment(&data).expect_err("must reject");
         assert!(err.contains("cut short"), "{err}");
@@ -4340,7 +4460,7 @@ mod tests {
 
     #[test]
     fn a_token_file_written_with_echo_still_works() {
-        // `echo token > ~/.yt/token` leaves a newline.
+        // `echo token > ~/.yt/token` adds a newline.
         let path = std::env::temp_dir().join(format!(
             "ytsaurus-rs-token-{}-{:?}",
             std::process::id(),
@@ -4369,7 +4489,7 @@ mod tests {
 
     #[test]
     fn a_truncated_listing_is_an_error_rather_than_a_short_list() {
-        // What `max_size`, or a node with too many children, produces.
+        // The result of `max_size`, or of a node with too many children.
         let value =
             from_slice(br#"<"incomplete"=%true;>["t1";]"#, YsonFormat::Text).expect("valid YSON");
 
@@ -4377,7 +4497,7 @@ mod tests {
         assert!(err.to_string().contains("not all of them"), "{err}");
     }
 
-    /// What a local cluster answers `exists` with, captured verbatim.
+    /// The answer of a local cluster to `exists`, captured with no change.
     const EXISTS_RESPONSE: &[u8] = br#"{"value"=%false;}"#;
 
     #[test]
@@ -4389,12 +4509,12 @@ mod tests {
             .expect("the answer is an envelope around `value`");
         assert!(matches!(value.node, YsonNode::Boolean(false)));
 
-        // The key is `value`, not the command's own name.
+        // The key is `value`, not the name of the command.
         assert!(client.value_field(EXISTS_RESPONSE, "exists").is_err());
     }
 
-    /// The exact document a local cluster returned for a job that reported
-    /// three statistics.
+    /// The document that a local cluster returned for a job that reported three
+    /// statistics, with no change.
     const CUSTOM_STATISTICS: &str = r#"{
         "bytes/read" = {"$" = {completed = {map = {count=1;max=147;min=147;sum=147}}}};
         "rows/read" = {"$" = {completed = {map = {count=1;max=7;min=7;sum=7}}}};
@@ -4409,7 +4529,8 @@ mod tests {
     fn a_statistic_totals_over_completed_jobs() {
         let all = statistics();
 
-        // The name keeps its slash as one key; a path walk would miss it.
+        // The name keeps its slash as one key. A walk through the path does not
+        // find it.
         assert_eq!(
             jobs::field(&all, "rows/rejected").and_then(completed_total),
             Some(3)
@@ -4423,8 +4544,9 @@ mod tests {
 
     #[test]
     fn job_types_are_summed_and_other_states_are_not() {
-        // A map-reduce reports one name from both phases; an aborted job's
-        // work is redone by its replacement, so counting it would double.
+        // A MapReduce operation reports one name from its two phases. The
+        // replacement of an aborted job does its work again, thus a count of
+        // the aborted job gives two times the value.
         let value = from_slice(
             br#"{"$" = {
                     completed = {map = {sum=10}; partition_reduce = {sum=5}};
@@ -4453,13 +4575,15 @@ mod tests {
 
     #[test]
     fn from_env_explains_itself_when_unconfigured() {
-        // Not asserting on process env, only that the message is actionable.
+        // No assertion on the process environment, only that the message tells
+        // the user what to do.
         let err = ClientError::Config("YT_PROXY is not set".to_owned());
         assert!(err.to_string().contains("YT_PROXY"));
     }
 
     /// `Client::from_env` against a fixed environment. A plain lookup:
-    /// trimming and empty-is-unset belong to `from_lookup`.
+    /// `from_lookup` trims the values and applies the rule that an empty value
+    /// is not set.
     fn from_environment(vars: &[(&str, &str)]) -> Result<Client> {
         Client::from_lookup(|name| {
             vars.iter()
@@ -4470,7 +4594,8 @@ mod tests {
 
     #[test]
     fn each_variable_reaches_the_setting_it_names() {
-        // The variable-to-setter mapping, which nothing else checks.
+        // The mapping from each variable to its setter, which no other test
+        // examines.
         let client = from_environment(&[
             ("YT_PROXY", "hume"),
             ("YT_PROXY_SUFFIX", ".yt.example.net"),
@@ -4484,8 +4609,8 @@ mod tests {
             "https://hume.yt.example.net"
         );
         assert_eq!(client.file_cache, "//tmp/mine/cache");
-        // The whole rendering: `Only([…])` holds the same names as
-        // `Under { … }`, so a `contains` check would miss that swap.
+        // The full text: `Only([…])` holds the same names as `Under { … }`,
+        // thus a `contains` check does not find that swap.
         assert_eq!(
             client.transport.heavy_hosts_debug(),
             r#"Under { domains: ["proxy-zone.net", "other-zone.net"], ignored: [] }"#
@@ -4494,7 +4619,7 @@ mod tests {
 
     #[test]
     fn a_machine_that_sets_nothing_gets_the_defaults() {
-        // With none of the variables set, the client is `Client::new`'s.
+        // With no variable set, the client is that of `Client::new`.
         let bare = from_environment(&[("YT_PROXY", "http://localhost:8000")])
             .expect("YT_PROXY is set")
             .transport;
@@ -4512,7 +4637,8 @@ mod tests {
 
     #[test]
     fn the_wider_heavy_proxy_setting_wins_however_it_was_exported() {
-        // With both set, the wider wins, whatever the export order.
+        // With the two set, the wider rule applies, for each sequence of the
+        // exports.
         let hosts = from_environment(&[
             ("YT_PROXY", "https://cluster.example.net"),
             ("YT_HEAVY_PROXY_DOMAINS", "proxy-zone.net"),
@@ -4524,7 +4650,7 @@ mod tests {
 
         assert!(hosts.contains("Anywhere"), "{hosts}");
 
-        // Anything but a yes leaves the rule where the domains put it.
+        // Each value but a yes keeps the rule that the domains set.
         let hosts = from_environment(&[
             ("YT_PROXY", "https://cluster.example.net"),
             ("YT_HEAVY_PROXY_DOMAINS", "proxy-zone.net"),
@@ -4542,7 +4668,7 @@ mod tests {
 
     #[test]
     fn a_variable_set_to_nothing_is_a_variable_that_is_not_set() {
-        // `export YT_FILE_CACHE=` turns the knob off rather than pointing the
+        // `export YT_FILE_CACHE=` disables the setting and does not point the
         // cache at `""`.
         let client = from_environment(&[
             ("YT_PROXY", "  https://cluster.example.net  "),
@@ -4563,7 +4689,7 @@ mod tests {
 
     #[test]
     fn a_proxy_set_to_nothing_is_a_proxy_that_is_not_set() {
-        // An empty `YT_PROXY` is unset, not `https://.yt.example.net`.
+        // An empty `YT_PROXY` is not set, and is not `https://.yt.example.net`.
         let err = from_environment(&[("YT_PROXY", "   "), ("YT_PROXY_SUFFIX", ".yt.example.net")])
             .expect_err("an empty proxy is not a proxy");
 
@@ -4572,13 +4698,13 @@ mod tests {
 
     #[test]
     fn a_bare_cluster_name_is_completed_only_when_a_suffix_says_so() {
-        // A bare cluster name.
+        // A cluster name with no domain.
         assert_eq!(
             expanded_proxy("hume", Some(".yt.example.net")),
             "hume.yt.example.net"
         );
-        // With or without a leading dot; a trailing one would fail every
-        // domain comparison.
+        // With or without a dot at the start. A dot at the end makes each
+        // domain comparison fail.
         for suffix in ["yt.example.net", "yt.example.net.", " .yt.example.net "] {
             assert_eq!(
                 expanded_proxy("hume", Some(suffix.trim())),
@@ -4592,7 +4718,7 @@ mod tests {
 
     #[test]
     fn a_name_that_needs_no_completing_is_left_alone() {
-        // Go's gate: no colon, no dot, no `localhost`.
+        // The condition of Go: no colon, no dot, no `localhost`.
         for proxy in [
             "http://localhost:8000",
             "localhost",
@@ -4617,7 +4743,8 @@ mod tests {
             split_domains("proxy-zone.net sas.proxy-zone.net"),
             ["proxy-zone.net", "sas.proxy-zone.net"]
         );
-        // A trailing comma is how a list gets edited, not a domain called "".
+        // A comma at the end comes from an edit of a list, and is not a domain
+        // with the name "".
         assert_eq!(split_domains("proxy-zone.net,,"), ["proxy-zone.net"]);
         assert!(split_domains("  ,  ").is_empty());
     }
@@ -4627,7 +4754,7 @@ mod tests {
         for value in ["1", "true", "TRUE", "yes", " Yes "] {
             assert!(truthy(value), "{value}");
         }
-        // Only `1`, `true` and `yes` are yes.
+        // Only `1`, `true` and `yes` mean yes.
         for value in ["0", "false", "no", "on", "enabled", ""] {
             assert!(!truthy(value), "{value}");
         }

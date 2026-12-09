@@ -1,10 +1,12 @@
-//! End-to-end test of the `wordcount` worker's map and reduce phases.
+//! End-to-end test of the map phase and the reduce phase of the `wordcount`
+//! worker.
 //!
-//! Runs the **actual compiled binary** for both phases and does the cluster's
-//! job in between: sort the mapper output by the reduce key and insert a
-//! `<key_switch=%true>#` record at each group boundary. That is exactly what
-//! `map-reduce` with `--reduce-by word` delivers to a reducer, so the reduce
-//! phase — including [`JobReader::groups`] — is exercised for real.
+//! This test runs the actual compiled binary for the two phases, and does the
+//! work of the cluster between them. It sorts the mapper output by the reduce
+//! key and puts a `<key_switch=%true>#` record at each group boundary.
+//! `map-reduce` with `--reduce-by word` gives the same input to a reducer.
+//! Thus this is an actual test of the reduce phase, with
+//! [`JobReader::groups`].
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -59,7 +61,7 @@ fn key_switch() -> Vec<u8> {
     out
 }
 
-/// Splits a list fragment into its records.
+/// Divides a list fragment into its records.
 fn split_records(mut data: &[u8]) -> Vec<Vec<u8>> {
     let mut records = Vec::new();
     loop {
@@ -81,7 +83,8 @@ fn split_records(mut data: &[u8]) -> Vec<Vec<u8>> {
 
 // ---------------------------------------------------------------- the phases
 
-/// Runs one phase of the worker, feeding `input` on stdin and returning fd 1.
+/// Runs one phase of the worker. It sends `input` on stdin and returns the
+/// data of fd 1.
 fn run_phase(mode: &str, input: &[u8]) -> Vec<u8> {
     let mut child = Command::new(common::example("wordcount"))
         .arg(mode)
@@ -108,8 +111,8 @@ fn run_phase(mode: &str, input: &[u8]) -> Vec<u8> {
     output.stdout
 }
 
-/// Stands in for the cluster's shuffle: sort by the reduce key, then separate
-/// adjacent keys with a key-switch record.
+/// Replaces the shuffle of the cluster: it sorts by the reduce key, then puts
+/// a key switch between adjacent keys that are different.
 fn shuffle(mapper_output: &[u8]) -> Vec<u8> {
     let mut rows: Vec<(Vec<u8>, Vec<u8>)> = split_records(mapper_output)
         .into_iter()
@@ -127,7 +130,8 @@ fn shuffle(mapper_output: &[u8]) -> Vec<u8> {
         })
         .collect();
 
-    // Stable sort by key, exactly as `--reduce-by word` orders the reducer input.
+    // A stable sort by key, which is the sequence that `--reduce-by word`
+    // gives the reducer input.
     rows.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut out = Vec::new();
@@ -144,7 +148,7 @@ fn shuffle(mapper_output: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Decodes the reducer's output into a word -> count map.
+/// Decodes the output of the reducer into a map from word to count.
 fn totals(reducer_output: &[u8]) -> BTreeMap<String, i64> {
     split_records(reducer_output)
         .into_iter()
@@ -167,7 +171,7 @@ fn totals(reducer_output: &[u8]) -> BTreeMap<String, i64> {
         .collect()
 }
 
-/// Full pipeline: map, shuffle, reduce.
+/// The full pipeline: map, shuffle, reduce.
 fn word_count(lines: &[&[u8]]) -> BTreeMap<String, i64> {
     let input = fragment(&lines.iter().map(|l| line_row(l)).collect::<Vec<_>>());
     let mapped = run_phase("map", &input);
@@ -207,16 +211,16 @@ fn wordcount_matches_the_reference_result() {
     );
 }
 
-/// Every row shares one key, so the reducer sees a single group spanning the
-/// whole input — the case where a bug in group termination shows up as a
-/// silently dropped tail.
+/// All rows have one key, thus the reducer gets one group that contains all
+/// the input. In this case, a defect in the code that ends a group shows as
+/// rows at the end that are missing, with no error.
 #[test]
 fn a_single_group_spanning_the_whole_input() {
     let got = word_count(&[b"word", b"word", b"word", b"word word"]);
     assert_eq!(got, expect(&[("word", 5)]));
 }
 
-/// The opposite extreme: every group has exactly one row.
+/// The opposite extreme: each group has one row only.
 #[test]
 fn single_row_groups() {
     let got = word_count(&[b"alpha beta gamma delta"]);
@@ -231,22 +235,23 @@ fn empty_input_produces_no_output() {
     assert_eq!(word_count(&[]), BTreeMap::new());
 }
 
-/// Rows containing no words at all must not produce output or crash.
+/// Rows that contain no words must not give output and must not cause a crash.
 #[test]
 fn input_with_no_words() {
     assert_eq!(word_count(&[b"", b"   ", b",,, ... !!!"]), BTreeMap::new());
 }
 
-/// The mapper reads `text` as bytes, so a column that is not valid UTF-8 must
-/// not fail the job. A mapper insisting on `String` would abort the whole
-/// operation over one bad row.
+/// The mapper reads `text` as bytes, thus a column that is not UTF-8 must not
+/// fail the job. A mapper that uses `String` aborts the full operation because
+/// of one bad row.
 #[test]
 fn non_utf8_input_is_processed() {
     let got = word_count(&[&[b'a', b'b', 0xFF, 0xFE, b'c', b'd'], b"ab"]);
     assert_eq!(got, expect(&[("ab", 2), ("cd", 1)]));
 }
 
-/// Many distinct keys, to be sure grouping holds up past the reader's buffer.
+/// Many different keys, to make sure that the groups stay correct when the
+/// input is larger than the buffer of the reader.
 #[test]
 fn many_groups() {
     const WORDS: usize = 5_000;
@@ -266,23 +271,23 @@ fn many_groups() {
     );
 }
 
-/// The reducer must also work when the mapper's pre-aggregation produced counts
-/// greater than one, which is the normal case for repeated words in a row.
+/// The reducer must also operate when the mapper gave counts larger than one.
+/// That is the usual case for a word that occurs more than one time in a row.
 #[test]
 fn pre_aggregated_counts_are_summed() {
     let got = word_count(&[b"a a a a a", b"a a"]);
     assert_eq!(got, expect(&[("a", 7)]));
 }
 
-/// A reducer run with no key switches at all (the operation forgot
-/// `enable_key_switch`) sees one group. This documents the failure mode rather
-/// than pretending it cannot happen: everything is summed under the first word.
+/// A reducer that runs with no key switches (the operation did not set
+/// `enable_key_switch`) gets one group. This test documents the failure mode
+/// and does not hide it: the reducer adds all counts to the first word.
 #[test]
 fn without_key_switches_everything_collapses_into_one_group() {
     let input = fragment(&[line_row(b"alpha beta")]);
     let mapped = run_phase("map", &input);
 
-    // Feed the mapper output straight to the reducer, with no key switches.
+    // Send the mapper output directly to the reducer, with no key switches.
     let reduced = run_phase("reduce", &mapped);
     let got = totals(&reduced);
 
@@ -290,8 +295,9 @@ fn without_key_switches_everything_collapses_into_one_group() {
     assert_eq!(got.values().sum::<i64>(), 2);
 }
 
-/// Sanity check on the harness itself: the shuffle must place exactly one key
-/// switch between adjacent distinct keys, and none before the first group.
+/// A check of the harness itself. The shuffle must put one key switch only
+/// between adjacent keys that are different, and no key switch before the
+/// first group.
 #[test]
 fn the_shuffle_harness_inserts_boundaries_correctly() {
     let input = fragment(&[line_row(b"b a c")]);
@@ -307,7 +313,8 @@ fn the_shuffle_harness_inserts_boundaries_correctly() {
         })
         .count();
 
-    // Three distinct words -> three groups -> two boundaries.
+    // Three different words give three groups, and three groups give two
+    // boundaries.
     assert_eq!(switches, 2, "records: {records:?}");
     assert!(
         !matches!(
@@ -320,8 +327,8 @@ fn the_shuffle_harness_inserts_boundaries_correctly() {
     );
 }
 
-/// Round-tripping through `to_vec` keeps the harness honest about the format it
-/// feeds the reducer.
+/// A round trip through `to_vec` keeps the harness correct about the format
+/// that it gives the reducer.
 #[test]
 fn key_switch_record_matches_the_documented_encoding() {
     let encoded = key_switch();

@@ -1,9 +1,10 @@
-//! Interop tests against fixtures produced by the **Go** YSON implementation.
+//! Interoperability tests with fixtures that the Go YSON implementation made.
 //!
-//! These are the strongest correctness signal available offline: the bytes in
-//! `fixtures/go_to_rust_binary.bin` were written by `go.ytsaurus.tech/yt/go/yson`,
-//! i.e. by the same family of code that a real YTsaurus cluster runs. See
-//! `fixtures/README.md` for provenance.
+//! These tests are the strongest signal of correctness that is available
+//! offline. `go.ytsaurus.tech/yt/go/yson` wrote the bytes in
+//! `fixtures/go_to_rust_binary.bin`, that is, the same family of code that an
+//! actual YTsaurus cluster runs. The source of the fixtures is in
+//! `fixtures/README.md`.
 
 use std::collections::BTreeMap;
 use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue, from_slice, to_vec};
@@ -30,11 +31,12 @@ fn field<'a>(value: &'a YsonValue, key: &str) -> &'a YsonValue {
         .unwrap_or_else(|| panic!("missing key {key:?}"))
 }
 
-/// Structural equality that treats `NaN == NaN`.
+/// Structural equality for which `NaN == NaN`.
 ///
-/// `f64::NAN != f64::NAN`, so the derived `PartialEq` on `YsonValue` can never
-/// report two documents containing `%nan` as equal. Every other value compares
-/// bit-for-bit as usual (including `-0.0` vs `0.0`, which stay distinct).
+/// `f64::NAN != f64::NAN`, so the derived `PartialEq` on `YsonValue` cannot
+/// report two documents that contain `%nan` as equal. All other values
+/// compare bit for bit as usual (`-0.0` and `0.0` also, which stay
+/// different).
 fn eq_nan_aware(a: &YsonValue, b: &YsonValue) -> bool {
     fn attrs_eq(
         a: Option<&BTreeMap<Vec<u8>, YsonValue>>,
@@ -106,8 +108,8 @@ fn go_binary_fixture_decodes_to_expected_values() {
         YsonNode::String(b"Line1\nLine2\t\0\"\\_modified".to_vec())
     );
 
-    // The whole point of the exercise: bytes that are not valid UTF-8 must
-    // survive decoding untouched.
+    // The primary check of the test: bytes that are not correct UTF-8 must
+    // stay the same after the decoder reads them.
     assert_eq!(
         field(&v, "byte_array").node,
         YsonNode::String(vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF, 0x42])
@@ -116,7 +118,7 @@ fn go_binary_fixture_decodes_to_expected_values() {
     assert_eq!(field(&v, "none_val").node, YsonNode::Entity);
     assert_eq!(field(&v, "empty_map").node, YsonNode::Map(BTreeMap::new()));
 
-    // nested_list = [[]; [1;2;3;4]; [-100]]
+    // `nested_list = [[]; [1;2;3;4]; [-100]]`
     match &field(&v, "nested_list").node {
         YsonNode::List(outer) => {
             assert_eq!(outer.len(), 3);
@@ -139,7 +141,7 @@ fn go_binary_fixture_decodes_to_expected_values() {
         other => panic!("expected list, got {other:?}"),
     }
 
-    // Attributes on a scalar: <description=...;timestamp=...>"Hello ..."
+    // Attributes on a scalar: `<description=...;timestamp=...>"Hello ..."`
     let attributed = field(&v, "attributed_str");
     assert_eq!(
         attributed.node,
@@ -154,7 +156,7 @@ fn go_binary_fixture_decodes_to_expected_values() {
         Some(&YsonNode::Uint64(999999))
     );
 
-    // Attributes on a list: <list_id="list-x">[1.1; 2.2]
+    // Attributes on a list: `<list_id="list-x">[1.1; 2.2]`
     let attributed_list = field(&v, "attributed_list");
     assert_eq!(
         attributed_list.attr("list_id").and_then(YsonValue::as_str),
@@ -175,7 +177,8 @@ fn go_binary_fixture_decodes_to_expected_values() {
     );
 }
 
-/// Binary and text encodings of the same Go document must decode identically.
+/// The binary encoding and the text encoding of the same Go document must
+/// decode to the same value.
 #[test]
 fn go_binary_and_text_fixtures_agree() {
     let from_binary = parse(GO_BINARY, YsonFormat::Binary);
@@ -196,9 +199,9 @@ fn rust_binary_and_text_fixtures_agree() {
     );
 }
 
-/// decode -> encode -> decode must be a fixed point, in both formats, for every
-/// fixture. This exercises `Serialize for YsonValue` against real-world data
-/// including non-UTF-8 strings, NaN/Inf and attributes.
+/// decode -> encode -> decode must be a fixed point, in the two formats, for
+/// each fixture. This is a test of `Serialize for YsonValue` with real data,
+/// which has strings that are not UTF-8, NaN/Inf and attributes.
 #[test]
 fn fixtures_survive_a_reencode_round_trip() {
     let cases: [(&str, &[u8], YsonFormat); 4] = [
@@ -217,8 +220,9 @@ fn fixtures_survive_a_reencode_round_trip() {
     }
 }
 
-/// Re-encoding to *binary* must be byte-stable: encoding the same value twice
-/// gives the same bytes, and decoding those bytes gives the same value again.
+/// The encoding to binary must be stable in its bytes. The encoder gives the
+/// same bytes for the same value each time, and the decoder gives the same
+/// value from those bytes.
 #[test]
 fn binary_reencoding_is_byte_stable() {
     let value = parse(GO_BINARY, YsonFormat::Binary);
@@ -228,8 +232,9 @@ fn binary_reencoding_is_byte_stable() {
     assert_eq!(first, second, "binary encoding is not stable");
 }
 
-/// A document decoded from binary must re-encode into text and back unchanged,
-/// and vice versa — the two formats are interchangeable representations.
+/// A document decoded from binary must encode into text and decode back with
+/// no change, and the opposite also. Each of the two formats can replace the
+/// other.
 #[test]
 fn values_survive_a_format_change() {
     let from_binary = parse(GO_BINARY, YsonFormat::Binary);

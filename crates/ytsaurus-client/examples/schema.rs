@@ -1,10 +1,16 @@
-//! `schema`: a derived schema, on a real cluster.
+//! `schema`: a derived schema, on an actual cluster.
 //!
-//! Checks that the cluster accepts the schema `#[derive(TableRow)]` produces,
-//! for every column type, and rejects a row that breaks it. Then evolves a
-//! table with rows in it (an optional column is accepted, stricter changes are
-//! refused, and an empty table accepts them), shows the refusals the client
-//! makes locally, and tries a descending key column.
+//! The example makes sure that the cluster accepts the schema that
+//! `#[derive(TableRow)]` makes, for each column type. It also makes sure that
+//! the cluster does not accept a row that does not obey the schema. Then it
+//! changes the schema of a table that has rows:
+//!
+//! - The cluster accepts an optional column.
+//! - The cluster does not accept stricter changes.
+//! - An empty table accepts the stricter changes.
+//!
+//! The example also shows the errors that the client gives locally, and tries
+//! a descending key column.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -18,7 +24,7 @@ use ytsaurus_client::{
 };
 use ytsaurus_yson::{YsonFormat, YsonNode, YsonValue, to_string, to_vec};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_schema";
 
 fn main() -> ExitCode {
@@ -40,7 +46,8 @@ fn run() -> Result<(), ClientError> {
     done(BASE);
 
     step("Creating a table from the struct its rows have");
-    // No schema written out by hand: this is `Visit`'s own fields.
+    // There is no schema that a person wrote: these are the fields of
+    // `Visit`.
     let visits = Visit::table_schema();
     println!("   {}", render(&visits.to_yson()));
     client.create_table(&format!("{BASE}/visits"), &visits)?;
@@ -62,8 +69,8 @@ fn run() -> Result<(), ClientError> {
     step("Every column type the crate can name");
     let every = TableSchema::new(ALL_TYPES.iter().map(|(name, ty)| {
         let column = Column::new(*name, *ty);
-        // `any`, `null` and `void` already mean "there may be nothing here";
-        // the cluster refuses to also call them required.
+        // `any`, `null` and `void` mean "there can be no value here". The
+        // cluster does not accept them as required also.
         if ty.can_be_required() {
             column.required()
         } else {
@@ -74,7 +81,7 @@ fn run() -> Result<(), ClientError> {
     done(&format!("{} column types accepted", ALL_TYPES.len()));
 
     step("The schema is a promise the cluster keeps");
-    // A row missing a required column must be refused.
+    // The cluster must not accept a row that does not have a required column.
     let incomplete = yson_build::map([("host", yson_build::string("example.com"))]);
     let mut rows = to_vec(&incomplete, YsonFormat::Binary)
         .map_err(|e| ClientError::decode("write_table", e.to_string()))?;
@@ -98,21 +105,23 @@ fn run() -> Result<(), ClientError> {
     }
 
     step("Evolving the schema of a table that already has rows");
-    // Its own table: the refused write left an upload transaction holding an
-    // exclusive lock on the one above for a moment.
+    // It has its own table. The write that the cluster did not accept left an
+    // upload transaction, which holds an exclusive lock on the table above
+    // for a short time.
     let visits_path = format!("{BASE}/evolving");
     client.create_table(&visits_path, &Visit::table_schema())?;
     client.write_table(&visits_path, &two_visits()?)?;
     done(&format!("{} rows written", client.row_count(&visits_path)?));
 
-    // The struct gained a field, so the table does: `VisitV2`'s own fields.
+    // The struct has one more field, thus the table gets one more column:
+    // these are the fields of `VisitV2`.
     client.alter_table(&visits_path, &VisitV2::table_schema())?;
     check(
         "an optional column can be added to a table with rows in it",
         column_names(&client.table_schema(&visits_path)?) == ["host", "size", "referrer", "note"],
     )?;
 
-    // These ask more of the rows already written than they promised.
+    // These changes ask for more than the rows in the table have.
     for (what, schema) in incompatible_changes() {
         match client.alter_table(&visits_path, &schema) {
             Ok(()) => {
@@ -123,8 +132,8 @@ fn run() -> Result<(), ClientError> {
         }
     }
 
-    // The same change is allowed on an empty table, so trying a migration on
-    // one proves nothing.
+    // The cluster accepts the same change on an empty table. Thus a trial of
+    // a migration on an empty table shows nothing.
     let empty = format!("{BASE}/empty_visits");
     client.create_table(&empty, &Visit::table_schema())?;
     client.alter_table(&empty, &incompatible_changes().swap_remove(0).1)?;
@@ -134,7 +143,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("What the client refuses before asking");
-    // The same rules, caught locally with an error naming the column.
+    // The same rules, which the client finds locally, with an error that
+    // names the column.
     for (what, schema) in local_refusals() {
         match schema.validate() {
             Ok(()) => {
@@ -146,8 +156,9 @@ fn run() -> Result<(), ClientError> {
     }
 
     step("And the one order this cluster will not take");
-    // Documented on `SortOrder::Descending`. Reported rather than asserted, so
-    // a cluster that accepts it is noted.
+    // The documentation is on `SortOrder::Descending`. The example reports
+    // this and does not assert it, thus it records a cluster that accepts
+    // it.
     let descending = TableSchema::new([Column::new("k", ColumnType::Int64)
         .required()
         .sorted(SortOrder::Descending)]);
@@ -163,25 +174,27 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The rows the table holds. The schema is read off this and nothing else.
+/// The rows that the table holds. The schema comes from this struct and from
+/// nothing else.
 ///
-/// The derive path is spelled out: with the client's `derive` feature on,
-/// `TableRow` is the trait and the macro, and importing both is a name clash.
+/// The code gives the derive path in full. With the `derive` feature of the
+/// client on, `TableRow` is the trait and the macro, and an import of the two
+/// is a name clash.
 #[derive(ytsaurus_helpers::TableRow)]
 #[expect(dead_code)]
 struct Visit<'a> {
-    /// A key column: the table comes out sorted by it.
+    /// A key column: it is the sort key of the table.
     #[yt(key)]
     host: &'a str,
     size: i64,
-    /// Optional, because the Rust type says so.
+    /// Optional, because the Rust type shows that.
     referrer: Option<&'a str>,
 }
 
-/// The same rows, a release later: the struct gained a field.
+/// The same rows, one release after: the struct has one more field.
 ///
-/// Optional, because the rows already in the table do not have it; a table
-/// with rows accepts only that kind of new column.
+/// The field is optional, because the rows that are in the table do not have
+/// it. A table with rows accepts only that type of new column.
 #[derive(ytsaurus_helpers::TableRow)]
 #[expect(dead_code)]
 struct VisitV2<'a> {
@@ -192,7 +205,8 @@ struct VisitV2<'a> {
     note: Option<&'a str>,
 }
 
-/// Two rows the schema is happy with, in key order because the table is sorted.
+/// Two rows that agree with the schema, in key sequence because the table is
+/// sorted.
 fn two_visits() -> Result<Vec<u8>, ClientError> {
     let mut rows = Vec::new();
     for (host, size) in [("a.example", 1_i64), ("b.example", 2)] {
@@ -209,10 +223,10 @@ fn two_visits() -> Result<Vec<u8>, ClientError> {
     Ok(rows)
 }
 
-/// Schema changes a table with rows in it will not take.
+/// Schema changes that a table with rows does not accept.
 ///
-/// The first is used twice: once here, and once against an empty table, where
-/// the cluster allows it.
+/// The code uses the first change two times: one time here, and one time on
+/// an empty table, where the cluster accepts it.
 fn incompatible_changes() -> Vec<(&'static str, TableSchema)> {
     vec![
         (
@@ -241,7 +255,7 @@ fn incompatible_changes() -> Vec<(&'static str, TableSchema)> {
     ]
 }
 
-/// Every type the crate can name, in one table.
+/// Each type that the crate can name, in one table.
 const ALL_TYPES: &[(&str, ColumnType)] = &[
     ("c_int8", ColumnType::Int8),
     ("c_int16", ColumnType::Int16),
@@ -271,7 +285,8 @@ const ALL_TYPES: &[(&str, ColumnType)] = &[
     ("c_null", ColumnType::Null),
 ];
 
-/// Schemas the client rejects without asking the cluster.
+/// Schemas that the client does not accept, without a request to the
+/// cluster.
 fn local_refusals() -> Vec<(&'static str, TableSchema)> {
     vec![
         (

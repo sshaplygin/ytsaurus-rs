@@ -1,13 +1,14 @@
-//! `shards` — a vanilla job: no input table, work decided by the job's cookie.
+//! `shards` — a vanilla job: no input table, the job cookie sets the work.
 //!
-//! A vanilla operation runs jobs that are not a transformation of a table.
-//! Nothing arrives on fd 0, so each job has to work out its own share of the
-//! work — `YT_JOB_COOKIE` is what it divides by, and it is stable across a
-//! restart, so a retried job redoes its own shard rather than someone else's.
+//! A vanilla operation runs jobs that are not a transformation of a table. No
+//! data comes on fd 0, thus each job must calculate its own part of the work.
+//! The job divides by `YT_JOB_COOKIE`. The cookie stays the same when the job
+//! starts again. Thus a job that the cluster tries again does its own shard
+//! again, and not the shard of a different job.
 //!
-//! This one computes a slice of a sum and writes the result to its output
-//! table, which is the smallest thing that shows the shape: several jobs, no
-//! input, coordinated by nothing but arithmetic.
+//! This job calculates a part of a sum and writes the result to its output
+//! table. It is the smallest example that shows the structure: more than one
+//! job, no input, and only arithmetic divides the work between the jobs.
 //!
 //! ```sh
 //! scripts/build-worker.sh shards
@@ -17,23 +18,24 @@
 use serde::Serialize;
 use ytsaurus_job::{JobWriter, job_cookie};
 
-/// How many numbers the operation adds up between all its jobs.
+/// The quantity of numbers that all the jobs of the operation add together.
 const NUMBERS: u64 = 1_000;
 
-/// One job's report.
+/// The report of one job.
 #[derive(Serialize)]
 struct Shard {
     cookie: i64,
     shards: i64,
-    /// Sum of the numbers this job was responsible for.
+    /// The sum of the numbers in the shard of this job.
     sum: i64,
-    /// How many it added, so the launcher can check the whole range was covered.
+    /// The quantity of numbers that the job added. With it, the launcher can
+    /// make sure that the jobs added the full range.
     counted: i64,
 }
 
 fn main() {
     ytsaurus_job::run(|| {
-        // No JobReader: there is no input stream to read.
+        // There is no `JobReader` because there is no input stream.
         let mut writer = JobWriter::descriptors(1)?;
 
         let cookie = job_cookie().unwrap_or(0);
@@ -56,11 +58,12 @@ fn main() {
     })
 }
 
-/// How many jobs the task was given, from the command line.
+/// The quantity of jobs of the task, from the command line.
 ///
-/// The cluster tells a job its cookie but not, outside a gang operation, how
-/// many siblings it has — so the launcher passes it in the command, which is
-/// the ordinary way a vanilla task is parameterised.
+/// The cluster tells a job its cookie. But, if the operation is not a gang
+/// operation, the cluster does not tell a job the number of jobs in the
+/// task. Thus the launcher gives the quantity in the command, which is the
+/// usual method to give a parameter to a vanilla task.
 fn shard_count() -> u64 {
     std::env::args()
         .nth(1)
@@ -69,7 +72,7 @@ fn shard_count() -> u64 {
         .unwrap_or(1)
 }
 
-/// Sums the numbers in `1..=NUMBERS` that belong to this shard.
+/// Adds the numbers in `1..=NUMBERS` that are in this shard.
 fn shard_sum(cookie: u64, shards: u64) -> (i64, i64) {
     let mut sum = 0_i64;
     let mut counted = 0_i64;
@@ -104,8 +107,8 @@ mod tests {
 
     #[test]
     fn a_shard_count_of_zero_is_treated_as_one() {
-        // `shard_count` never returns 0, because `n % 0` would panic in a job
-        // where nothing is watching.
+        // `shard_count` does not return 0. With 0, `n % 0` panics in a job that
+        // nothing monitors.
         assert_eq!(shard_sum(0, 1).1, NUMBERS as i64);
     }
 }

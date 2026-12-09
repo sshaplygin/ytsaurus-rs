@@ -1,16 +1,17 @@
-//! The interface as another crate sees it.
+//! The interface as a different crate sees it.
 //!
-//! `#[non_exhaustive]` only bites outside the defining crate, so these are an
-//! integration test. Each `match` names every variant, so without the
-//! attribute its `_` arm is unreachable, which `deny(unreachable_patterns)`
-//! makes a compile error; each struct pattern names every field and still
-//! needs `..`, which `clippy::rest_pat_in_fully_bound_structs` rejects on a
-//! struct without it.
+//! `#[non_exhaustive]` has an effect only in a crate that uses this crate,
+//! thus these tests are an integration test. Each `match` names each variant.
+//! Thus, without the attribute, its `_` arm is unreachable, and
+//! `deny(unreachable_patterns)` makes that arm a compile error. Each struct
+//! pattern names each field and must also have `..`.
+//! `clippy::rest_pat_in_fully_bound_structs` rejects that `..` on a struct
+//! without the attribute.
 //!
-//! The struct variants of `WireError` and `PacketError` are checked by the
-//! `compile_fail` doctests in `src/non_exhaustive_variants.rs` instead: no
-//! lint, rustc's or clippy's, flags a `..` that a variant pattern does not
-//! need.
+//! The `compile_fail` doctests in `src/non_exhaustive_variants.rs` are the
+//! check of the struct variants of `WireError` and `PacketError`. No lint of
+//! rustc or of clippy reports a `..` that is not necessary in a variant
+//! pattern.
 
 #![deny(unreachable_patterns)]
 #![deny(clippy::rest_pat_in_fully_bound_structs)]
@@ -23,9 +24,9 @@ use ytsaurus_rpc::guid::ParseGuidError;
 use ytsaurus_rpc::rpc::{MessageType, RequestHeaderBuilder};
 use ytsaurus_rpc::{UnversionedValue, Value, ValueType};
 
-/// `api_service.proto` has the three variants named here; the C++
+/// `api_service.proto` has the three variants that this test names. The C++
 /// `ERowModificationType` (`yt/yt/client/api/public.h`) also has
-/// `VersionedWrite = 2`, which the proto may gain.
+/// `VersionedWrite = 2`, and the proto can get that variant.
 #[test]
 fn a_match_on_a_row_modification_type_needs_a_wildcard_arm() {
     fn name(kind: RowModificationType) -> &'static str {
@@ -39,7 +40,8 @@ fn a_match_on_a_row_modification_type_needs_a_wildcard_arm() {
     assert_eq!(name(RowModificationType::Delete), "delete");
 }
 
-/// Upstream's `EValueType` has more than the eight types a row carries here.
+/// The `EValueType` of upstream has more than the eight types that a row has
+/// here.
 #[test]
 fn a_match_on_a_value_or_its_type_needs_a_wildcard_arm() {
     fn kind(value: &Value) -> &'static str {
@@ -69,8 +71,8 @@ fn a_match_on_a_value_or_its_type_needs_a_wildcard_arm() {
     );
 }
 
-/// Upstream's `EMessageType` also has `StreamingPayload` and
-/// `StreamingFeedback`; `EPacketType` belongs to the server too.
+/// The `EMessageType` of upstream also has `StreamingPayload` and
+/// `StreamingFeedback`. The server also owns `EPacketType`.
 #[test]
 fn a_match_on_a_message_or_packet_type_needs_a_wildcard_arm() {
     fn message(kind: MessageType) -> &'static str {
@@ -95,8 +97,8 @@ fn a_match_on_a_message_or_packet_type_needs_a_wildcard_arm() {
     );
 }
 
-/// `TUnversionedValue` carries a flags byte of which `aggregate` is one bit,
-/// and `TRequestHeader` has fields the builder does not set yet.
+/// `TUnversionedValue` has a flags byte in which `aggregate` is one bit.
+/// `TRequestHeader` has fields that the builder does not set at this time.
 #[test]
 fn a_pattern_on_a_value_or_a_header_builder_needs_a_rest() {
     let UnversionedValue {
@@ -126,8 +128,8 @@ fn a_pattern_on_a_value_or_a_header_builder_needs_a_rest() {
     assert_eq!((user, token), (None, None));
 }
 
-/// A connected `Bus` can carry what its handshake negotiated. No connection is
-/// made here: the pattern is what is checked, at compile time.
+/// A connected `Bus` can transmit what its handshake negotiated. This test
+/// makes no connection: the compiler examines the pattern.
 #[test]
 fn a_pattern_on_a_bus_needs_a_rest() {
     fn parts(bus: Bus) -> ytsaurus_rpc::Guid {
@@ -142,8 +144,9 @@ fn a_pattern_on_a_bus_needs_a_rest() {
     let _: fn(Bus) -> ytsaurus_rpc::Guid = parts;
 }
 
-/// `ParseGuidError` can gain fields that say what was wrong with the text;
-/// outside the crate only parsing produces it, and a pattern on it needs `..`.
+/// `ParseGuidError` can get fields that tell what was incorrect in the text.
+/// In a crate that uses this crate, only a parse makes it, and a pattern on
+/// it must have `..`.
 #[test]
 fn a_pattern_on_a_guid_parse_error_needs_a_rest() {
     let ParseGuidError { .. } = "not-a-guid".parse::<ytsaurus_rpc::Guid>().unwrap_err();

@@ -1,9 +1,10 @@
-//! Writing a job's output tables.
+//! The writer of the output tables of a job.
 //!
-//! YTsaurus gives a job one file descriptor per output table, numbered `3k + 1`:
-//! table 0 is fd 1 (stdout), table 1 is fd 4, table 2 is fd 7, and so on. A job
-//! can also write everything to a single descriptor and switch destinations with
-//! `<table_index=N>#` records. Both are supported here; see [`JobWriter`].
+//! YTsaurus gives a job one file descriptor for each output table, with the
+//! number `3k + 1`. Table 0 is file descriptor 1 (stdout), table 1 is file
+//! descriptor 4, table 2 is file descriptor 7, and so on. A job can also write
+//! all the rows to one descriptor and change the destination table with
+//! `<table_index=N>#` records. [`JobWriter`] can do the two methods.
 
 use std::io::Write;
 
@@ -12,31 +13,32 @@ use ytsaurus_yson::{YsonFormat, ser::Serializer};
 
 use crate::error::{JobError, Result};
 
-/// Per-table output buffer. 256 KiB keeps the write syscall count low without
-/// making a many-table job expensive.
+/// The size of the output buffer of each table. 256 KiB keeps the number of
+/// write syscalls low, and a job with many tables does not cost much.
 pub(crate) const TABLE_BUFFER_BYTES: usize = 256 * 1024;
 
-/// File descriptor for output table `index`, per the `3k + 1` rule.
+/// The file descriptor of output table `index`, from the `3k + 1` rule.
 #[must_use]
 pub fn table_descriptor(index: usize) -> i32 {
     (3 * index + 1) as i32
 }
 
-/// A handle to one of a job's output tables.
+/// A handle to one of the output tables of a job.
 ///
-/// Obtained from [`JobWriter::named`], which hands out exactly one per declared
-/// table, so a handle is always in range. Naming them at the call site is the
-/// point: `writer.write(rejects, &row)` says what it does, where
-/// `writer.write(1, &row)` needs a comment and survives being transposed with
-/// `write(0, …)` — a job that then runs happily and fills each table with the
-/// other's rows.
+/// [`JobWriter::named`] gives one handle for each declared table, and thus a
+/// handle is always in range. The handle puts a name at the call:
+/// `writer.write(rejects, &row)` tells what it does. `writer.write(1, &row)`
+/// must have a comment, and it compiles when a person exchanges it with
+/// `write(0, …)`. That job then runs with no error and fills each table with
+/// the rows of the other table.
 ///
-/// A `usize` still converts, so existing code keeps working.
+/// A `usize` also converts to a handle, and thus code that uses an index
+/// continues to operate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TableId(usize);
 
 impl TableId {
-    /// The table's index.
+    /// The index of the table.
     #[must_use]
     pub fn index(self) -> usize {
         self.0
@@ -55,20 +57,21 @@ impl std::fmt::Display for TableId {
     }
 }
 
-/// How rows reach their destination table.
+/// The method by which rows get to their destination table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Routing {
-    /// One descriptor per table.
+    /// One descriptor for each table.
     Descriptors,
-    /// Everything on one descriptor, with `<table_index=N>#` switch records.
+    /// All the rows on one descriptor, with `<table_index=N>#` table switches.
     TableSwitches { current: i64 },
 }
 
-/// Writes rows to a job's output tables.
+/// Writes rows to the output tables of a job.
 ///
-/// Output is buffered. [`JobWriter::finish`] must be called (or [`crate::run`]
-/// used, which calls it) — dropping the writer cannot report a failed flush, and
-/// a silently truncated output table is the worst possible outcome.
+/// The output is buffered. The job must call [`JobWriter::finish`].
+/// [`crate::run`] does not call it. The drop of the writer cannot report a
+/// failed flush, and a truncated output table with no error is the worst
+/// possible result.
 ///
 /// # Example
 ///
@@ -85,19 +88,21 @@ enum Routing {
 /// # Ok::<(), ytsaurus_job::JobError>(())
 /// ```
 pub struct JobWriter {
-    /// Physical sinks. With table switches there is exactly one, regardless of
-    /// how many logical tables the job addresses.
+    /// The physical sinks. With table switches there is only one sink, for all
+    /// numbers of logical tables that the job writes to.
     tables: Vec<Box<dyn Write>>,
-    /// How many output tables the job has, which is what `write` validates
-    /// against.
+    /// The number of output tables that the job has. `write` validates the
+    /// table index against this number.
     logical_tables: usize,
     format: YsonFormat,
     routing: Routing,
-    /// Reused across rows so serializing does not allocate per row.
+    /// A buffer that all the rows use again. As a result, serialization does
+    /// not allocate for each row.
     scratch: Vec<u8>,
     finished: bool,
-    /// Declared table names, when built with [`JobWriter::named`]. Empty
-    /// otherwise. An out-of-range write names them in its error.
+    /// The declared table names, when [`JobWriter::named`] made the writer. If
+    /// not, the list is empty. A write that is out of range gives the names in
+    /// its error.
     names: Vec<String>,
 }
 
@@ -112,32 +117,36 @@ impl std::fmt::Debug for JobWriter {
 }
 
 impl JobWriter {
-    /// Writes binary YSON to one descriptor per output table (fds 1, 4, 7, …).
+    /// Writes binary YSON to one descriptor for each output table (file
+    /// descriptors 1, 4, 7, …).
     ///
-    /// This is the normal arrangement, and the one YTsaurus assumes unless the
-    /// job says otherwise.
+    /// This is the usual arrangement, and YTsaurus uses it unless the job
+    /// tells a different one.
     ///
     /// # Errors
     ///
-    /// Currently infallible, but returns `Result` so that opening descriptors
-    /// can start reporting failures without breaking callers.
+    /// At this time this function returns no error. It returns `Result`, and
+    /// thus a subsequent version can report an error from the open of the
+    /// descriptors and not break callers.
     #[cfg(unix)]
     pub fn descriptors(table_count: usize) -> Result<Self> {
         Self::descriptors_with_format(table_count, YsonFormat::Binary)
     }
 
-    /// Writes YSON in `format` to one descriptor per output table (fds 1, 4,
-    /// 7, …).
+    /// Writes YSON in `format` to one descriptor for each output table (file
+    /// descriptors 1, 4, 7, …).
     ///
-    /// Most workers should use [`JobWriter::descriptors`], whose binary YSON
-    /// default matches YTsaurus jobs. This constructor exists for
-    /// [`crate::WorkerWriter`], which exposes the shared [`ytsaurus_format::DataFormat`]
-    /// selection without silently changing the requested YSON encoding.
+    /// [`JobWriter::descriptors`] is correct for most workers: its default,
+    /// binary YSON, is the format of YTsaurus jobs. This constructor is for
+    /// [`crate::WorkerWriter`], which gives the shared
+    /// [`ytsaurus_format::DataFormat`] selection and does not change the
+    /// requested YSON encoding.
     ///
     /// # Errors
     ///
-    /// Currently infallible, but returns `Result` so that opening descriptors
-    /// can start reporting failures without breaking callers.
+    /// At this time this function returns no error. It returns `Result`, and
+    /// thus a subsequent version can report an error from the open of the
+    /// descriptors and not break callers.
     #[cfg(unix)]
     pub fn descriptors_with_format(table_count: usize, format: YsonFormat) -> Result<Self> {
         let tables = (0..table_count)
@@ -152,11 +161,11 @@ impl JobWriter {
         Ok(Self::from_writers(tables, format))
     }
 
-    /// Declares output tables by name, returning a handle for each.
+    /// Declares output tables by name and returns a handle for each table.
     ///
-    /// The names are for the reader, not the cluster: YTsaurus knows tables by
-    /// position. Handles come out in the order declared, so table 0 is the
-    /// first name, and a call site says which table it means:
+    /// The names are for the reader, not for the cluster: YTsaurus knows tables
+    /// by position. The handles are in the declared sequence, and thus table 0
+    /// is the first name. A call shows which table it writes to:
     ///
     /// ```no_run
     /// # use serde::Serialize;
@@ -171,12 +180,12 @@ impl JobWriter {
     /// # Ok::<(), ytsaurus_job::JobError>(())
     /// ```
     ///
-    /// A handle used with the writer that issued it cannot be out of range; a
-    /// [`TableId`] converted from a `usize`, or used with another writer, can.
+    /// A handle is always in range for the writer that gave it. A [`TableId`]
+    /// from a `usize`, or a handle for a different writer, can be out of range.
     ///
     /// # Errors
     ///
-    /// See [`JobWriter::descriptors`].
+    /// The errors are those of [`JobWriter::descriptors`].
     #[cfg(unix)]
     pub fn named<const N: usize>(names: [&str; N]) -> Result<(Self, [TableId; N])> {
         let mut writer = Self::descriptors(N)?;
@@ -184,7 +193,8 @@ impl JobWriter {
         Ok((writer, Self::ids()))
     }
 
-    /// Like [`JobWriter::named`], over arbitrary sinks, for tests.
+    /// Does the same as [`JobWriter::named`], on sinks that the caller gives,
+    /// for tests.
     #[must_use]
     pub fn named_writers<const N: usize>(
         names: [&str; N],
@@ -196,7 +206,7 @@ impl JobWriter {
         (writer, Self::ids())
     }
 
-    /// Handles `0..N`, in declaration order.
+    /// The handles `0..N`, in the sequence of the declaration.
     fn ids<const N: usize>() -> [TableId; N] {
         let mut ids = [TableId(0); N];
         for (i, id) in ids.iter_mut().enumerate() {
@@ -205,23 +215,23 @@ impl JobWriter {
         ids
     }
 
-    /// The name declared for `table`, if the writer was built with
-    /// [`JobWriter::named`].
+    /// The declared name of `table`, if [`JobWriter::named`] made the writer.
     #[must_use]
     pub fn table_name(&self, table: impl Into<TableId>) -> Option<&str> {
         self.names.get(table.into().index()).map(String::as_str)
     }
 
-    /// Writes every table to fd 1, switching with `<table_index=N>#` records.
+    /// Writes all the tables to file descriptor 1, with `<table_index=N>#`
+    /// records as table switches.
     ///
-    /// Useful when a job produces rows for many tables interleaved, since it
-    /// avoids keeping a buffer per descriptor. Note that YTsaurus does not
-    /// define the ordering of rows that reach one table through two descriptors,
-    /// so do not mix this with [`JobWriter::descriptors`].
+    /// This method helps when a job interleaves rows for many tables, because
+    /// the job does not keep a buffer for each descriptor. YTsaurus sets no
+    /// sequence for rows that get to one table through two descriptors. Thus a
+    /// job must not use this method together with [`JobWriter::descriptors`].
     ///
     /// # Errors
     ///
-    /// See [`JobWriter::descriptors`].
+    /// The errors are those of [`JobWriter::descriptors`].
     #[cfg(unix)]
     pub fn table_switches(table_count: usize) -> Result<Self> {
         let single: Box<dyn Write> = Box::new(std::io::BufWriter::with_capacity(
@@ -236,10 +246,10 @@ impl JobWriter {
         ))
     }
 
-    /// Builds a table-switching writer over an arbitrary sink.
+    /// Makes a writer with table switches on a sink that the caller gives.
     ///
-    /// The counterpart to [`JobWriter::from_writers`] for switch mode, so the
-    /// switching logic can be tested against an in-memory buffer.
+    /// It is the equivalent of [`JobWriter::from_writers`] for table switches.
+    /// With it, a test can run the table switch logic on a buffer in memory.
     #[must_use]
     pub fn from_writer_with_switches(
         sink: Box<dyn Write>,
@@ -253,10 +263,11 @@ impl JobWriter {
         writer
     }
 
-    /// Builds a writer over arbitrary sinks, one per output table.
+    /// Makes a writer on sinks that the caller gives, one for each output
+    /// table.
     ///
-    /// Exists so jobs can be tested against in-memory buffers instead of real
-    /// file descriptors.
+    /// With it, a test of a job can use buffers in memory and not real file
+    /// descriptors.
     #[must_use]
     pub fn from_writers(tables: Vec<Box<dyn Write>>, format: YsonFormat) -> Self {
         let logical_tables = tables.len();
@@ -271,20 +282,23 @@ impl JobWriter {
         }
     }
 
-    /// Number of output tables this writer can address.
+    /// The number of output tables that this writer can write to.
     #[must_use]
     pub fn table_count(&self) -> usize {
         self.logical_tables
     }
 
-    /// Serializes `row` and appends it to output table `table`.
+    /// Serializes `row` and writes it to the end of output table `table`.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::UnknownTable`] if `table` is out of range,
-    /// [`JobError::UnsupportedDataFormat`] for a format this version cannot
-    /// write, [`JobError::Serialize`] if the row cannot be encoded, or
-    /// [`JobError::Write`] if the descriptor rejects the write.
+    /// Returns one of these errors:
+    ///
+    /// - [`JobError::UnknownTable`] if `table` is out of range.
+    /// - [`JobError::UnsupportedDataFormat`] for a format that this version
+    ///   cannot write.
+    /// - [`JobError::Serialize`] if the writer cannot encode the row.
+    /// - [`JobError::Write`] if the descriptor does not accept the write.
     pub fn write<T: Serialize + ?Sized>(
         &mut self,
         table: impl Into<TableId>,
@@ -294,8 +308,9 @@ impl JobWriter {
         self.check_table(table)?;
         let binary = is_binary(self.format)?;
 
-        // Take the scratch buffer out so `write_bytes` can borrow `self`
-        // mutably, then hand the allocation back regardless of the outcome.
+        // This code moves the scratch buffer out of `self`, and thus
+        // `write_bytes` can borrow `self` mutably. Then the code puts the
+        // allocation back, for each result.
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
 
@@ -312,17 +327,17 @@ impl JobWriter {
         result
     }
 
-    /// Appends an already-encoded row to output table `table`.
+    /// Writes an encoded row to the end of output table `table`.
     ///
-    /// The bytes must be one complete YSON value in this writer's format; the
-    /// record separator is added here. Pass [`crate::Row::raw`] to forward an
-    /// input row unchanged.
+    /// The bytes must be one complete YSON value in the format of this writer.
+    /// This method adds the record separator. With [`crate::Row::raw`] as
+    /// `row`, the job sends an input row to the output with no change.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::UnknownTable`], [`JobError::Write`], or
-    /// [`JobError::UnsupportedDataFormat`] when a table switch must be
-    /// written in a format this version cannot encode.
+    /// Returns [`JobError::UnknownTable`] or [`JobError::Write`]. Returns
+    /// [`JobError::UnsupportedDataFormat`] when a table switch is necessary in
+    /// a format that this version cannot encode.
     pub fn write_raw(&mut self, table: impl Into<TableId>, row: &[u8]) -> Result<()> {
         let table = table.into().index();
         self.check_table(table)?;
@@ -330,8 +345,9 @@ impl JobWriter {
     }
 
     fn check_table(&self, table: usize) -> Result<()> {
-        // A row accepted after finish() would sit in the buffer and vanish at
-        // exit — the short-table-under-exit-zero outcome finish() rules out.
+        // A row that the writer accepts after finish() stays in the buffer and
+        // goes away at exit. The result is a short table with exit code zero,
+        // which finish() prevents.
         if self.finished {
             return Err(JobError::WriteAfterFinish { table });
         }
@@ -346,9 +362,9 @@ impl JobWriter {
     }
 
     fn write_bytes(&mut self, table: usize, encoded: &[u8]) -> Result<()> {
-        // The switch record is encoded before anything is written or the
-        // current table changes, so a format it cannot encode leaves both as
-        // they were.
+        // This code encodes the switch record before it writes bytes or
+        // changes the current table. Thus for a format that it cannot encode,
+        // the output and the current table stay as they were.
         let (sink_index, switch) = match &self.routing {
             Routing::Descriptors => (table, None),
             Routing::TableSwitches { current } => {
@@ -377,11 +393,11 @@ impl JobWriter {
             .map_err(|source| JobError::Write { table, source })
     }
 
-    /// Flushes every output table.
+    /// Flushes each output table.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::Write`] if a table cannot be flushed.
+    /// Returns [`JobError::Write`] if the writer cannot flush a table.
     pub fn flush(&mut self) -> Result<()> {
         for (table, sink) in self.tables.iter_mut().enumerate() {
             sink.flush()
@@ -390,15 +406,16 @@ impl JobWriter {
         Ok(())
     }
 
-    /// Flushes and marks the writer complete.
+    /// Flushes and marks the writer as complete.
     ///
-    /// Call this before the job exits. A buffered row that never reaches the
-    /// descriptor is a row missing from the output table, and a job that exits
-    /// zero with a short table is far worse than one that fails loudly.
+    /// The job must call this method before it exits. A buffered row that does
+    /// not get to the descriptor is not in the output table. A job that exits
+    /// with zero and a short table is much worse than a job that fails with a
+    /// clear error.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::Write`] if a table cannot be flushed.
+    /// Returns [`JobError::Write`] if the writer cannot flush a table.
     pub fn finish(&mut self) -> Result<()> {
         self.flush()?;
         self.finished = true;
@@ -411,18 +428,20 @@ impl Drop for JobWriter {
         if self.finished {
             return;
         }
-        // Last-ditch flush so a job that forgot `finish()` still produces its
-        // output; the error cannot be returned from `drop`, so say so loudly.
-        // The job's exit code is unaffected, which is exactly why `finish()`
-        // exists and why `run()` calls it.
+        // The last try to flush. With it, a job that did not call `finish()`
+        // also gives its output. `drop` cannot return the error, and thus
+        // this code prints the error on stderr. The exit code of the job does
+        // not change. That is the cause for `finish()`. A job can return the
+        // error of `finish()` to `run()`, which then exits with a non-zero
+        // status.
         if let Err(e) = self.flush() {
             eprintln!("ytsaurus-job: output was not flushed cleanly: {e}");
         }
     }
 }
 
-/// Whether rows are written as binary YSON; an unknown format is refused
-/// rather than written as text.
+/// Returns `true` if the writer writes rows as binary YSON. For an unknown
+/// format, it returns an error and does not write text.
 fn is_binary(format: YsonFormat) -> Result<bool> {
     match format {
         YsonFormat::Binary => Ok(true),
@@ -460,27 +479,29 @@ fn write_zigzag(value: i64, out: &mut Vec<u8>) {
     out.push(v as u8);
 }
 
-/// Wraps an inherited descriptor without taking ownership of it.
+/// Wraps an inherited descriptor and does not get ownership of it.
 #[cfg(unix)]
 pub(crate) fn output_descriptor(fd: i32) -> OutputDescriptor {
     use std::os::fd::FromRawFd;
 
-    // SAFETY: `fd` was opened by YTsaurus for this job before it started, and
-    // stays open for the job's lifetime. The `File` is wrapped in
-    // `ManuallyDrop` below, so this never takes ownership of the descriptor.
+    // SAFETY: YTsaurus opened `fd` for this job before the job started, and
+    // `fd` stays open for the lifetime of the job. The code after this line
+    // wraps the `File` in `ManuallyDrop`, and thus this function does not get
+    // ownership of the descriptor.
     let file = unsafe { std::fs::File::from_raw_fd(fd) };
     OutputDescriptor {
         file: std::mem::ManuallyDrop::new(file),
     }
 }
 
-/// An output file descriptor the job inherited.
+/// An output file descriptor that the job inherited.
 ///
-/// The descriptor is deliberately **never closed**. `File::from_raw_fd` takes
-/// ownership and would close on drop — for table 0 that is fd 1, which
-/// `std::io::stdout()` also refers to, so closing it would leave any later
-/// `println!` writing to a closed (or worse, recycled) descriptor. The process
-/// exiting is what closes these, and that is the right time.
+/// **This type does not close the descriptor**, and this is by design.
+/// `File::from_raw_fd` gets ownership and closes the descriptor on drop. For
+/// table 0 the descriptor is file descriptor 1, which `std::io::stdout()` also
+/// refers to. After a close, each subsequent `println!` writes to a closed
+/// descriptor or, which is worse, to a recycled descriptor. The exit of the
+/// process closes these descriptors, and that is the correct time.
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct OutputDescriptor {

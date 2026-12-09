@@ -1,7 +1,7 @@
-//! `diagnose`: a failed operation explains itself.
+//! `diagnose`: a failed operation gives its cause.
 //!
-//! Runs the `boom` worker, which panics on its first row, and checks that the
-//! [`ClientError`] the launcher gets back carries the job's own stderr.
+//! Runs the `boom` worker, which panics on its first row. Makes sure that the
+//! [`ClientError`] that the launcher gets contains the stderr of the job.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -9,24 +9,25 @@
 //! cargo run -p ytsaurus-client --example diagnose
 //! ```
 //!
-//! Exits non-zero if the operation succeeds.
+//! The exit code is not zero if the operation completes.
 
 use std::process::ExitCode;
 
 use serde::Serialize;
 use ytsaurus_client::{Client, ClientError, MapSpec, yson_build};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_diagnose";
 
-/// The worker this launches, as produced by `scripts/build-worker.sh boom`.
+/// The worker that this example starts, as `scripts/build-worker.sh boom`
+/// makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/boom";
 
-/// What `boom` panics with, so the check is on this job's stderr rather than
-/// any message that mentions a failure.
+/// The panic message of `boom`. With it, the check is on the stderr of this
+/// job and not on a different message that tells about a failure.
 const MARKER: &str = "boom: this job fails on purpose";
 
-/// A couple of rows, so the job has something to fail on.
+/// Two rows, thus the job has data to fail on.
 const SAMPLE: [Row; 2] = [Row { key: "a", count: 1 }, Row { key: "b", count: 2 }];
 
 fn main() -> ExitCode {
@@ -67,8 +68,8 @@ fn run() -> Result<(), ClientError> {
     )
     .with_local_file(format!("{BASE}/boom"))
     .with_memory_limit(512 * 1024 * 1024)
-    // One attempt: the failure is deterministic, and retries only lengthen the
-    // wait.
+    // One attempt: the failure is deterministic, and retries only make the
+    // wait longer.
     .with_raw("max_failed_job_count", yson_build::int(1));
 
     let id = client.start_map(&spec)?;
@@ -108,7 +109,7 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// A row of the input table, serialised by `write_table_rows`.
+/// A row of the input table. `write_table_rows` serializes it.
 #[derive(Serialize)]
 struct Row {
     key: &'static str,

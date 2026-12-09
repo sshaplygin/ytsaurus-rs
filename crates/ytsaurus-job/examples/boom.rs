@@ -1,10 +1,10 @@
-//! `boom` — a worker that fails on purpose.
+//! `boom` — a worker that fails by design.
 //!
-//! It exists for the failure path: an operation that fails should hand the user
-//! what the job printed, not just the word `failed`. Everything here is chosen
-//! to make that testable — it logs an ordinary line first, so the stderr the
-//! launcher reports is not only the panic, and the panic carries a marker
-//! string a test can look for.
+//! It is for the failure path. A failed operation must give the user the text
+//! that the job printed, and not only the word `failed`. To let a test examine
+//! that text, the worker first prints an ordinary line. Thus the stderr that
+//! the launcher gives has more than the panic. The panic message has a marker
+//! string that a test can find.
 //!
 //! ```sh
 //! scripts/build-worker.sh boom
@@ -13,9 +13,9 @@
 
 use ytsaurus_job::{Event, JobReader, JobWriter};
 
-/// Printed by the panic. A test asserts on this exact string, so that it is
-/// checking this job's stderr and not some other diagnostic that happens to
-/// mention a failure.
+/// The text that the panic prints. A test asserts that the stderr has this
+/// string with no change. Thus the test examines the stderr of this job, and
+/// not a different diagnostic that also tells about a failure.
 const MARKER: &str = "boom: this job fails on purpose";
 
 fn main() {
@@ -29,9 +29,9 @@ fn main() {
         while let Some(event) = reader.next_event()? {
             let Event::Row(row) = event else { continue };
 
-            // Fail on a row, not before reading anything: a job that dies at
-            // startup exercises the exec path, while this exercises the path a
-            // real bug takes.
+            // The job fails on a row, and not before it reads input. A job
+            // that stops at startup does a test of the exec path. This job
+            // does a test of the path that an actual defect uses.
             rows += 1;
             if rows == 1 {
                 panic!("{MARKER} (row {rows}, {} bytes)", row.raw().len());

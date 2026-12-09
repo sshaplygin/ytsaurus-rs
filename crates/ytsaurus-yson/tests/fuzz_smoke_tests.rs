@@ -1,23 +1,24 @@
-//! A deterministic stand-in for the libFuzzer targets in `fuzz/`.
+//! A deterministic replacement for the libFuzzer targets in `fuzz/`.
 //!
-//! `cargo fuzz` needs nightly and a separate install, so it cannot gate every
-//! CI run. These tests drive the same entry points (`YsonValue` from arbitrary
-//! bytes, in both formats) with a fixed pseudorandom corpus, asserting only the
-//! invariant that matters: **the parser never panics, it returns `Err`**.
+//! For `cargo fuzz`, nightly and a different installation are necessary, so
+//! it cannot be a gate of each CI run. These tests call the same entry
+//! points (`YsonValue` from arbitrary bytes, in the two formats) with a fixed
+//! pseudorandom corpus. They assert only one invariant: the parser does not
+//! panic, it returns `Err`.
 //!
-//! The generator is seeded, so a failure here reproduces exactly. To run the
-//! real coverage-guided fuzzer:
+//! The generator has a seed, so a failed test gives the same result again.
+//! These commands, from `crates/ytsaurus-yson/`, run the actual
+//! coverage-guided fuzzer:
 //!
 //! ```sh
 //! cargo install cargo-fuzz
 //! cargo +nightly fuzz run fuzz_target_1 -- -max_total_time=60   # binary
 //! cargo +nightly fuzz run fuzz_target_2 -- -max_total_time=60   # text
 //! ```
-//! (run from `crates/ytsaurus-yson/`).
 
 use ytsaurus_yson::{StreamDeserializer, YsonFormat, YsonValue, from_slice};
 
-/// xorshift64*, so the corpus is identical on every platform and every run.
+/// xorshift64*, so the corpus is the same on each platform and in each run.
 struct Rng(u64);
 
 impl Rng {
@@ -39,8 +40,8 @@ impl Rng {
     }
 }
 
-/// Bytes that carry meaning in YSON, so the corpus lands on real parser paths
-/// far more often than uniform noise would.
+/// Bytes that have a meaning in YSON. With them, the corpus gets to actual
+/// parser paths much more frequently than uniform noise does.
 const INTERESTING: &[u8] = &[
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x7F, 0x80, 0xFF, b'#', b'<', b'>', b'[', b']',
     b'{', b'}', b'=', b';', b'"', b'\\', b'%', b'u', b'n', b't', b'a', b'0', b'9', b'-', b'+',
@@ -68,14 +69,15 @@ fn random_input_never_panics() {
         let data = corpus(&mut rng, len);
 
         for format in [YsonFormat::Binary, YsonFormat::Text] {
-            // Only the absence of a panic is asserted; Err is a fine outcome,
-            // and so is Ok when the bytes happen to form a valid document.
+            // The test asserts only that there is no panic. `Err` is a
+            // correct result, and so is `Ok` when the bytes are a correct
+            // document.
             let _: Result<YsonValue, _> = from_slice(&data, format);
         }
     }
 }
 
-/// The streaming path has its own separator bookkeeping, so it gets its own run.
+/// The streaming path has its own code for separators, so it has its own run.
 #[test]
 fn random_input_never_panics_in_the_streaming_parser() {
     let mut rng = Rng(0x0FED_CBA9_8765_4321);
@@ -86,7 +88,8 @@ fn random_input_never_panics_in_the_streaming_parser() {
 
         for binary in [true, false] {
             let mut stream = StreamDeserializer::<YsonValue>::new(&data, binary);
-            // Bounded so a parser that fails to advance cannot hang the test.
+            // The loop has a limit, so a parser that does not move forward
+            // cannot make the test run without end.
             for _ in 0..64 {
                 match stream.next_item() {
                     Ok(Some(_)) => continue,
@@ -97,8 +100,9 @@ fn random_input_never_panics_in_the_streaming_parser() {
     }
 }
 
-/// Truncating a valid document at every possible offset must never panic.
-/// This is the realistic failure mode for a job: a stream cut short.
+/// A correct document, truncated at each possible offset, must not cause a
+/// panic. This is the realistic failure mode of a job: a stream that ends
+/// too early.
 #[test]
 fn truncated_valid_documents_never_panic() {
     let sources: [&[u8]; 4] = [
@@ -120,7 +124,7 @@ fn truncated_valid_documents_never_panic() {
     }
 }
 
-/// Flipping a single byte of a valid document must never panic either.
+/// A change of one byte of a correct document must also not cause a panic.
 #[test]
 fn single_byte_corruption_never_panics() {
     let source: &[u8] = include_bytes!("fixtures/go_to_rust_binary.bin");
@@ -134,8 +138,9 @@ fn single_byte_corruption_never_panics() {
     }
 }
 
-/// Binary mode also reads text tokens, so a document mixing the two spellings
-/// gets the same truncation and corruption sweeps, in both parsers.
+/// Binary mode also reads text tokens. Thus a document that mixes the two
+/// forms gets the same truncation tests and corruption tests, in the two
+/// parsers.
 #[test]
 fn mixed_binary_and_text_documents_never_panic() {
     let source: &[u8] =

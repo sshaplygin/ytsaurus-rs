@@ -1,15 +1,24 @@
-//! `lifecycle`: what a supervisor does to a running operation, checked against
-//! a cluster.
+//! `lifecycle`: what a supervisor does to an operation that runs, with a
+//! check against a cluster.
 //!
-//! Starts a long vanilla operation under an alias, then reattaches to it by id,
-//! finds it by alias, suspends and resumes it, changes its pool weight, lists
-//! it and one of its jobs, reads its event log, and completes it early so it
-//! ends as `completed` with its output kept. Each answer is checked, not just
-//! printed.
+//! The example starts a long vanilla operation with an alias. Then it does
+//! these steps:
 //!
-//! The second half runs a sorted `merge` and an `erase` under
-//! `//tmp/ytsaurus_rs_lifecycle`. `remote_copy` needs a second cluster and is
-//! not exercised; `join_reduce` has no spec builder, for the reason
+//! - It attaches to the operation again by ID.
+//! - It finds the operation by alias.
+//! - It suspends and resumes the operation.
+//! - It changes the pool weight of the operation.
+//! - It lists the operation and one of its jobs.
+//! - It reads the event log of the operation.
+//! - It completes the operation before the end of the work. Thus the
+//!   operation ends as `completed` and keeps its output.
+//!
+//! The example does a check of each answer, and does not only print it.
+//!
+//! The second part runs a sorted `merge` and an `erase` in
+//! `//tmp/ytsaurus_rs_lifecycle`. A second cluster is necessary for
+//! `remote_copy`, and the example does not use it. `join_reduce` has no
+//! specification builder, for the cause that
 //! [`OperationType::JoinReduce`](ytsaurus_client::OperationType) gives.
 //!
 //! ```sh
@@ -26,13 +35,14 @@ use ytsaurus_client::{
 };
 use ytsaurus_yson::{YsonNode, YsonValue};
 
-/// Where the tables of the second half live.
+/// The location of the tables of the second part.
 const BASE: &str = "//tmp/ytsaurus_rs_lifecycle";
 
-/// How long the sleeping operation would run if nothing stopped it.
+/// The time that the operation sleeps if nothing stops it.
 const SLEEP_SECONDS: u32 = 900;
 
-/// How long to wait for a state before calling it a failure.
+/// The maximum time that the example waits for a state. After this time, the
+/// example gives an error.
 const PATIENCE: Duration = Duration::from_secs(120);
 
 fn main() -> ExitCode {
@@ -48,8 +58,9 @@ fn main() -> ExitCode {
 fn run() -> Result<(), ClientError> {
     let client = Client::from_env()?;
 
-    // Unique per run: an alias belongs to at most one operation the scheduler
-    // still holds, so two runs at once would collide over a fixed one.
+    // Different for each run: an alias is for a maximum of one operation that
+    // the scheduler holds. Thus two runs at the same time cannot use one
+    // fixed alias.
     let alias = format!("*rs-lifecycle-{}", std::process::id());
 
     step(&format!("Starting something long, as {alias}"));
@@ -60,8 +71,9 @@ fn run() -> Result<(), ClientError> {
     done("it is running");
 
     step("Attaching to it, the way a restarted supervisor would");
-    // Nothing is sent: a handle is an id and a client, as C++'s
-    // `AttachOperation` and Go's `Track(id)`. The id is what to persist.
+    // The client sends nothing: a handle is an ID and a client, as
+    // `AttachOperation` of C++ and `Track(id)` of Go. The ID is the item to
+    // keep in storage.
     let op = client.attach_operation(&id);
     check("the handle carries the id it was given", op.id() == id)?;
     check(
@@ -70,8 +82,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Finding it by the alias its spec gave it");
-    // `get_operation` takes `operation_alias`, and refuses it without
-    // `include_runtime`.
+    // `get_operation` has the parameter `operation_alias`, and does not
+    // accept it without `include_runtime`.
     let found = client.get_operation_by_alias(&alias, &["id", "state"])?;
     check(
         "the alias resolves to this operation",
@@ -85,8 +97,9 @@ fn run() -> Result<(), ClientError> {
         "the scheduler took the request in {:.0} ms",
         paused.elapsed().as_secs_f64() * 1000.0
     ));
-    // Suspension is not a state: a paused operation still says `running`.
-    // `status` returns both in one request, as `wait_for_operation` uses.
+    // Suspension is not a state: a suspended operation continues to say
+    // `running`. `status` returns the two in one request, and
+    // `wait_for_operation` uses it.
     let paused_status = op.status()?;
     check("and reports it suspended", paused_status.suspended)?;
     check(
@@ -95,8 +108,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Pausing it again");
-    // Unlike abort and complete, suspend accepts a repeat, so it is the only
-    // mutating command here that the client retries.
+    // Suspend accepts a second request, and abort and complete do not. Thus
+    // it is the only mutating command here that the client tries again.
     op.suspend(false)?;
     check("is accepted: suspend is idempotent", op.suspended()?)?;
 
@@ -105,7 +118,8 @@ fn run() -> Result<(), ClientError> {
     check("it is no longer suspended", !op.suspended()?)?;
 
     step("Resuming one that is not suspended");
-    // Resume is not idempotent, so the client sends it once and never retries.
+    // Resume is not idempotent, thus the client sends it one time and does
+    // not try again.
     match op.resume() {
         Ok(()) => return fail("an operation that was not suspended accepted a resume"),
         Err(e) => {
@@ -118,15 +132,16 @@ fn run() -> Result<(), ClientError> {
     }
 
     step("Giving it more of the pool while it runs");
-    // The weight lands under the pool tree the operation is scheduled in, so it
-    // is read back from there.
+    // The weight goes into the pool tree in which the operation runs, thus
+    // the code reads it back from there.
     op.update_parameters(&OperationParameters::new().with_weight(2.5))?;
     check(
         "the cluster recorded the new weight",
         weight_in_first_tree(&op.get(&["runtime_parameters"])?) == Some(2.5),
     )?;
 
-    // Assignment, not increment, so the update is safe to retry.
+    // An assignment, not an increment, thus it is safe to send the update
+    // again.
     op.update_parameters(&OperationParameters::new().with_weight(2.5))?;
     check(
         "and says the same thing when told twice",
@@ -134,7 +149,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Asking it to change nothing");
-    // The cluster would answer 200 and do nothing, so the client refuses it.
+    // The cluster answers such a request with 200 and does nothing, thus the
+    // client does not send it.
     match op.update_parameters(&OperationParameters::new()) {
         Ok(()) => return fail("an empty update was sent to the cluster"),
         Err(e) => {
@@ -176,8 +192,8 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Reading one of its jobs by id");
-    // Polled: an operation reports `running` before it has allocated a job,
-    // so an empty listing means "not yet".
+    // The code polls: an operation reports `running` before it has a job,
+    // thus an empty list means "not at this time".
     let first = wait_for_running_job(&op, PATIENCE)?;
     let job = op.job(&first.id)?;
     check(
@@ -190,8 +206,9 @@ fn run() -> Result<(), ClientError> {
     )?;
 
     step("Reading its event log");
-    // Empty on a cluster with no operations archive, such as a local one, so
-    // the count is reported rather than checked.
+    // The log is empty on a cluster with no operations archive, for example a
+    // local cluster. Thus the example reports the count and does not do a
+    // check of it.
     let events = op.events()?;
     done(&format!(
         "list_operation_events answered with {} event(s){}",
@@ -204,11 +221,13 @@ fn run() -> Result<(), ClientError> {
     ));
 
     step("Finishing it early, and keeping what it made");
-    // Unlike an abort, which discards output and ends as `aborted`, this ends
-    // as `completed`, and a launcher waiting on it is told the work succeeded.
+    // An abort discards output and ends as `aborted`. This command ends as
+    // `completed`, and a launcher that waits for the operation gets the
+    // answer that the work succeeded.
     op.complete()?;
     sleeper.finished();
-    // `wait_for_state` is the check: it fails on any other terminal state.
+    // `wait_for_state` is the check: it returns an error on each other
+    // terminal state.
     let stopped = wait_for_state(&client, &id, "completed", PATIENCE)?;
     done(&format!(
         "it ends as `completed`, not `aborted` — {:.1}s",
@@ -237,7 +256,7 @@ fn run() -> Result<(), ClientError> {
     Ok(())
 }
 
-/// The second half: a sorted merge and an erase.
+/// The second part: a sorted merge and an erase.
 fn merge_and_erase(client: &Client) -> Result<(), ClientError> {
     step("Two sorted tables, and a merge of them");
     client.remove_tree(BASE)?;
@@ -247,10 +266,11 @@ fn merge_and_erase(client: &Client) -> Result<(), ClientError> {
 
     client.create_table(&monday, &Visit::table_schema())?;
     client.create_table(&tuesday, &Visit::table_schema())?;
-    // In key order: the table is sorted by `host`, and the cluster enforces it.
+    // In key sequence: `host` is the sort key of the table, and the cluster
+    // makes sure of the sort order.
     client.write_table_rows(&monday, visits(&["alpha", "delta"]))?;
     client.write_table_rows(&tuesday, visits(&["beta", "gamma"]))?;
-    // Unschematised: a merge infers the output's schema from its inputs.
+    // No schema: a merge gets the schema of the output from its inputs.
     client.create("table", &week)?;
     done("4 rows across two tables sorted by host");
 
@@ -273,8 +293,8 @@ fn merge_and_erase(client: &Client) -> Result<(), ClientError> {
     )?;
 
     step("A sorted merge that does not say what to merge by");
-    // `merge_by` is optional: the cluster takes the key from the sort columns
-    // the inputs already carry.
+    // `merge_by` is optional: the cluster gets the key from the sort columns
+    // that the inputs have.
     let inferred = format!("{BASE}/inferred");
     client.create("table", &inferred)?;
     let id = client.start_merge(
@@ -290,8 +310,8 @@ fn merge_and_erase(client: &Client) -> Result<(), ClientError> {
     )?;
 
     step("Erasing the first two rows");
-    // The range is part of the path; a path with no range erases every row and
-    // leaves the table.
+    // The range is part of the path. A path with no range erases all rows,
+    // and the table stays.
     let id =
         client.start_erase(&EraseSpec::new(format!("{week}[#0:#2]")).with_combine_chunks(true))?;
     client.wait_for_operation(&id)?;
@@ -307,10 +327,11 @@ fn merge_and_erase(client: &Client) -> Result<(), ClientError> {
     Ok(())
 }
 
-/// A row of the tables the second half merges.
+/// A row of the tables that the second part merges.
 #[derive(ytsaurus_helpers::TableRow, serde::Serialize, serde::Deserialize)]
 struct Visit {
-    /// A key column, so the tables come out sorted and a sorted merge is legal.
+    /// A key column, thus the tables are sorted and a sorted merge is
+    /// permitted.
     #[yt(key)]
     host: String,
     size: i64,
@@ -327,8 +348,9 @@ fn visits(hosts: &[&str]) -> Vec<Visit> {
         .collect()
 }
 
-/// A sleeping operation that `Drop` aborts unless [`Sleeper::finished`] was
-/// called, so a failed check does not leave it running.
+/// An operation that sleeps. `Drop` aborts it unless the code called
+/// [`Sleeper::finished`], thus the operation does not continue to run after
+/// a failed check.
 struct Sleeper<'a> {
     client: &'a Client,
     id: String,
@@ -341,7 +363,8 @@ impl<'a> Sleeper<'a> {
             VanillaTask::new("sleeper", format!("sleep {SLEEP_SECONDS}"), 1)
                 .with_memory_limit(256 * 1024 * 1024),
         )
-        // The alias is a spec field, and the leading `*` is the cluster's rule.
+        // The alias is a specification field, and the `*` at its start is a
+        // rule of the cluster.
         .with_raw("alias", yson_build::string(alias))
         .with_raw("max_failed_job_count", yson_build::int(1));
 
@@ -352,7 +375,7 @@ impl<'a> Sleeper<'a> {
         })
     }
 
-    /// Says the operation is accounted for, so `Drop` leaves it alone.
+    /// Tells `Drop` that an abort of the operation is not necessary.
     fn finished(&mut self) {
         self.finished = true;
     }
@@ -361,7 +384,7 @@ impl<'a> Sleeper<'a> {
 impl Drop for Sleeper<'_> {
     fn drop(&mut self) {
         if !self.finished {
-            // Best effort and quiet: an error is already on its way out.
+            // One try, with no report: the caller gets a different error.
             let _ = self
                 .client
                 .abort_operation(&self.id, Some("the lifecycle example gave up"));
@@ -369,7 +392,8 @@ impl Drop for Sleeper<'_> {
     }
 }
 
-/// Waits for an operation to reach `wanted`, and says how long it took.
+/// Waits until an operation gets to `wanted`, and returns the time of the
+/// wait.
 fn wait_for_state(
     client: &Client,
     id: &str,
@@ -397,8 +421,8 @@ fn wait_for_state(
     )))
 }
 
-/// Waits for the operation to have a job running, and returns the first one.
-/// An operation is `running` before any of its jobs are.
+/// Waits until the operation has a job that runs, and returns the first one.
+/// An operation is `running` before its jobs are.
 fn wait_for_running_job(
     op: &ytsaurus_client::Operation,
     patience: Duration,
@@ -419,7 +443,8 @@ fn wait_for_running_job(
     )))
 }
 
-/// One field of a YSON dict, or `None` if it is not a dict or has no such key.
+/// One field of a YSON dict, or `None` if the value is not a dict or does not
+/// have the key.
 fn field<'a>(document: &'a YsonValue, key: &str) -> Option<&'a YsonValue> {
     match &document.node {
         YsonNode::Map(m) => m.get(key.as_bytes()),
@@ -427,9 +452,9 @@ fn field<'a>(document: &'a YsonValue, key: &str) -> Option<&'a YsonValue> {
     }
 }
 
-/// The weight the scheduler recorded, from whichever pool tree it landed in. A
-/// top-level weight applies to every tree the operation runs in; a local
-/// cluster has one, `default`.
+/// The weight that the scheduler recorded, from the pool tree that it went
+/// into. A top-level weight applies to each tree in which the operation runs.
+/// A local cluster has one tree, `default`.
 fn weight_in_first_tree(document: &YsonValue) -> Option<f64> {
     let trees = field(
         field(document, "runtime_parameters")?,

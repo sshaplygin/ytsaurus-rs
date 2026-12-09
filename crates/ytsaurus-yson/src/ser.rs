@@ -1,20 +1,20 @@
 use crate::error::YsonError;
 use serde::{Serialize, ser};
 
-/// Supported format for YSON data representation
+/// A YSON data format that this crate can read and write.
 ///
-/// YTsaurus's `EYsonFormat` (`library/cpp/yt/yson_string/public.h`) also has
-/// `Pretty`, a text layout this crate does not write. A `match` on it needs a
-/// `_` arm.
+/// `EYsonFormat` of YTsaurus (`library/cpp/yt/yson_string/public.h`) also has
+/// `Pretty`, a text layout that this crate does not write. A `match` on this
+/// type must have a `_` arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum YsonFormat {
     /// Binary format.
     ///
-    /// Decoding also reads text tokens and whitespace between tokens, as
-    /// YTsaurus's own lexer does; encoding writes binary only.
+    /// The decoder also reads text tokens and whitespace between tokens, as
+    /// the lexer of YTsaurus does. The encoder writes only binary.
     Binary,
-    /// Text format (human readable)
+    /// Text format (a person can read it).
     Text,
 }
 
@@ -33,20 +33,20 @@ impl YsonFormat {
     }
 }
 
-/// A structure for serializing Rust types into YSON byte sequences.
+/// A structure that serializes Rust types into YSON byte sequences.
 pub struct Serializer {
-    /// The buffer where the serialized YSON bytes are stored.
+    /// The buffer that holds the serialized YSON bytes.
     pub output: Vec<u8>,
     pub(crate) is_binary: bool,
     pub(crate) is_writing_attributes: bool,
 }
 
 impl Serializer {
-    /// Creates a new `Serializer` instance with a pre-allocated buffer.
+    /// Makes a `Serializer` instance with an allocated buffer.
     ///
     /// # Arguments
     ///
-    /// * `is_binary` - Set to `true` for binary output, or `false` for text output.
+    /// * `is_binary` - `true` for binary output, or `false` for text output.
     ///
     /// # Examples
     ///
@@ -64,12 +64,14 @@ impl Serializer {
         Self::with_buffer(Vec::with_capacity(8192), is_binary)
     }
 
-    /// Creates a serializer that appends into an existing buffer.
+    /// Makes a serializer that adds its output to the end of a buffer that
+    /// the caller gives.
     ///
-    /// Lets a caller that serializes many values in a row — a job writing one
-    /// row per record, say — reuse a single allocation instead of paying for a
-    /// fresh `Vec` each time. The buffer is **not** cleared; clear it yourself
-    /// between values if you want them separately.
+    /// A caller that serializes many values in sequence (for example, a job
+    /// that writes one row for each record) can use one allocation for all of
+    /// them. Such a caller does not allocate a `Vec` for each value. The
+    /// serializer does not clear the buffer. To get the values apart, the
+    /// caller must clear the buffer between values.
     #[must_use]
     pub fn with_buffer(buffer: Vec<u8>, is_binary: bool) -> Self {
         Self {
@@ -79,7 +81,8 @@ impl Serializer {
         }
     }
 
-    /// Consumes the serializer and returns the buffer, ready to be reused.
+    /// Consumes the serializer and returns the buffer, which the caller can
+    /// use again.
     #[must_use]
     pub fn into_output(self) -> Vec<u8> {
         self.output
@@ -392,13 +395,14 @@ enum CompoundMode {
     Struct {
         attr_open: bool,
         body_open: bool,
-        /// A `$value` field has been written: the struct *is* that value, and
-        /// no further field can follow it.
+        /// The serializer wrote a `$value` field. The struct is that value,
+        /// and no other field can come after it.
         value_written: bool,
     },
 }
 
-/// A helper for serializing compound YSON types such as lists, maps, and structs.
+/// A helper that serializes compound YSON types, for example lists, maps and
+/// structs.
 pub struct Compound<'a> {
     ser: &'a mut Serializer,
     first: bool,
@@ -501,9 +505,9 @@ impl ser::SerializeStruct for Compound<'_> {
                 mut value_written,
             } => {
                 if let Some(attr_name) = key.strip_prefix('@') {
-                    // YSON attributes stand strictly before the value they
-                    // decorate. Opening `<` here would land it inside the map
-                    // body, and the output would not parse.
+                    // YSON attributes must be immediately before the value
+                    // that has them. A `<` here goes into the map body, and
+                    // then the output does not parse.
                     if body_open || value_written {
                         return Err(YsonError::Custom(format!(
                             "attribute field \"@{attr_name}\" is declared after a value \
@@ -524,8 +528,8 @@ impl ser::SerializeStruct for Compound<'_> {
                         attr_open = false;
                     }
                     if key == "$value" {
-                        // The struct *is* this value; it cannot also have map
-                        // entries, before or after.
+                        // The struct is this value. It cannot also have map
+                        // entries before or after the value.
                         if body_open || value_written {
                             return Err(YsonError::Custom(
                                 "\"$value\" cannot share a struct with plain fields: \
@@ -579,15 +583,15 @@ impl ser::SerializeStruct for Compound<'_> {
                 value_written,
             } => {
                 if attr_open {
-                    // Every field was an attribute. An attribute block cannot
-                    // stand alone, and the only value an all-attribute struct
-                    // can mean is the entity: `<a=1>#`.
+                    // Each field was an attribute. An attribute block cannot
+                    // be alone, and a struct with only attributes can only be
+                    // the entity: `<a=1>#`.
                     self.ser.output.extend_from_slice(b">#");
                 } else if body_open {
                     self.ser.output.push(b'}');
                 } else if !value_written {
-                    // No fields at all. Zero bytes is not a YSON value; an
-                    // empty struct is an empty map.
+                    // There are no fields. Zero bytes is not a YSON value, so
+                    // an empty struct is an empty map.
                     self.ser.output.extend_from_slice(b"{}");
                 }
             }

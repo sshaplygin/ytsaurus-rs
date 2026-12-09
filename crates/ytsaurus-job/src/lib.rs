@@ -1,10 +1,14 @@
-//! Write [YTsaurus](https://ytsaurus.tech) MapReduce jobs in Rust.
+//! This crate lets you write [YTsaurus](https://ytsaurus.tech) MapReduce jobs
+//! in Rust.
 //!
-//! A YTsaurus job is an ordinary executable. The cluster runs it once per chunk
-//! of input, feeds it rows on fd 0, and collects output tables from fds 1, 4, 7…
+//! A YTsaurus job is a usual executable file. The cluster starts the job one
+//! time for each chunk of input. The cluster sends rows to the job on file
+//! descriptor 0. File descriptors 1, 4, 7… give the output tables to the
+//! cluster.
+//!
 //! The wire format is [YSON](https://ytsaurus.tech/docs/en/user-guide/storage/yson),
-//! normally binary. This crate handles that protocol so a job can be written as
-//! a loop over rows.
+//! usually binary YSON. This crate does the work of that protocol. As a
+//! result, you can write a job as a loop through the rows.
 //!
 //! # A complete mapper
 //!
@@ -42,41 +46,41 @@
 //! }
 //! ```
 //!
-//! Build it for the cluster with `scripts/build-worker.sh`, then launch it with
-//! the `yt` CLI — see `docs/writing-a-job.md`.
+//! `scripts/build-worker.sh` builds the job for the cluster, and the `yt` CLI
+//! starts it (refer to `docs/writing-a-job.md`).
 //!
 //! # Memory
 //!
-//! The input stream is usually much larger than the job's memory limit.
-//! [`JobReader`] never accumulates it: it holds one buffer (1 MiB by default)
-//! and hands out rows that borrow from it. A row is only copied if you ask for
-//! an owned type when decoding it.
+//! The input stream is usually much larger than the memory limit of the job.
+//! [`JobReader`] does not keep the input stream in memory. It has one buffer
+//! (1 MiB by default) and gives rows that borrow from that buffer. A copy of
+//! a row occurs only if you decode the row into an owned type.
 //!
 //! # Control records
 //!
-//! When the operation enables them, YTsaurus interleaves control records with
+//! When the operation enables control records, YTsaurus interleaves them with
 //! the data: `<table_index=N>#`, `<row_index=N>#`, `<range_index=N>#` and
-//! `<key_switch=%true>#`. [`JobReader`] consumes the first three and reflects
-//! them on each [`Row`]; `key_switch` surfaces as [`Event::KeySwitch`], or is
-//! turned into per-key iterators by [`JobReader::groups`].
+//! `<key_switch=%true>#`. [`JobReader`] reads the first three and shows their
+//! values on each [`Row`]. `key_switch` becomes [`Event::KeySwitch`], or
+//! [`JobReader::groups`] changes it into one iterator for each key.
 
 #![warn(missing_docs)]
 
-/// Errors a job can fail with.
+/// Errors that a job can fail with.
 pub mod error;
 #[cfg(doctest)]
 mod non_exhaustive_variants;
-/// Reading the input stream.
+/// The reader of the input stream.
 pub mod reader;
-/// Reading Skiff input streams.
+/// The reader of Skiff input streams.
 pub mod skiff;
-/// Writing Skiff output streams.
+/// The writer of Skiff output streams.
 pub mod skiff_writer;
 /// Custom job statistics.
 pub mod statistics;
-/// Shared-format worker reader and writer.
+/// The reader and the writer of a worker, with one shared format.
 pub mod worker;
-/// Writing output tables.
+/// The writer of output tables.
 pub mod writer;
 
 pub use crate::error::{JobError, Result};
@@ -90,15 +94,16 @@ pub use ytsaurus_format::DataFormat;
 
 pub use ytsaurus_yson as yson;
 
-/// Installs a panic hook that reports panics in a form a human can act on.
+/// Installs a panic hook that reports a panic in a form that a person can use.
 ///
-/// A job's stderr is shown in the operation UI, so this is where a failing job
-/// explains itself. The default hook already prints the message and location;
-/// this one labels it so it is obvious in the UI that the job — not the
-/// infrastructure — is at fault, and reminds the reader that backtraces need
-/// `RUST_BACKTRACE`, which cannot be set after the fact on a cluster.
+/// The operation UI shows the stderr of a job, and thus a failed job gives its
+/// cause there. The default hook prints the message and the location. This
+/// hook adds a label, which shows in the UI that the job is the cause and the
+/// infrastructure is not. The hook also tells the reader that
+/// `RUST_BACKTRACE` is necessary for a backtrace. On a cluster, you cannot
+/// set that variable after the panic.
 ///
-/// [`run`] calls this for you.
+/// [`run`] calls this function for you.
 pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -112,16 +117,18 @@ pub fn install_panic_hook() {
     }));
 }
 
-/// Runs a job body, reporting failures the way YTsaurus expects.
+/// Runs the body of a job and reports its errors in the form that YTsaurus
+/// uses.
 ///
-/// Installs [`install_panic_hook`], runs `job`, and on error prints the whole
-/// error chain to stderr and exits with a non-zero status. YTsaurus decides
-/// whether a job succeeded from its exit code, and shows stderr in the
-/// operation UI, so this is the difference between a diagnosable failure and a
-/// job that just says "exit code 1".
+/// `run` installs [`install_panic_hook`] and runs `job`. On an error, `run`
+/// prints the `Display` text of the error to stderr and exits with a non-zero
+/// status.
+/// YTsaurus uses the exit code to find if a job failed, and shows stderr in
+/// the operation UI. As a result, the UI shows the cause of a failed job,
+/// and not only "exit code 1".
 ///
-/// Note that `job` is responsible for calling [`JobWriter::finish`]; buffered
-/// output that is never flushed is missing output.
+/// `job` must call [`JobWriter::finish`]. Buffered output that the writer does
+/// not flush does not go to the output table.
 pub fn run<F, E>(job: F) -> !
 where
     F: FnOnce() -> std::result::Result<(), E>,
@@ -138,17 +145,17 @@ where
     }
 }
 
-/// The variable YTsaurus sets in every job's environment.
+/// The variable that YTsaurus sets in the environment of each job.
 ///
-/// Verified on a cluster, not assumed: a job printed its environment and this
-/// was in it. The Go SDK's `mapreduce.InsideJob` tests the same variable.
+/// Observed on a cluster: a job printed its environment, and this variable
+/// was there. `mapreduce.InsideJob` of the Go SDK reads the same variable.
 const JOB_ID_ENV: &str = "YT_JOB_ID";
 
-/// Whether this process is running as a job on a cluster.
+/// Returns `true` if this process is a job on a cluster.
 ///
-/// This is what lets one binary be both the launcher and the job: the cluster
-/// starts the same executable with `YT_JOB_ID` set, so the program can tell
-/// which role it is playing.
+/// This function lets one binary be the launcher and also the job. The cluster
+/// starts the same executable file with `YT_JOB_ID` set, and thus the program
+/// can find which role it has.
 ///
 /// ```no_run
 /// fn main() {
@@ -165,19 +172,20 @@ pub fn is_inside_job() -> bool {
     inside_job(std::env::var_os(JOB_ID_ENV))
 }
 
-/// The job's ID, when running inside one.
+/// The ID of the job, when this process is a job.
 ///
-/// Worth putting in a log line: it is how a message on stderr is tied back to a
-/// job in the operation's UI.
+/// We recommend that you put the ID in a log line. The ID connects a message
+/// on stderr to a job in the operation UI.
 #[must_use]
 pub fn job_id() -> Option<String> {
     std::env::var(JOB_ID_ENV).ok().filter(|id| !id.is_empty())
 }
 
-/// Which job of its task this is, counting from zero.
+/// The job cookie: the number of this job in its task. The first job has zero.
 ///
-/// A map job rarely cares — its share of the work arrives on fd 0. A **vanilla**
-/// job has no input at all, so this is how it knows which part of the work is
+/// A job of a map operation does not usually use the job cookie, because its
+/// part of the work comes on file descriptor 0. A job of a vanilla operation
+/// has no input, and thus the job cookie tells it which part of the work is
 /// its own:
 ///
 /// ```no_run
@@ -185,17 +193,18 @@ pub fn job_id() -> Option<String> {
 /// // ... process the shard'th slice of whatever this operation is doing
 /// ```
 ///
-/// Stable across a restart: a job that fails and is retried comes back with the
-/// same cookie, which is what makes it usable as a shard number.
+/// The job cookie stays the same when a job starts again: a job that fails
+/// and gets a retry has the same job cookie. Thus you can use the job cookie
+/// as a shard number.
 #[must_use]
 pub fn job_cookie() -> Option<u64> {
     std::env::var("YT_JOB_COOKIE").ok()?.parse().ok()
 }
 
-/// Runs `job` if this process is a job, and returns otherwise.
+/// Runs `job` if this process is a job, and returns if it is not.
 ///
-/// Inside a job this behaves exactly like [`run`] and never returns; the
-/// process exits with the job's status. The whole one-binary pattern:
+/// In a job, this function does the same as [`run`] and does not return. The
+/// process exits with the status of the job. The full pattern for one binary:
 ///
 /// ```no_run
 /// use ytsaurus_job::{Event, JobReader, JobWriter};
@@ -226,8 +235,9 @@ where
     }
 }
 
-/// The decision itself, split out so it can be tested without touching the
-/// process environment — which is global, and in edition 2024 unsafe to write.
+/// The decision, as a function of its own. A test can call it and not change
+/// the environment of the process. That environment is global, and in edition
+/// 2024 a write to it is unsafe.
 fn inside_job(job_id: Option<std::ffi::OsString>) -> bool {
     job_id.is_some_and(|id| !id.is_empty())
 }
@@ -248,9 +258,9 @@ mod tests {
 
     #[test]
     fn an_empty_job_id_does_not_count() {
-        // `YT_JOB_ID=` in a shell is not a job. Treating it as one would run
-        // the job body on a developer's machine, reading their terminal as if
-        // it were an input stream.
+        // `YT_JOB_ID=` in a shell is not a job. If an empty ID is a job, the
+        // job body starts on the machine of a developer. The job body then
+        // reads the terminal of that developer as an input stream.
         assert!(!inside_job(Some(std::ffi::OsString::new())));
     }
 }

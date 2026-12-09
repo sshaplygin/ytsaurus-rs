@@ -1,8 +1,9 @@
-//! `sort_reduce`: sort a table, then reduce over it.
+//! `sort_reduce`: sorts a table, then reduces it.
 //!
-//! Once a table is sorted, a plain reduce runs over it directly, with no
-//! shuffle, and the sorted table can be reduced again. Checks that the sort
-//! records its key and that the reduce sums each word correctly.
+//! After a sort, a reduce operation runs on the table directly, with no
+//! shuffle, and more reduce operations can use the sorted table. The example
+//! makes sure that the sort records its key and that the reduce gives the
+//! correct sum for each word.
 //!
 //! ```sh
 //! export YT_PROXY=http://localhost:8000
@@ -10,8 +11,8 @@
 //! cargo run -p ytsaurus-client --example sort_reduce
 //! ```
 //!
-//! Reuses the `wordcount` worker's reduce phase: it sums `count` within each
-//! `word` group.
+//! The example uses the reduce phase of the `wordcount` worker, which adds
+//! `count` in each `word` group.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -20,13 +21,15 @@ use serde::{Deserialize, Serialize};
 use ytsaurus_client::{Client, ClientError, ReduceSpec, SortSpec, yson_build};
 use ytsaurus_yson::{YsonFormat, YsonValue};
 
-/// Where the demo keeps its tables.
+/// The location where the example keeps its tables.
 const BASE: &str = "//tmp/ytsaurus_rs_sort_reduce";
 
-/// The worker this launches, as produced by `scripts/build-worker.sh wordcount`.
+/// The worker that this example starts, as
+/// `scripts/build-worker.sh wordcount` makes it.
 const WORKER: &str = "target/x86_64-unknown-linux-musl/release-worker/wordcount";
 
-/// Deliberately out of order, and with each word split across several rows.
+/// By design, the rows are not in sequence, and each word is in more than
+/// one row.
 const INPUT: &[(&str, i64)] = &[
     ("delta", 1),
     ("alpha", 2),
@@ -77,8 +80,8 @@ fn run() -> Result<(), ClientError> {
     let id = client.start_sort(&sort)?;
     client.wait_for_operation(&id)?;
 
-    // The cluster records what a table is sorted by; a reduce refuses to start
-    // otherwise.
+    // The cluster records the sort key of a table. Without it, a reduce does
+    // not start.
     let sorted_by = client.get(&format!("{BASE}/sorted/@sorted_by"))?;
     check(
         &format!("the table is now sorted by {}", render(&sorted_by)),
@@ -104,7 +107,8 @@ fn run() -> Result<(), ClientError> {
     ));
 
     step("Checking the totals");
-    // Keyed by word: what each group came to is checked, not the order.
+    // A map with the word as the key: the check is on the total of each
+    // group, not on the sequence.
     let counts: BTreeMap<String, i64> = client
         .read_table_rows::<Total>(format!("{BASE}/counts"))?
         .into_iter()
@@ -145,7 +149,7 @@ fn render(value: &YsonValue) -> String {
     ytsaurus_yson::to_string(value, YsonFormat::Text).unwrap_or_default()
 }
 
-/// What the reduce should produce: the input summed per word.
+/// The result that the reduce must give: the sum of the input for each word.
 fn expected_totals() -> BTreeMap<String, i64> {
     let mut expected = BTreeMap::new();
     for (word, count) in INPUT {
@@ -154,7 +158,7 @@ fn expected_totals() -> BTreeMap<String, i64> {
     expected
 }
 
-/// Input rows, in the shape `wordcount reduce` consumes.
+/// The input rows, in the shape that `wordcount reduce` reads.
 fn input_rows() -> impl Iterator<Item = Row> {
     INPUT.iter().map(|(word, count)| Row {
         word: word.as_bytes(),
@@ -162,10 +166,10 @@ fn input_rows() -> impl Iterator<Item = Row> {
     })
 }
 
-/// A row of the input table: a word, and part of what it comes to.
+/// A row of the input table: a word, and a part of its total.
 ///
-/// `word` is bytes, as the worker reads it: a string column holds arbitrary
-/// bytes.
+/// `word` is bytes, as the worker reads it: a string column can contain all
+/// byte values.
 #[derive(Serialize)]
 struct Row {
     #[serde(with = "serde_bytes")]
@@ -173,9 +177,10 @@ struct Row {
     count: i64,
 }
 
-/// A row of the reduce's output: a word, and everything counted for it.
+/// A row of the output of the reduce: a word, and its total.
 ///
-/// A `String`, since these words came from `INPUT` and are compared by name.
+/// `word` is a `String`, because these words came from `INPUT` and the code
+/// compares them by name.
 #[derive(Deserialize)]
 struct Total {
     word: String,

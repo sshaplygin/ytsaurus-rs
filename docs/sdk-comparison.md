@@ -1,125 +1,141 @@
 # The three clients: C++, Go, and this one
 
-YTsaurus ships two official clients: the C++ MapReduce wrapper
-(`yt/cpp/mapreduce`), which jobs have historically been written against, and
-the newer Go SDK (`yt/go`), the only one with a published reference interface.
-A feature only the native C++ client (`yt/yt/client/api`, the RPC one used
-inside the cluster) has is marked *native*.
+YTsaurus has two official clients. The first is the C++ MapReduce wrapper
+(`yt/cpp/mapreduce`). It is the client that programmers usually wrote jobs
+with. The second is the Go SDK (`yt/go`), which is newer. It is the only
+client that has a published reference interface.
 
-This compares both against `ytsaurus-client` (and, for dynamic tables,
-`ytsaurus-api` and `ytsaurus-rpc`), to say what "production-ready" would mean
-here. [`go-parity.md`](go-parity.md) covers the Go SDK's twelve *examples*;
-this covers the API surface behind them. Everything below was read from
-source; where a claim could not be checked it says so.
+The mark *native* shows a function that only the native C++ client has. The
+native C++ client is `yt/yt/client/api`, the RPC client that the cluster uses
+internally.
+
+This document compares the two official clients with `ytsaurus-client`. For
+dynamic tables, it also compares them with `ytsaurus-api` and `ytsaurus-rpc`.
+The result tells what "production-ready" means for this project.
+[`go-parity.md`](go-parity.md) is about the twelve *examples* of the Go SDK.
+This document is about the API surface behind those examples. Each statement
+in this document comes from the source code or from a cited cluster result.
+A statement says so when a check of it was not possible.
 
 ## How C++ and Go differ
 
-Little in what they can do, a lot in how a job is written. Both cover nine
-operation types, dynamic tables, tablet transactions and administration.
+The two official clients can do almost the same things, but a programmer
+writes a job very differently in each. Each of the two has nine operation
+types, dynamic tables, tablet transactions and administration.
 
 - Row formats: C++ has five families (`TNode`, protobuf, YaMR, Skiff, and raw
-  at any `TFormat`); Go has YSON and Skiff. Protobuf is the only way a C++
-  program gets a schema from a type (`CreateTableSchema<T>()` reads the
-  descriptor); Go reflects over `yson` struct tags at run time.
-- Job code: both serialise the job object, C++ through `Y_SAVELOAD_JOB`, Go by
-  registering the struct with `gob` and encrypting it into the operation's
-  `SecureVault`, so a job carries its state from the launcher. The Rust client
-  ships a plain executable with argv and environment: its largest difference
-  from both.
-- The operation: C++ returns an `IOperationPtr` that owns the lifecycle
+  for each `TFormat`). Go has YSON and Skiff. In C++, a program gets a schema
+  from a type only through protobuf (`CreateTableSchema<T>()` reads the
+  descriptor). Go uses reflection on the `yson` struct tags at run time.
+- Job code: the two clients serialize the job object. C++ uses
+  `Y_SAVELOAD_JOB`. Go registers the struct with `gob` and encrypts the struct
+  into the `SecureVault` of the operation. As a result, a job gets its state
+  from the launcher. The Rust client sends a plain executable with argv and
+  environment. This is its largest difference from the two official clients.
+- The operation: C++ returns an `IOperationPtr` that has the lifecycle
   (`Watch`, `GetBriefState`, `GetFailedJobInfo`, `Suspend`, `UpdateParameters`,
-  `GetWebInterfaceUrl`). Go's `mapreduce.Operation` is `ID()` and `Wait()`;
-  the rest is on `yt.Client`.
+  `GetWebInterfaceUrl`). The `mapreduce.Operation` of Go has only `ID()` and
+  `Wait()`. The other methods are on `yt.Client`.
 
-`TrimRows`, `GetTabletInfos`, `ExplainQuery`, blob-table readers and a
-multi-threaded parallel reader (`library/parallel_io`) exist in C++ and not in
-Go. Neither is a superset.
+C++ has `TrimRows`, `GetTabletInfos`, `ExplainQuery`, blob-table readers and a
+multi-threaded parallel reader (`library/parallel_io`). Go does not have them.
+Not one of the two official clients is a superset of the other.
 
 ## Transport and configuration
 
 | | C++ | Go | Rust |
 | --- | --- | --- | --- |
-| Protocol | HTTP and RPC | HTTP and RPC | HTTP API v4; the RPC proxy for dynamic-table rows only (`create_rpc_client`, `rpc` feature, pre-release) |
-| Token lookup | `Token`, `TokenPath`, `~/.yt/token` | `YT_TOKEN`; a file only with `ReadTokenFromFile` | `YT_TOKEN`, `YT_TOKEN_PATH`, `~/.yt/token` |
-| Other credentials | TVM, service tickets, impersonation | 5 implementations, swappable per call | OAuth only |
+| Protocol | HTTP and RPC | HTTP and RPC | HTTP API v4. The RPC proxy for dynamic-table rows only (`create_rpc_client`, `rpc` feature, pre-release) |
+| Token lookup | `Token`, `TokenPath`, `~/.yt/token` | `YT_TOKEN`. A file only with `ReadTokenFromFile` | `YT_TOKEN`, `YT_TOKEN_PATH`, `~/.yt/token` |
+| Other credentials | TVM, service tickets, impersonation | 5 implementations, and the caller can change the implementation for each call | OAuth only |
 | TLS | `UseTLS` | `UseTLS` + caller CA bundle | `tls` feature: Mozilla roots, `YT_CA_BUNDLE`, or the OS store with `platform-verifier` |
-| Heavy-proxy routing | automatic (`THostManager`) | automatic, plus a 5-minute ban on failure | automatic, random per command, refreshed every minute, constrained by domain; see below |
-| Compression | configurable, off by default | zstd both ways | gzip inbound only |
+| Heavy-proxy routing | automatic (`THostManager`) | automatic, and a 5-minute ban on a proxy that does not operate correctly | automatic, random for each command, with a refresh each minute and a domain limit (refer to [Heavy proxies and in-job use](#heavy-proxies-and-in-job-use)) |
+| Compression | configurable, off by default | zstd in the two directions | gzip, inbound only |
 | Timeouts | connect and socket separately | 5 min light, none for heavy | one, 120 s by default, `Client::with_timeout` |
-| Response size cap | none; a non-2xx body is not read, `/hosts` is read whole | none; `/hosts` and a non-2xx body are read whole | 512 MiB decoded per response held in memory, 2xx or not, `/hosts` and the non-2xx body of a streaming read included; see [response size limits](protocol-reference.md#response-size-limits) |
-| Batching several commands | `CreateBatchRequest` → futures | `NewBatchRequest` → `BatchResponse[T]` | `BatchRequest` → `Vec<Result<…>>`; no per-part retry (C++ re-queues a retriable part); a split batch that stops reports the prefix it was answered for (C++ throws and loses it) |
+| Response size limit | none. The client does not read a non-2xx body, and it reads `/hosts` fully | none. The client reads `/hosts` and a non-2xx body fully | 512 MiB of decoded data for each response that the client keeps in memory, 2xx or not. The limit includes `/hosts` and the non-2xx body of a streaming read (refer to [response size limits](protocol-reference.md#response-size-limits)) |
+| More than one command in a batch | `CreateBatchRequest` → futures | `NewBatchRequest` → `BatchResponse[T]` | `BatchRequest` → `Vec<Result<…>>`. No retry for each part (C++ puts a retriable part in the queue again). A split batch that stops reports the prefix that got answers (C++ throws and does not keep the prefix) |
 | Retries | three policies by request class | interceptor chain | one policy × `Repeatable` |
 | Client logging | global `ILogger` | `Config.Logger`, structured | optional `tracing` feature, off by default |
 | Distributed tracing | `EnableClientTracing` | `TraceFn` + Jaeger and OTel adapters | `TraceContext` → `traceparent`, no dependency |
 
-All three send the same W3C `traceparent`, and the cluster records the span.
-Go's `ytjaeger` and `ytotel` adapters read it from an ambient
-`context.Context`; Rust has none, so it is passed to the client, and an
-OpenTelemetry application formats its current span into a `traceparent`.
+The three clients send the same W3C `traceparent`, and the cluster records the
+span. The `ytjaeger` and `ytotel` adapters of Go read the trace context from an
+ambient `context.Context`. Rust has no ambient context, so the caller gives
+the trace context to the client. An OpenTelemetry application formats its
+current span as a `traceparent`.
 
-Neither official client caps a response, so capping one at all, `/hosts` and a
-non-2xx body included, is a deliberate departure from both. Read at
-`ytsaurus/ytsaurus@b335ac7`: Go reads `/hosts` with
+The two official clients have no limit on the size of a response. Thus the
+limit of this client, which includes `/hosts` and a non-2xx body, is a
+deliberate difference from the two. The statements that follow come from the
+source at `ytsaurus/ytsaurus@b335ac7`. Go reads `/hosts` with
 [`io.ReadAll`](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/go/yt/internal/httpclient/client.go#L127)
-and a non-2xx body the same way in
+and reads a non-2xx body with the same function in
 [`unexpectedStatusCode`](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/go/yt/internal/httpclient/client.go#L311).
-C++ builds the error for anything but 200 and 202 in the
+C++ makes the error for each status code that is not 200 or 202 in the
 [`THttpResponse` constructor](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/cpp/mapreduce/http/http.cpp#L793)
-and checks it before any read; `/hosts` goes through
+and examines the error before each read. `/hosts` goes through
 [`GetResponse`](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/cpp/mapreduce/http/http.cpp#L1116),
-a `ReadAll`, in
+which is a `ReadAll`, in
 [`host_manager.cpp`](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/cpp/mapreduce/http/host_manager.cpp#L128).
 
 ### Heavy proxies and in-job use
 
-Both official clients pick a heavy proxy at random per command (`THostManager`
-with `RandomNumber`, Go's `ProxySet.PickRandom`); C++ refreshes `/hosts`
-lazily, Go in the background with a five-minute ban on a failing proxy. This
-client also picks at random, from the crate's id source (*unique, not
-unpredictable*), so with no new dependency. One line per difference, with the
-setting that changes it; the observations and reasons behind these heavy-proxy
-lines are in
-[protocol-reference.md](protocol-reference.md#where-a-heavy-command-goes):
+The two official clients select a heavy proxy at random for each command
+(`THostManager` with `RandomNumber`, `ProxySet.PickRandom` in Go). C++
+refreshes `/hosts` lazily. Go refreshes `/hosts` in the background and puts a
+five-minute ban on a proxy that does not operate correctly.
 
-- Refresh is lazy, as in C++, with no background thread, unlike Go: it runs on
-  the first heavy command that finds the list at least one refresh interval (a
-  minute by default) past its last fetch. A failed, empty or fully refused
-  refresh keeps the pool in hand and waits another interval:
+This client also selects at random. It uses the ID source of the crate
+(*unique, not unpredictable*), so no new dependency is necessary. The
+observations and the causes for the items in the list are in
+[protocol-reference.md](protocol-reference.md#where-a-heavy-command-goes).
+Each item gives one difference and the setting that changes it:
+
+- The refresh is lazy, as in C++, and has no background thread, which is
+  different from Go. The refresh occurs on the first heavy command that comes
+  one refresh interval or more after the client last got the list (one minute
+  by default). A refresh can give an error, an empty list, or a list that the
+  client fully refuses. Then the client keeps its pool and waits for one more
+  interval: `Client::with_host_list_refresh_interval`.
+- The client removes a host from the pool when the host is the cause of an
+  error, which includes a rejected certificate. The host comes back at the
+  first correct refresh that has the host in its list. Thus the host is out
+  for a maximum of one interval and the wait for the subsequent heavy command.
+  This maximum applies while the cluster continues to list the host and the
+  refreshes are correct. Go puts a ban of five minutes on a host. A host that
+  stays defective causes an error in one command for each interval:
   `Client::with_host_list_refresh_interval`.
-- A host whose failure is attributable to it, a rejected certificate included,
-  is dropped from the pool and returns at the first successful refresh that
-  lists it. While the cluster keeps listing it and refreshes succeed, it is
-  out for at most one interval plus the wait for the next heavy command,
-  where Go bans for five minutes; a persistently bad host costs one failed
-  command per interval: `Client::with_host_list_refresh_interval`.
-- An empty pool falls back to the configured address for ten seconds before
-  `/hosts` is asked again: `Client::with_hosts_retry_after`.
-- A discovered name is used only within the configured address's domain, with
-  its scheme and port; neither official client filters:
+- When the pool is empty, the client uses the configured address for ten
+  seconds before it asks `/hosts` again: `Client::with_hosts_retry_after`.
+- The client uses a discovered name only if the name is in the domain of the
+  configured address. It uses the scheme and port of that address. The
+  two official clients do not filter the names:
   `Client::with_heavy_proxies_anywhere(true)` (no filter),
   `Client::with_heavy_proxies_under([…])` (add domains),
-  `Client::with_heavy_proxies_in([…])` (only the names listed).
+  `Client::with_heavy_proxies_in([…])` (only the names in the list).
 
-Inside a job:
+In a job:
 
-- Requests are allowed. Go refuses them unless `AllowRequestsFromJob` is set,
-  to keep a hundred thousand jobs from reaching the master at once; the
-  one-binary launcher-and-worker pattern needs them: no setting.
-- Retry logging mutes itself (`YT_JOB_ID`): no setting.
+- Requests are permitted. Go refuses requests unless the caller sets
+  `AllowRequestsFromJob`. This prevents requests from a hundred thousand jobs
+  to the master at the same time. The pattern of one binary that is launcher
+  and worker must send requests. There is no setting.
+- The retry logging stops itself (`YT_JOB_ID`). There is no setting.
 
-Logging is thinner: a span per attempt and an event per retry, where the
-official clients log request bodies, proxy choices and connection lifecycles.
+This client logs less than the official clients: one span each time that it
+tries a request, and one event for each retry. The official clients log
+request bodies, proxy selections and connection lifecycles.
 
 ## Cypress and paths
 
 | | C++ | Go | Rust |
 | --- | --- | --- | --- |
 | Core verbs | 11 | 11 | 9 |
-| `SetNode` on any node | yes | yes | attributes only (`set_attribute`) |
+| `SetNode` on all nodes | yes | yes | attributes only (`set_attribute`) |
 | `MultisetAttributes` | yes | yes | no |
 | `CreateObject` (accounts, users) | yes | yes | no |
 | Path: `append` | yes | yes | yes: `TablePath::new(p).append()` |
-| Path: columns, ranges, key bounds | `TRichYPath` | `ypath.Rich` | yes: `TablePath::columns` / `::range`, `RowRange`, `Key`; a *write* with a read selection is refused locally, because the cluster silently ignores it there |
+| Path: columns, ranges, key bounds | `TRichYPath` | `ypath.Rich` | yes: `TablePath::columns` / `::range`, `RowRange`, `Key`. The client refuses a *write* with a read selection locally, because the cluster ignores the selection in a write and gives no error |
 | Dynamic value | `TNode` | `yson.RawValue` | `YsonValue` |
 | Read a node into a native type | protobuf/`TNode` | `GetNode(&out)` | `get_as::<T>()` |
 
@@ -127,194 +143,229 @@ official clients log request bodies, proxy choices and connection lifecycles.
 
 | | C++ | Go | Rust |
 | --- | --- | --- | --- |
-| Row formats | 5: TNode, protobuf, Skiff, YaMR, raw | 2: YSON, Skiff | binary YSON by default; text YSON and dynamic Skiff (pre-release) through `DataFormat` |
+| Row formats | 5: TNode, protobuf, Skiff, YaMR, raw | 2: YSON, Skiff | binary YSON by default. Text YSON and dynamic Skiff (pre-release) through `DataFormat` |
 | Schema from a native type | protobuf descriptors | reflection at run time | `#[derive(TableRow)]`, at compile time |
-| Schema validated before sending | no | no | `TableSchema::validate()` |
-| Whole table as typed rows in one call | no, loop a reader | no, loop a reader | `read_table_rows` / `write_table_rows` |
-| Streaming row cursor | `TTableReader<T>` | `TableReader.Next/Scan` | `read_table_streaming`, read with `ytsaurus-job`'s reader |
-| Read a file back | `CreateFileReader` | `ReadFile` | `read_file`, and `read_file_streaming` for one that does not fit |
+| Validation of the schema before the request | no | no | `TableSchema::validate()` |
+| Full table as typed rows in one call | no, a loop on a reader | no, a loop on a reader | `read_table_rows` / `write_table_rows` |
+| Streaming row cursor | `TTableReader<T>` | `TableReader.Next/Scan` | `read_table_streaming`, read with the reader of `ytsaurus-job` |
+| Read a file back | `CreateFileReader` | `ReadFile` | `read_file`, and `read_file_streaming` for a file that does not fit |
 | Partitioned reads | `GetTablePartitions` | `PartitionTables` | no |
 | Parallel reader | `library/parallel_io` | no | no |
 | Blob tables | `CreateBlobTableReader` | no | no |
-| Retries inside a table write | yes, resumable upload | yes, own transaction and 512 MB batches | no: one attempt |
-| Table created from the first row | `InferSchema` option | the default | no: `create_table` first |
+| Retries in a table write | yes, resumable upload | yes, own transaction and 512 MB batches | no: the client sends one time |
+| Table made from the first row | `InferSchema` option | the default | no: `create_table` first |
 
 Binary YSON stays the default format (refer to
-[`benchmarking.md`](benchmarking.md#the-verdict)). Protobuf rows are not
-implemented.
+[`benchmarking.md`](benchmarking.md#the-verdict)). This project does not
+implement protobuf rows.
 
-An entity with attributes, `<a=1>#`, read into an `Option<T>` is `None` for
-every `T`, as C++ reads it into `std::optional<T>`
+When the client reads an entity with attributes, `<a=1>#`, into an
+`Option<T>`, the result is `None` for each `T`. C++ reads the entity into
+`std::optional<T>` with the same result
 ([tree](https://github.com/ytsaurus/ytsaurus/blob/fc29a9591b9325a0c86035a43ecbb17dfe5ad414/yt/yt/core/ytree/serialize-inl.h#L633-L643),
 [pull parser](https://github.com/ytsaurus/ytsaurus/blob/fc29a9591b9325a0c86035a43ecbb17dfe5ad414/yt/yt/core/yson/pull_parser_deserialize-inl.h#L197-L203)).
-Go makes a `*T` nil only for a bare `#`, so a struct with `,attr` fields reads
-`<A=12>#` as a value with `A` set
+Go makes a `*T` nil only for a bare `#`. Thus a struct with `,attr` fields
+reads `<A=12>#` as a value in which `A` is set
 ([`decodeReflectPtr`](https://github.com/ytsaurus/ytsaurus/blob/fc29a9591b9325a0c86035a43ecbb17dfe5ad414/yt/go/yson/reflect.go#L329-L344),
 [`TestUnmarshalEntity`](https://github.com/ytsaurus/ytsaurus/blob/fc29a9591b9325a0c86035a43ecbb17dfe5ad414/yt/go/yson/unmarshal_test.go#L115-L131)).
-This client follows C++; an entity's attributes are read through a plain
-`YsonValue`. A newtype struct is written and read as its inner value, as
-C++'s `TStrongTypedef` and Go's named types are.
+This client does the same as C++, and a plain `YsonValue` reads the attributes
+of an entity. The client writes and reads a newtype struct as its inner value,
+as C++ does for `TStrongTypedef` and Go does for named types.
 
 ## Operations and the job model
 
 | | C++ | Go | Rust |
 | --- | --- | --- | --- |
-| Operation types | 9 | 9 | 9, spec builders for 8 |
-| What you get back | `IOperationPtr`, 12+ methods | thin `Operation`: `ID`, `Wait` | a `String` id, and an `Operation` handle over it |
-| Suspend / resume / complete | yes | yes | yes, with idempotency measured per command |
-| Update parameters while running | yes | yes | yes |
-| List operations, look up by alias | yes | yes | yes |
-| Reattach to another process's operation | `AttachOperation` | `Track(id)` | `attach_operation(id)` |
-| Abort | yes | yes | yes, documented as not idempotent |
-| One job by id, and its input | yes | yes | yes: `get_job`, `get_job_input` |
-| How job code reaches the node | `Y_SAVELOAD_JOB` | `gob` + `SecureVault` | argv and environment |
-| Binary upload | automatic | automatic, md5-cached | manual, md5-cached |
-| Failure explains itself with stderr | yes | only when the message matches | always, up to 3 jobs |
+| Operation types | 9 | 9 | 9, specification builders for 8 |
+| What the caller gets | `IOperationPtr`, 12+ methods | small `Operation`: `ID`, `Wait` | a `String` ID, and an `Operation` handle for it |
+| Suspend / resume / complete | yes | yes | yes, with measured idempotency for each command |
+| Update of parameters during the operation | yes | yes | yes |
+| List of operations, lookup by alias | yes | yes | yes |
+| Attach again to the operation of a different process | `AttachOperation` | `Track(id)` | `attach_operation(id)` |
+| Abort | yes | yes | yes, and the documentation says that it is not idempotent |
+| One job by ID, and its input | yes | yes | yes: `get_job`, `get_job_input` |
+| How job code gets to the node | `Y_SAVELOAD_JOB` | `gob` + `SecureVault` | argv and environment |
+| Binary upload | automatic | automatic, with an md5 cache | manual, with an md5 cache |
+| Operation error shows the cause with stderr | yes | only when the message agrees with a string | always, a maximum of 3 jobs |
 | Custom job statistics | yes | no | yes |
 
-`OperationType` names all nine; eight have builders, including `MergeSpec`,
-`EraseSpec` and `RemoteCopySpec`. `join_reduce` has none: the current
-documentation no longer lists it under `start_operation` and describes the work
-as a reduce with `join_by` and `enable_key_guarantee=%false`, which
-`ReduceSpec::with_raw` builds.
+`OperationType` has a name for each of the nine types. Eight types have
+builders, and `MergeSpec`, `EraseSpec` and `RemoteCopySpec` are three of the
+builders. `join_reduce` has no builder. The current documentation does not
+list `join_reduce` in `start_operation`. It gives the work as a reduce
+operation with `join_by` and `enable_key_guarantee=%false`, and
+`ReduceSpec::with_raw` builds that specification.
 
-Which of these may be repeated was measured on a cluster: a second suspend is
-accepted, so suspend is retried; a second resume is refused with code 201, and
-a second complete or abort is answered `No such operation`, so those are sent
-once.
+A measurement on a cluster showed which of these commands the client can send
+again. The cluster accepts a second suspend, so the client tries suspend
+again. The cluster refuses a second resume with code 201. The cluster answers
+a second complete or abort with `No such operation`. Thus the client sends
+resume, complete and abort one time only.
 
 ## Transactions and locks
 
 | | C++ | Go | Rust |
 | --- | --- | --- | --- |
 | Timeout / ping period | 120 s / 5 s | 15 s / 3 s | 30 s / timeout ÷ 3 |
-| Handle doubles as a client | `ITransaction : IClientBase` | `Tx` embeds the interfaces | `Deref<Target = Client>` |
-| Attach to one started elsewhere | yes, fully | yes | yes: `attach_transaction`, pinging included |
-| `Detach`: stop pinging, leave it alive | yes | partial | yes; dropping an *attached* handle detaches too |
-| Learn it was lost without a command | no | `Tx.Finished()` channel | `is_lost()`, polled, or `ping()` |
-| Prerequisite transaction ids | yes | yes | no |
+| Handle is also a client | `ITransaction : IClientBase` | `Tx` embeds the interfaces | `Deref<Target = Client>` |
+| Attach to a transaction that started in a different place | yes, fully | yes | yes: `attach_transaction`, with pings |
+| `Detach`: stop the pings, keep the transaction alive | yes | partial | yes. The drop of an *attached* handle also detaches |
+| Find without a command that the transaction is not alive | no | `Tx.Finished()` channel | `is_lost()`, with a poll, or `ping()` |
+| Prerequisite transaction IDs | yes | yes | no |
 | Wait for a waitable lock | `GetAcquiredFuture()` | no helper | yes, with a mandatory deadline |
 | Unlock | yes | yes | no |
-| Child-key / attribute locks | yes | yes | no: whole-node only |
-| Dynamic-table rows on the handle | no: `IClient` only | no: `TabletTx` only | refused before sending, over HTTP |
+| Child-key / attribute locks | yes | yes | no: full node only |
+| Dynamic-table rows on the handle | no: `IClient` only | no: `TabletTx` only | through HTTP, the client refuses the request before it sends the request |
 
-`Transaction::detach` stops the keep-alive and leaves the transaction running;
-`attach_transaction` turns the id into a pinging handle elsewhere, reading the
-interval from `#<id>/@timeout`; `ping_transaction`, `commit_transaction` and
-`abort_transaction` work from the id alone. `Drop` follows the C++ destructor:
-a handle this process *started* aborts, which makes `?` safe inside a
-transaction; an *attached* one detaches. Go's
-`AttachTx(id, {AutoPingable: false})` maps onto `with_transaction` plus the
-by-id commands.
+`Transaction::detach` stops the keep-alive pings, and the transaction
+continues. In a different place, `attach_transaction` makes a handle that
+pings from the ID, and it reads the interval from `#<id>/@timeout`.
+`ping_transaction`, `commit_transaction` and `abort_transaction` operate with
+only the ID.
 
-- `attach_transaction` always pings, and pings once before returning, which
-  neither official client does: no setting
-  ([why](protocol-reference.md#handing-a-transaction-to-another-process)).
-- `start_transaction` counts its first ping from when the start was sent, and
-  pings before returning when the start took a ping interval or more, as a
-  retried start can. Neither official client does: C++ pings at a random point
-  within its 5 s interval against a 120 s timeout, Go one 3 s period after
-  `BeginTx` against 15 s. Ours pings every third of the timeout, so a retried
-  start eats a larger share of it: no setting
-  ([why](protocol-reference.md#transactions)).
-- Go's `Tx.Finished()` is pushed; `Transaction::is_lost` is polled: no setting.
-- Neither official client has lookup, select, insert or delete rows on a master
-  transaction: C++ declares them on
+`Drop` does the same as the C++ destructor. A handle that this process
+*started* aborts the transaction, and thus `?` is safe in a transaction. An
+*attached* handle detaches. `AttachTx(id, {AutoPingable: false})` of Go is
+equivalent to `with_transaction` and the commands that use the ID.
+
+- `attach_transaction` always pings, and it pings one time before it returns.
+  The two official clients do not do this. There is no setting
+  ([cause](protocol-reference.md#handing-a-transaction-to-another-process)).
+- `start_transaction` counts the time to its first ping from the time when
+  the client sent the start. It pings before it returns when the start
+  continued for one ping interval or more, which can occur when the client
+  tries the start again. The two official clients do not do this. C++ pings
+  at a random point in its 5 s interval, with a 120 s timeout. Go pings one
+  3 s period after `BeginTx`, with a 15 s timeout. This client pings at
+  intervals of one third of the timeout. Thus a start that the client tries
+  again uses a larger part of the timeout. There is no setting
+  ([cause](protocol-reference.md#transactions)).
+- Go pushes the event through `Tx.Finished()`. The caller polls
+  `Transaction::is_lost`. There is no setting.
+- The two official clients do not have lookup, select, insert or delete of
+  rows on a master transaction. C++ declares these commands on
   [`IClient`](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/cpp/mapreduce/interface/client.h#L280),
-  not on `ITransaction`, and Go's
+  not on `ITransaction`, and the
   [`Tx`](https://github.com/ytsaurus/ytsaurus/blob/b335ac71193e69d9e943a4d8d7dc971121331e8c/yt/go/yt/interface.go#L1344)
-  has no `TabletClient`. A `Transaction` derefs to `Client`, so the HTTP client
-  refuses them at run time instead; the proxy would answer 11000
-  ([why](protocol-reference.md#dynamic-tables-over-http)).
+  of Go has no `TabletClient`. A `Transaction` dereferences to `Client`, so
+  the HTTP client refuses these commands at run time. The proxy answers 11000
+  to a command of this type
+  ([cause](protocol-reference.md#dynamic-tables-over-http)).
 
 ## Dynamic tables, administration, the rest
 
-Dynamic-table rows are narrow and pre-release
-([rpc-compatibility.md](rpc-compatibility.md)); the rest is absent. Non-goals:
-[AGENTS.md](../AGENTS.md#non-goals).
+The scope of the dynamic-table rows is small, and they are pre-release
+([rpc-compatibility.md](rpc-compatibility.md)). This client does not have the
+other items. The non-goals are in [AGENTS.md](../AGENTS.md#non-goals).
 
 | | C++ | Go | Rust |
 | --- | --- | --- | --- |
-| Lookup, select, insert, delete | yes | yes | yes, pre-release: `ytsaurus_api::TableClient` over HTTP (`create_client`) or RPC (`create_rpc_client`) |
-| Mount, unmount | yes | yes | no; `raw_command` reaches them untyped |
-| Tablet transactions | native | yes, first class | RPC only; over HTTP, `Error::Unsupported` |
-| An `any` column read back | two libraries: `yt/cpp/mapreduce` reads rows over HTTP only, as `TNode` scalars (its RPC client throws "not supported yet via RPC client", `rpc_client/raw_client.cpp:1228-1258`); `yt/yt/client` over RPC returns the stored `EValueType::Any` | `yson.Unmarshal` on the stored bytes (`yt/go/wire/decode.go:275-276`; both cited at `b335ac71193e69d9e943a4d8d7dc971121331e8c`) | one mapping for both transports, `Value::from_yson`: a stored scalar reads as the scalar, a list or a map as binary YSON with sorted keys ([why](protocol-reference.md#any-columns)) |
-| A scalar written to an `any` column | `yt/yt/client` over RPC sends rows as built (`api/rpc_proxy/transaction_impl.cpp:414-538`): the caller picks `Any` (`MakeUnversionedAnyValue`), and a typed scalar gets 307. The driver, behind the HTTP proxy or over an RPC connection (its mount cache asks `GetTableMountInfo`, `api/rpc_proxy/table_mount_cache.cpp:47`), wraps the scalar ([how](protocol-reference.md#any-columns)) | the Go type decides: a field of type `any`, a map, a struct or a slice other than `[]byte` goes as `Any`; a `string`, `[]byte` or `int64` field, and every scalar in a map row, goes typed and gets 307 (`yt/go/wire/encode.go:323-325, 339-398`). `GetTableMountInfo` only builds the lock mask of `LockRows` (`yt/go/yt/internal/rpcclient/encoder.go:751-762`; all cited at `b335ac71193e69d9e943a4d8d7dc971121331e8c`) | as the C++ and Go RPC clients: typed over RPC, so a scalar bound for an `any` column goes as `Value::Any(value.to_yson()?)`; over HTTP the proxy wraps it ([`any` columns](protocol-reference.md#any-columns)) |
-| Write options outside a transaction | the wrapper sends `update`, `aggregate`, `atomicity`, `durability`, `require_sync_replica` and `lock_type` for `insert_rows`, and `atomicity`, `durability` and `require_sync_replica` for `delete_rows`, each only when set (`yt/cpp/mapreduce/http_client/rpc_parameters_serialization.cpp:701-743`); over RPC the wrapper throws "not supported yet via RPC client" | `InsertRowsOptions` has `Atomicity`, `Update`, `Aggregate`, `RequireSyncReplica`; `DeleteRowsOptions` only `RequireSyncReplica`. The RPC client starts the implicit transaction with no options and sends neither `Update` nor `Atomicity` (`yt/go/yt/internal/rpcclient/client.go:717, 755`, `encoder.go:1122-1131`) | `InsertOptions` (`update`, `atomicity`) and `DeleteOptions` (`atomicity`) on both transports: HTTP sends them when set, RPC starts its implicit transaction with the atomicity |
+| Lookup, select, insert, delete | yes | yes | yes, pre-release: `ytsaurus_api::TableClient` through HTTP (`create_client`) or RPC (`create_rpc_client`) |
+| Mount, unmount | yes | yes | no. They are available through `raw_command`, without types |
+| Tablet transactions | native | yes, first class | RPC only. Through HTTP, `Error::Unsupported` |
+| An `any` column read back | two libraries. `yt/cpp/mapreduce` reads rows through HTTP only, as `TNode` scalars (its RPC client throws "not supported yet via RPC client", `rpc_client/raw_client.cpp:1228-1258`). `yt/yt/client` through RPC returns the stored `EValueType::Any` | `yson.Unmarshal` on the stored bytes (`yt/go/wire/decode.go:275-276`). The C++ and Go citations are at `b335ac71193e69d9e943a4d8d7dc971121331e8c` | one mapping for the two transports, `Value::from_yson`. A stored scalar reads as the scalar. A list or a map reads as binary YSON with sorted keys ([cause](protocol-reference.md#any-columns)) |
+| A scalar written to an `any` column | `yt/yt/client` through RPC sends rows as the caller built them (`api/rpc_proxy/transaction_impl.cpp:414-538`). The caller selects `Any` (`MakeUnversionedAnyValue`), and a typed scalar gets 307. The driver wraps the scalar ([how](protocol-reference.md#any-columns)). The driver is behind the HTTP proxy or on an RPC connection (its mount cache asks `GetTableMountInfo`, `api/rpc_proxy/table_mount_cache.cpp:47`) | the Go type decides. A field of type `any`, a map, a struct or a slice that is not `[]byte` goes as `Any`. A `string`, `[]byte` or `int64` field, and each scalar in a map row, goes typed and gets 307 (`yt/go/wire/encode.go:323-325, 339-398`). `GetTableMountInfo` only builds the lock mask of `LockRows` (`yt/go/yt/internal/rpcclient/encoder.go:751-762`). All these citations are at `b335ac71193e69d9e943a4d8d7dc971121331e8c` | as the C++ and Go RPC clients do: typed through RPC. Thus the caller sends a scalar for an `any` column as `Value::Any(value.to_yson()?)`. Through HTTP, the proxy wraps the scalar ([`any` columns](protocol-reference.md#any-columns)) |
+| Write options without a transaction | the wrapper sends `update`, `aggregate`, `atomicity`, `durability`, `require_sync_replica` and `lock_type` for `insert_rows`. It sends `atomicity`, `durability` and `require_sync_replica` for `delete_rows`. It sends each option only when the caller sets the option (`yt/cpp/mapreduce/http_client/rpc_parameters_serialization.cpp:701-743`). Through RPC, the wrapper throws "not supported yet via RPC client" | `InsertRowsOptions` has `Atomicity`, `Update`, `Aggregate`, `RequireSyncReplica`. `DeleteRowsOptions` has only `RequireSyncReplica`. The RPC client starts the implicit transaction with no options and does not send `Update` or `Atomicity` (`yt/go/yt/internal/rpcclient/client.go:717, 755`, `encoder.go:1122-1131`) | `InsertOptions` (`update`, `atomicity`) and `DeleteOptions` (`atomicity`) on the two transports. HTTP sends them when the caller sets them. RPC starts its implicit transaction with the atomicity |
 | Atomicity of a tablet transaction | `TTransactionStartOptions::Atomicity` | `StartTabletTxOptions.Atomicity` | `StartTransactionOptions::with_atomicity` |
-| `select_rows` output limit | `OutputRowLimit`; `FailOnIncompleteResult`, default `true` (`yt/cpp/mapreduce/interface/client_method_options.h:1190-1202`) | `OutputRowLimit`; `FailOnIncompleteResult`, sent only when set | `SelectOptions::output_row_limit`; `fail_on_incomplete_result`, sent only when set. The `incomplete_input` and `incomplete_output` statistics that report a cut are not returned. What each setting does is [observed](protocol-reference.md#partial-rows-atomicity-and-the-select-limit) |
+| `select_rows` output limit | `OutputRowLimit`. `FailOnIncompleteResult`, default `true` (`yt/cpp/mapreduce/interface/client_method_options.h:1190-1202`) | `OutputRowLimit`. `FailOnIncompleteResult`, which the client sends only when the caller sets it | `SelectOptions::output_row_limit`. `fail_on_incomplete_result`, which the client sends only when the caller sets it. The client does not return the `incomplete_input` and `incomplete_output` statistics, which report an incomplete result. The effect of each setting is in the [observations](protocol-reference.md#partial-rows-atomicity-and-the-select-limit) |
 | Wait for a tablet state | no | `migrate.MountAndWait` | no |
 | Queues and consumers | native | yes | non-goal |
-| Query Tracker | native | yes | non-goal; reachable through `raw_command`, see below |
+| Query Tracker | native | yes | non-goal. Available through `raw_command` (refer to [Query Tracker through `raw_command`](#query-tracker-through-raw_command)) |
 | `WhoAmI`, `CheckPermission` | yes | yes | no |
 | Maintenance, users, tokens | native | yes | non-goal |
-| Test fixture | `TTestFixture` | `yttest`, dockertest | a shell script and self-checking examples |
-| Code generation | protobuf row classes | `yt-gen-client` emits ~8 000 lines | `#[derive(TableRow)]` |
+| Test fixture | `TTestFixture` | `yttest`, dockertest | a shell script and examples that do their own checks |
+| Code generation | protobuf row classes | `yt-gen-client` writes ~8 000 lines | `#[derive(TableRow)]` |
 
-Two write rules are this client's own, a deviation from both references:
+Two write rules are only in this client, and they are a deviation from the two
+references:
 
-- `atomicity` on a write inside a `TableTransaction` is refused with
-  `Error::Local`. The driver ignores it under a `transaction_id`
+- The client refuses `atomicity` on a write in a `TableTransaction` with
+  `Error::Local`. The driver ignores `atomicity` when the request has a
+  `transaction_id`
   ([protocol reference](protocol-reference.md#partial-rows-atomicity-and-the-select-limit)),
-  and the Go RPC client ignores it everywhere; a value that is either ignored
-  or a repeat of the transaction's own is refused rather than passed over.
-- `update = Some(false)` is refused over RPC with `Error::Unsupported`. The
-  native `TModifyRowsOptions` has no such option
-  (`yt/yt/client/api/dynamic_table_transaction.h:79-117`) and Go's RPC client
-  drops `Update`, so both send a partial row as given and the stored values of
-  the left-out columns stay
-  ([divergences](rpc-compatibility.md#deliberate-divergences)).
+  and the Go RPC client ignores it in all conditions. Such a value has no
+  effect, or it is the same as the value of the transaction. Thus the client
+  refuses the value and does not ignore it.
+- Through RPC, the client refuses `update = Some(false)` with
+  `Error::Unsupported`. The native `TModifyRowsOptions` does not have this
+  option (`yt/yt/client/api/dynamic_table_transaction.h:79-117`), and the RPC
+  client of Go discards `Update`. Thus the two send a partial row as the
+  caller gave it. The columns that are not in the row keep their stored
+  values ([divergences](rpc-compatibility.md#deliberate-divergences)).
 
-Sources in this section are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`.
+The sources in this section are at `b335ac71193e69d9e943a4d8d7dc971121331e8c`.
 
 ### Query Tracker through `raw_command`
 
-Query Tracker is a non-goal and no method models it, but
-`crates/ytsaurus-client/examples/yql_smoke.rs` drives it end to end through
-`Client::raw_command` on a local cluster: `start_query` (POST,
-`Repeatable::Never`), `get_query` (GET, `Freely`), `abort_query` on a timeout.
-YQL titles each operation `YQL operation (<query id> by <user>)`, so
-`Client::list_operations` with `OperationFilter::with_substring` finds what a
-query spawned. A raw caller supplies a terminal-state predicate separate from
-"the wait ran out" (conflating them reports a completed query as a failure),
-a poll interval and a timeout, and uses `error_summary` from the crate root to
-report the cause at the bottom of the error tree. The Go example reads Query
-Tracker's state from dynamic tables; this path uses ordinary HTTP commands.
+Query Tracker is a non-goal, and this client has no method that models it. But
+`crates/ytsaurus-client/examples/yql_smoke.rs` uses Query Tracker from start
+to end through `Client::raw_command` on a local cluster. The example sends
+`start_query` (POST, `Repeatable::Never`), `get_query` (GET, `Freely`), and
+`abort_query` on a timeout. YQL gives each operation the title
+`YQL operation (<query id> by <user>)`. Thus `Client::list_operations` with
+`OperationFilter::with_substring` finds the operations that a query started.
+
+A caller of `raw_command` supplies a predicate for the terminal state, a poll
+interval and a timeout. The predicate is different from "the wait ran out". If
+the caller does not keep the two apart, the caller reports a completed query
+as an error. The caller uses `error_summary` from the crate root to report the
+cause at the bottom of the error tree. The Go example reads the state of Query
+Tracker from dynamic tables. This path uses usual HTTP commands.
 
 ## Where this client sits
 
-Roughly a quarter of `yt.Client`'s ~101 methods, not the quarter either
-library would pick. Better than both:
+This client has approximately one quarter of the ~101 methods of `yt.Client`.
+This quarter is not the quarter that the C++ library or the Go library gives
+priority to. These items are better than in the two official clients:
 
-- the schema comes off the type at compile time;
-- the schema is validated before the request is sent, turning cluster error 314
-  into one sentence naming the column;
-- a failed operation always explains itself with its jobs' stderr, where Go
-  does it only when the error message happens to match a string;
-- typed whole-table I/O in one call, which neither has.
+- The schema comes from the type at compile time.
+- The client validates the schema before it sends the request. Cluster error
+  314 becomes one sentence that names the column.
+- An operation that stops with an error always shows the cause with the
+  stderr of its jobs. Go does this only when the error message agrees with a
+  string.
+- One call does typed I/O for a full table. The two official clients do not
+  have this.
 
-The six gaps a production deployment needed are built: logging and tracing (a
-`traceparent`, and the optional `tracing` feature); the operation object and
-lifecycle; read-side `TablePath::columns` / `::range`; `read_file` and its
-streaming half; batch requests (`BatchRequest`, `Client::execute_batch`,
-per-part `Result`s, the C++ client's `Concurrency` and `BatchPartMaxSize`
-options); and transaction `Detach` with attach and the by-id commands.
+Six items were necessary for a production deployment, and this client did not
+have them. The six items are built:
 
-`Client::raw_command`, with `raw_command_streaming` and `raw_command_upload`
-for heavy shapes, sends any command this crate does not model, so each
-remaining gap is ergonomics, not capability. It sends once unless the caller
-classifies the command, and refuses a command name that would change the
-request URL; `cargo run -p ytsaurus-client --example raw` reads a file through
-it. Whether either official client has such a door was not checked.
+- Logging and tracing (a `traceparent`, and the optional `tracing` feature).
+- The operation object and its lifecycle.
+- `TablePath::columns` / `::range` for reads.
+- `read_file` and its streaming form.
+- Batch requests (`BatchRequest`, `Client::execute_batch`, a `Result` for
+  each part, the `Concurrency` and `BatchPartMaxSize` options of the C++
+  client).
+- `Detach` for a transaction, with attach and the commands that use the ID.
+
+`Client::raw_command` sends each command that this crate does not model.
+`raw_command_streaming` and `raw_command_upload` do the same for heavy shapes.
+Thus each item that stays absent is a problem of ergonomics, not of
+capability. `Client::raw_command` sends a command one time unless the caller
+classifies the command, and it refuses a command name that changes the request
+URL. `cargo run -p ytsaurus-client --example raw` reads a file through
+`Client::raw_command`. This document did not examine if one of the two
+official clients has an equivalent method.
 
 ## What was not verified
 
-- Nothing was run against a cluster for this document; the Rust column is source
-  plus its own doc comments, several of which cite cluster-observed errors.
-- C++ was read from `interface/{client,operation,io,cypress,config}.h` and
-  `yt/yt/client/api/client_common.h`: headers, not implementations.
-- Go was read from `yt/go/yt/interface.go`, `config.go`, the retry interceptors
-  and `mapreduce/registry.go`. Its RPC client was not examined, so a capability
-  reachable only over RPC and not declared in `interface.go` is outside this.
-- Method counts for C++ include overloads and are not comparable to Go's verb
-  count as a number.
+- This document reports two results from a cluster. The first is the
+  measurement of a second suspend, resume, complete and abort
+  ([Operations and the job model](#operations-and-the-job-model)). The second
+  is the example `yql_smoke.rs`, which operates on a local cluster. For the
+  other statements, no test ran on a cluster. The Rust column comes from the
+  source and its doc comments. Some of the doc comments cite errors that a
+  cluster gave.
+- The C++ facts come from `interface/{client,operation,io,cypress,config}.h`
+  and `yt/yt/client/api/client_common.h`. These files are headers, not
+  implementations. Where the text cites a different file, the statement comes
+  from the lines of that citation.
+- The Go facts come from `yt/go/yt/interface.go`, `config.go`, the retry
+  interceptors and `mapreduce/registry.go`, and from the lines that the text
+  cites. In the RPC client of Go, this document examined only the cited lines
+  of `yt/go/yt/internal/rpcclient/client.go` and `encoder.go`. Thus a
+  capability that is available only through RPC, and that `interface.go` does
+  not declare, is not in this document.
+- The method counts for C++ include overloads. Thus it is not correct to
+  compare them as numbers with the verb count of Go.

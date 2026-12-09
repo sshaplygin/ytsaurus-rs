@@ -1,33 +1,34 @@
-//! A client for the YTsaurus **RPC proxy**.
+//! A client for the YTsaurus RPC proxy.
 //!
-//! HTTP API v4 — which [`ytsaurus-client`](https://docs.rs/ytsaurus-client) speaks —
-//! can already reach every dynamic-table command. This crate exists for
-//! latency and throughput under concurrency, never for capability: one
-//! connection multiplexes many in-flight requests, where HTTP pays its
-//! per-request cost every time.
+//! HTTP API v4, which [`ytsaurus-client`](https://docs.rs/ytsaurus-client)
+//! uses, can send each command for dynamic tables. This crate is for latency
+//! and throughput when many requests occur at the same time. It is not for
+//! more commands. One connection multiplexes many requests that are in
+//! progress. With HTTP, each request has its full cost.
 //!
-//! # The protocol is four layers, and only the top one looks familiar
+//! # The four layers of the protocol
 //!
 //! | Layer | What it is | Module |
 //! | --- | --- | --- |
-//! | 1 | **Bus** — framed, checksummed packets over TCP | [`bus`] |
-//! | 2 | **RPC envelope** — request and response headers, `TError` | [`rpc`] |
-//! | 3 | **API surface** — generated protobuf | [`proto`] |
-//! | 4 | **Row wire format** — rows in attachments, not protobuf fields | [`wire`] |
+//! | 1 | Bus: packets with framing and checksums, through TCP | [`bus`] |
+//! | 2 | RPC envelope: request and response headers, `TError` | [`rpc`] |
+//! | 3 | API surface: generated protobuf | [`proto`] |
+//! | 4 | Row wire format: rows in attachments, not protobuf fields | [`wire`] |
 //!
-//! Layer 4 is the one that surprises people: rows do **not** travel as
-//! protobuf. `api_service.proto` says outright that "actual data is passed via
-//! attachments in the wire protocol", and that format is neither YSON nor
-//! Skiff — it is a third one, mandatory for every dynamic-table read and write.
+//! Layer 4 is different from what most readers think: rows do not go as
+//! protobuf. `api_service.proto` says that "actual data is passed via
+//! attachments in the wire protocol". That format is not YSON and is not
+//! Skiff. It is a third format, and each read and each write of a dynamic
+//! table must use it.
 //!
-//! # Shape of the code
+//! # Structure of the code
 //!
-//! The parsers are **sans-io**: [`crc64`], [`bus::packet`], [`rpc`] and
-//! [`wire`] are pure functions from bytes to values, with no `async` anywhere,
-//! so every one of them is testable without a runtime — and fuzzable, though
-//! they are not yet fuzzed (gate E in `docs/rpc-compatibility.md`). `async`
-//! appears only at the I/O edges — [`bus::Bus`] and
-//! [`connection::Connection`].
+//! The parsers are sans-io. [`crc64`], [`bus::packet`], [`rpc`] and [`wire`]
+//! are pure functions from bytes to values and have no `async`. Thus a test
+//! of each parser is possible without a runtime. Fuzzing is also possible,
+//! but the project does no fuzzing of the parsers at this time (gate E in
+//! `docs/rpc-compatibility.md`). `async` occurs only where the I/O is:
+//! [`bus::Bus`] and [`connection::Connection`].
 //!
 //! # Example
 //!
@@ -53,10 +54,11 @@
 //!
 //! # Status
 //!
-//! **Pre-release**, and published from 0.3.0. The ship gates are not all green
-//! and the API may change in a patch release. What is implemented, what is
-//! deliberately left out and what has actually been run against a cluster are
-//! listed in [`docs/rpc-compatibility.md`][compat] in the repository.
+//! **Pre-release**, and published from 0.3.0. Not all the ship gates are
+//! green, and the API can change in a patch release.
+//! [`docs/rpc-compatibility.md`][compat] in the repository gives what the
+//! crate implements, what it does not implement by decision, and what ran
+//! against a cluster.
 //!
 //! [compat]: https://github.com/sshaplygin/ytsaurus-rs/blob/main/docs/rpc-compatibility.md
 

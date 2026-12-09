@@ -1,9 +1,10 @@
-//! Incremental reading of a job's input stream.
+//! Incremental reading of the input stream of a job.
 //!
-//! YTsaurus hands a job a *list fragment* on fd 0 — `record; record; record;` —
-//! that can be far larger than the job's memory limit. [`JobReader`] consumes it
-//! a buffer at a time, never holding more than one record plus the read buffer,
-//! and hands out rows that borrow directly from that buffer.
+//! YTsaurus gives a job a list fragment (`record; record; record;`) on file
+//! descriptor 0. The list fragment can be much larger than the memory limit of
+//! the job. [`JobReader`] reads it one buffer at a time. It keeps no more than
+//! one record and the read buffer in memory, and it gives rows that borrow
+//! directly from that buffer.
 
 use std::io::{ErrorKind, Read};
 
@@ -12,41 +13,47 @@ use ytsaurus_yson::{Scan, YsonFormat, YsonNode, YsonValue, from_slice, scan::sca
 
 use crate::error::{JobError, Result};
 
-/// Default read buffer, and the steady-state memory cost of a reader.
+/// The default size of the read buffer. A reader uses this quantity of memory
+/// in its steady state.
 const DEFAULT_BUFFER_BYTES: usize = 1024 * 1024;
 
-/// Default ceiling on a single record, to bound the damage from corrupt input.
+/// The default limit on one record. It sets a limit on the damage from corrupt
+/// input.
 const DEFAULT_MAX_RECORD_BYTES: usize = 256 * 1024 * 1024;
 
 /// One item from the input stream.
 ///
-/// A `match` on it needs a `_` arm: YTsaurus can add control records.
+/// A `match` on it must have a `_` arm, because YTsaurus can add control
+/// records.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Event<'a> {
     /// A data row.
     Row(Row<'a>),
-    /// A reduce key boundary: the previous row and the next row belong to
-    /// different keys.
+    /// A boundary between reduce keys: the row before it and the row after it
+    /// have different keys.
     ///
-    /// Only produced when the operation sets `control_attributes.enable_key_switch`.
-    /// [`JobReader::groups`] turns these into per-key iterators.
+    /// The reader gives this event only when the operation sets
+    /// `control_attributes.enable_key_switch`. [`JobReader::groups`] changes
+    /// these events into one iterator for each key.
     KeySwitch,
 }
 
-/// A single input row, borrowed from the reader's buffer.
+/// One input row, which borrows from the buffer of the reader.
 ///
-/// The row is not decoded until you ask for it, so a job that only forwards
-/// rows never pays to parse them — see [`Row::raw`].
+/// The reader does not decode the row until you ask for it. Thus a job that
+/// only sends rows to the output does not parse them (refer to [`Row::raw`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Row<'a> {
-    /// Index of the input table this row came from.
+    /// The index of the input table that this row came from.
     ///
-    /// Stays `0` unless the operation enables `control_attributes.enable_table_index`.
+    /// The index stays `0` unless the operation enables
+    /// `control_attributes.enable_table_index`.
     pub table_index: i64,
-    /// Index of this row within its input table, if `enable_row_index` is set.
+    /// The index of this row in its input table, if `enable_row_index` is set.
     pub row_index: Option<i64>,
-    /// Index of the requested range this row came from, if `enable_range_index` is set.
+    /// The index of the requested range that this row came from, if
+    /// `enable_range_index` is set.
     pub range_index: Option<i64>,
 
     bytes: &'a [u8],
@@ -55,17 +62,19 @@ pub struct Row<'a> {
 }
 
 impl<'a> Row<'a> {
-    /// The row's raw YSON bytes, exactly as they arrived.
+    /// The raw YSON bytes of the row, as they came.
     ///
-    /// Writing these straight to an output table reproduces the row
-    /// byte-for-byte, which decoding and re-encoding does not guarantee (map
-    /// keys come back sorted). This is what an identity job should use.
+    /// When a job writes these bytes directly to an output table, the output
+    /// row has the same bytes as the input row. A decode and then an encode do
+    /// not always give that result, because they sort the map keys. An
+    /// identity job must use this method.
     #[must_use]
     pub fn raw(&self) -> &'a [u8] {
         self.bytes
     }
 
-    /// Offset of this row from the start of the input stream, for diagnostics.
+    /// The offset of this row from the start of the input stream, for
+    /// diagnostics.
     #[must_use]
     pub fn offset(&self) -> u64 {
         self.offset
@@ -73,12 +82,13 @@ impl<'a> Row<'a> {
 
     /// Decodes the row into `T`.
     ///
-    /// `T` may borrow from the row (`&str`, `&[u8]`), which avoids copying
-    /// string columns; such a `T` cannot outlive this row.
+    /// `T` can borrow from the row (`&str`, `&[u8]`), and then no copy of the
+    /// string columns occurs. A `T` that borrows cannot outlive this row.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::Yson`] if the row does not match `T`'s shape.
+    /// Returns [`JobError::Yson`] if the row does not agree with the structure
+    /// of `T`.
     pub fn parse<T: Deserialize<'a>>(&self) -> Result<T> {
         from_slice(self.bytes, self.format).map_err(|source| JobError::Yson {
             offset: self.offset,
@@ -90,23 +100,23 @@ impl<'a> Row<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`JobError::Yson`] if the row is not valid YSON.
+    /// Returns [`JobError::Yson`] if the row is not correct YSON.
     pub fn value(&self) -> Result<YsonValue> {
         self.parse()
     }
 }
 
-/// What the reader has lined up but not yet handed out.
+/// The record that the reader has ready and did not give to the caller.
 ///
-/// Holds only lengths, never a borrow, so it can sit in the reader across calls
-/// without freezing the buffer.
+/// It holds only lengths and no borrow. Thus it can stay in the reader between
+/// calls and does not keep the buffer borrowed.
 #[derive(Debug, Clone, Copy)]
 enum Pending {
     Row { len: usize },
     KeySwitch { len: usize },
 }
 
-/// Reads a YTsaurus job's input stream incrementally.
+/// Reads the input stream of a YTsaurus job incrementally.
 ///
 /// # Example
 ///
@@ -131,13 +141,13 @@ pub struct JobReader<R> {
     format: YsonFormat,
 
     buf: Vec<u8>,
-    /// Start of the unconsumed region of `buf`.
+    /// The start of the part of `buf` that the reader did not consume.
     pos: usize,
-    /// End of valid data in `buf`.
+    /// The end of the data that `buf` holds.
     filled: usize,
-    /// Stream offset corresponding to `buf[0]`.
+    /// The stream offset of `buf[0]`.
     base_offset: u64,
-    /// The input reader has signalled end of file.
+    /// The input reader gave the signal for the end of the file.
     input_done: bool,
 
     pending: Option<Pending>,
@@ -149,10 +159,11 @@ pub struct JobReader<R> {
 }
 
 impl JobReader<std::io::Stdin> {
-    /// Reads binary YSON from fd 0, which is where YTsaurus puts a job's input.
+    /// Reads binary YSON from file descriptor 0, where YTsaurus puts the input
+    /// of a job.
     ///
-    /// Use [`JobReader::text`] instead if the operation was configured with
-    /// `<format=text>yson`.
+    /// [`JobReader::text`] is the alternative for an operation that is
+    /// configured with `<format=text>yson`.
     #[must_use]
     pub fn from_stdin() -> Self {
         Self::binary(std::io::stdin())
@@ -160,19 +171,19 @@ impl JobReader<std::io::Stdin> {
 }
 
 impl<R: Read> JobReader<R> {
-    /// Reads binary YSON — the format jobs normally use.
+    /// Reads binary YSON, which is the format that jobs usually use.
     #[must_use]
     pub fn binary(input: R) -> Self {
         Self::with_format(input, YsonFormat::Binary)
     }
 
-    /// Reads text YSON, which is useful for fixtures and debugging.
+    /// Reads text YSON, which helps with fixtures and when you debug.
     #[must_use]
     pub fn text(input: R) -> Self {
         Self::with_format(input, YsonFormat::Text)
     }
 
-    /// Reads YSON in an explicit format.
+    /// Reads YSON in the format that the caller gives.
     #[must_use]
     pub fn with_format(input: R, format: YsonFormat) -> Self {
         Self {
@@ -191,32 +202,35 @@ impl<R: Read> JobReader<R> {
         }
     }
 
-    /// Sets the read buffer size. Records larger than this grow the buffer.
+    /// Sets the size of the read buffer. For a record larger than this size,
+    /// the reader increases the buffer.
     #[must_use]
     pub fn with_buffer_size(mut self, bytes: usize) -> Self {
         self.buf = vec![0; bytes.max(64)];
         self
     }
 
-    /// Sets the ceiling on a single record.
+    /// Sets the limit on one record.
     ///
-    /// The buffer grows on demand up to this limit; beyond it the job fails with
-    /// [`JobError::RecordTooLarge`] rather than trying to allocate whatever a
-    /// corrupt length prefix asked for.
+    /// The reader increases the buffer when necessary, to a maximum of this
+    /// limit. For a larger record, the job fails with
+    /// [`JobError::RecordTooLarge`]. The reader does not try to allocate the
+    /// number of bytes that a corrupt length prefix asks for.
     #[must_use]
     pub fn with_max_record_bytes(mut self, bytes: usize) -> Self {
         self.max_record_bytes = bytes;
         self
     }
 
-    /// Returns the next event, or `None` at end of stream.
+    /// Returns the next event, or `None` at the end of the stream.
     ///
-    /// The returned [`Event`] borrows the reader's buffer, so it must be dropped
-    /// before the next call — the compiler enforces this.
+    /// The returned [`Event`] borrows the buffer of the reader. Thus the caller
+    /// must drop it before the next call, and the compiler makes sure of this.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError`] if the stream cannot be read or does not parse.
+    /// Returns [`JobError`] if the reader cannot read the stream or the stream
+    /// does not parse.
     pub fn next_event(&mut self) -> Result<Option<Event<'_>>> {
         let Some(pending) = self.ensure_pending()? else {
             return Ok(None);
@@ -244,10 +258,10 @@ impl<R: Read> JobReader<R> {
         }
     }
 
-    /// Splits the stream into reduce groups on `key_switch` boundaries.
+    /// Divides the stream into reduce groups at the `key_switch` boundaries.
     ///
-    /// Requires `control_attributes.enable_key_switch` on the operation;
-    /// without it the whole input is a single group.
+    /// The operation must set `control_attributes.enable_key_switch`. Without
+    /// it, all the input is one group.
     ///
     /// # Example
     ///
@@ -270,15 +284,16 @@ impl<R: Read> JobReader<R> {
         }
     }
 
-    /// Like [`JobReader::groups`], but decodes the reduce key for each group.
+    /// Does the same as [`JobReader::groups`], and also decodes the reduce key
+    /// of each group.
     ///
-    /// Pass the same columns the operation was given as `reduce_by`. Each
-    /// [`Group`] then answers [`Group::key`] without the caller having to parse
-    /// its first row and copy the key out.
+    /// `columns` must be the columns that the operation has as `reduce_by`.
+    /// Each [`Group`] then gives [`Group::key`], and the caller does not parse
+    /// the first row to copy the key.
     ///
-    /// YTsaurus does not transmit the key: `key_switch` carries no payload, and
-    /// the key lives in the rows. So this reads it from the group's first row —
-    /// the same work a job would do by hand, done once and in one place.
+    /// YTsaurus does not send the key: `key_switch` has no payload, and the key
+    /// is in the rows. Thus this method reads the key from the first row of the
+    /// group, one time and in one place. A job without it does the same work.
     ///
     /// # Example
     ///
@@ -309,10 +324,10 @@ impl<R: Read> JobReader<R> {
         }
     }
 
-    /// Decodes the requested key columns out of the pending row.
+    /// Decodes the requested key columns from the pending row.
     ///
-    /// Called while a row is pending, so `pos..pos + len` is that row and the
-    /// buffer cannot move underneath it.
+    /// The caller calls it while there is a pending row. Thus `pos..pos + len`
+    /// is that row, and the buffer cannot move while the row is in use.
     fn decode_key(&mut self, len: usize, columns: &[Vec<u8>]) -> Result<GroupKey> {
         let start = self.pos;
         let offset = self.base_offset + start as u64;
@@ -330,9 +345,10 @@ impl<R: Read> JobReader<R> {
             });
         };
 
-        // Missing columns are skipped rather than fatal: a reduce key column
-        // may legitimately be absent from a row, and failing the whole job over
-        // it would be a worse default than reporting the key we could read.
+        // The reader does not use a column that is not in the row, and gives
+        // no error. A reduce key column can correctly be absent from a row. A
+        // failed job for that cause is a worse default than a report of the
+        // key that the reader could read.
         let mut decoded = Vec::with_capacity(columns.len());
         for name in columns {
             if let Some(v) = fields.get(name) {
@@ -343,13 +359,13 @@ impl<R: Read> JobReader<R> {
         Ok(GroupKey { columns: decoded })
     }
 
-    /// Advances `pos` past a record that has been handed out.
+    /// Moves `pos` after a record that the reader gave to the caller.
     fn consume(&mut self, len: usize) {
         self.pos += len;
-        // YTsaurus emits `<row_index=N>#` only at discontinuities — the start
-        // of a range or chunk. Every row after it implicitly advances the
-        // index, so count the row that was just consumed, whether it was
-        // handed out or skipped.
+        // YTsaurus sends `<row_index=N>#` only at a discontinuity, which is
+        // the start of a range or of a chunk. Each row after it increases the
+        // index by one, with no control record. Thus this code counts the row
+        // that it consumed, also when the reader discarded that row.
         if matches!(self.pending, Some(Pending::Row { .. }))
             && let Some(index) = self.row_index.as_mut()
         {
@@ -358,19 +374,21 @@ impl<R: Read> JobReader<R> {
         self.pending = None;
     }
 
-    /// Discards the pending record without handing it out.
+    /// Discards the pending record and does not give it to the caller.
     fn discard_pending(&mut self) {
         if let Some(Pending::Row { len } | Pending::KeySwitch { len }) = self.pending {
             self.consume(len);
         }
     }
 
-    /// Ensures a row or key switch is buffered and ready at `self.pos`.
+    /// Makes sure that a row or a key switch is in the buffer and ready at
+    /// `self.pos`.
     ///
-    /// Control records other than `key_switch` are consumed and applied here, so
-    /// callers only ever see data. Idempotent: while something is pending the
-    /// buffer is never refilled, which is what makes it safe to look before
-    /// deciding to consume.
+    /// This method consumes and applies the control records other than
+    /// `key_switch`, and thus the callers get only data. The method is
+    /// idempotent: while there is a pending record, it does not fill the
+    /// buffer again. As a result, it is safe to look at a record before the
+    /// decision to consume it.
     fn ensure_pending(&mut self) -> Result<Option<Pending>> {
         if let Some(pending) = self.pending {
             return Ok(Some(pending));
@@ -384,9 +402,10 @@ impl<R: Read> JobReader<R> {
             let offset = self.base_offset + self.pos as u64;
             let record = &self.buf[self.pos..self.pos + len];
 
-            // Control records are attributed entities; data rows are maps. Only
-            // a leading `<` can be a control record, so rows are never decoded
-            // here and cost nothing to route.
+            // A control record is an entity with attributes, and a data row is
+            // a map. Only a record that starts with `<` can be a control
+            // record. Thus this code does not decode a row, and it finds the
+            // type of a row at no cost.
             let classified = if first_significant_byte(record, self.format)? == Some(b'<') {
                 classify_attributed(record, self.format, offset)?
             } else {
@@ -406,9 +425,9 @@ impl<R: Read> JobReader<R> {
                 }
                 Classified::TableIndex(i) => {
                     self.table_index = i;
-                    // A new table restarts row and range numbering; drop the
-                    // stale values rather than reporting them from the old
-                    // table.
+                    // A new table starts the row numbers and the range numbers
+                    // again. This code removes the stale values and does not
+                    // report them from the table before.
                     self.row_index = None;
                     self.range_index = None;
                     self.pos += len;
@@ -426,9 +445,10 @@ impl<R: Read> JobReader<R> {
         }
     }
 
-    /// Length of the next complete record, refilling the buffer as needed.
+    /// The length of the next complete record. The method fills the buffer
+    /// again when necessary.
     ///
-    /// Leaves `self.pos` at the first byte of that record.
+    /// After the call, `self.pos` is at the first byte of that record.
     fn next_record_len(&mut self) -> Result<Option<usize>> {
         loop {
             self.skip_separators();
@@ -461,8 +481,8 @@ impl<R: Read> JobReader<R> {
         }
     }
 
-    /// Skips record separators and whitespace between records, the lexer's
-    /// whitespace (`\v` included).
+    /// Moves `pos` after the record separators and the whitespace between
+    /// records. The whitespace is that of the lexer (`\v` included).
     fn skip_separators(&mut self) {
         while self.pos < self.filled {
             match self.buf[self.pos] {
@@ -473,8 +493,8 @@ impl<R: Read> JobReader<R> {
         }
     }
 
-    /// Compacts the buffer, grows it if a single record needs more room, and
-    /// reads once from the input.
+    /// Compacts the buffer, increases it if one record does not fit, and reads
+    /// one time from the input.
     fn fill(&mut self) -> Result<()> {
         if self.pos > 0 {
             self.buf.copy_within(self.pos..self.filled, 0);
@@ -484,8 +504,9 @@ impl<R: Read> JobReader<R> {
         }
 
         if self.filled == self.buf.len() {
-            // The record in flight does not fit. Double the buffer, but refuse
-            // to chase an absurd length prefix into an OOM abort.
+            // The current record does not fit. This code makes the buffer two
+            // times as large, but it does not let an incorrect, very large
+            // length prefix cause an OOM abort.
             let new_len = self.buf.len().saturating_mul(2);
             if self.buf.len() >= self.max_record_bytes {
                 return Err(JobError::RecordTooLarge {
@@ -506,7 +527,8 @@ impl<R: Read> JobReader<R> {
                     self.filled += n;
                     return Ok(());
                 }
-                // A signal interrupted the read; nothing was consumed, so retry.
+                // A signal interrupted the read. The read consumed nothing,
+                // and thus the loop tries again.
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return Err(JobError::Read(e)),
             }
@@ -514,11 +536,12 @@ impl<R: Read> JobReader<R> {
     }
 }
 
-/// What a record turned out to be.
+/// The result of the classification of a record.
 enum Classified {
-    /// A data row, to be handed to the job.
+    /// A data row, which the reader gives to the job.
     Row,
-    /// A control record carrying nothing this reader acts on. Consumed silently.
+    /// A control record that has nothing that this reader uses. The reader
+    /// consumes it and reports nothing.
     Skip,
     TableIndex(i64),
     RowIndex(i64),
@@ -526,7 +549,7 @@ enum Classified {
     KeySwitch,
 }
 
-/// First byte that is not insignificant whitespace.
+/// The first byte that is not insignificant whitespace.
 fn first_significant_byte(record: &[u8], format: YsonFormat) -> Result<Option<u8>> {
     match format {
         YsonFormat::Binary => Ok(record.first().copied()),
@@ -538,24 +561,26 @@ fn first_significant_byte(record: &[u8], format: YsonFormat) -> Result<Option<u8
     }
 }
 
-/// Decides what an attributed record (`<...>...`) is.
+/// Decides what a record with attributes (`<...>...`) is.
 ///
-/// Per the YTsaurus docs a control record is an *entity* carrying attributes,
-/// while a data record is a map. An attributed entity is therefore always a
-/// control record, even when the attribute is one this version does not know —
-/// such a record must be skipped, never handed to the job as a row.
+/// The YTsaurus documentation tells that a control record is an entity with
+/// attributes, and a data record is a map. Thus an entity with attributes is
+/// always a control record, also when this version does not know the
+/// attribute. The reader must discard a record of that type and not give it
+/// to the job as a row.
 fn classify_attributed(record: &[u8], format: YsonFormat, offset: u64) -> Result<Classified> {
     let value: YsonValue =
         from_slice(record, format).map_err(|source| JobError::Yson { offset, source })?;
 
-    // Attributes on something that is not an entity: a data row that happens to
-    // carry attributes.
+    // Attributes on a value that is not an entity: this is a data row that has
+    // attributes.
     if !matches!(value.node, YsonNode::Entity) {
         return Ok(Classified::Row);
     }
     let Some(attributes) = value.attributes.as_ref() else {
-        // A bare `#` with no attributes. Not a row and not a control record;
-        // there is nothing to hand over, so drop it.
+        // A `#` with no attributes. It is not a row and not a control record.
+        // There is nothing to give to the job, and thus the reader discards
+        // it.
         return Ok(Classified::Skip);
     };
 
@@ -571,8 +596,8 @@ fn classify_attributed(record: &[u8], format: YsonFormat, offset: u64) -> Result
             b"key_switch" => {
                 return match v.node {
                     YsonNode::Boolean(true) => Ok(Classified::KeySwitch),
-                    // `<key_switch=%false>#` is a control record, just not a
-                    // group boundary.
+                    // `<key_switch=%false>#` is a control record, but it is
+                    // not a group boundary.
                     YsonNode::Boolean(false) => Ok(Classified::Skip),
                     ref other => Err(JobError::BadControlRecord {
                         offset,
@@ -587,16 +612,19 @@ fn classify_attributed(record: &[u8], format: YsonFormat, offset: u64) -> Result
         }
     }
 
-    // An attributed entity carrying only attributes we do not recognise. It is
-    // still a control record, so skip it rather than failing: YTsaurus may add
-    // control attributes later, and a job built today should survive meeting
-    // one. Emitting it as a row would silently corrupt the output.
+    // An entity that has only attributes that this version does not know. It
+    // is a control record, and thus the reader discards it and gives no error.
+    // YTsaurus can add control attributes in a subsequent version, and a job
+    // that is built at this time must continue when it gets one. A row made
+    // from it makes the output corrupt, and no error shows that.
     Ok(Classified::Skip)
 }
 
 /// The reduce key of a group, decoded from its first row.
 ///
-/// Empty unless the group came from [`JobReader::groups_by`].
+/// The key is empty for a group that did not come from
+/// [`JobReader::groups_by`]. It is also empty for a group with no rows, and
+/// for a first row that has none of the requested columns.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GroupKey {
     columns: Vec<(Vec<u8>, YsonValue)>,
@@ -614,8 +642,8 @@ impl GroupKey {
 
     /// The key column `name` as raw bytes, if it is a string.
     ///
-    /// Reduce keys are frequently byte strings rather than text, so this does
-    /// not go through `str`.
+    /// Reduce keys are frequently byte strings and not text. Thus this method
+    /// does not use `str`.
     #[must_use]
     pub fn bytes(&self, name: &str) -> Option<&[u8]> {
         match &self.get(name)?.node {
@@ -624,7 +652,7 @@ impl GroupKey {
         }
     }
 
-    /// The key column `name` as UTF-8, if it is a string and valid UTF-8.
+    /// The key column `name` as UTF-8, if it is a string and correct UTF-8.
     #[must_use]
     pub fn str(&self, name: &str) -> Option<&str> {
         std::str::from_utf8(self.bytes(name)?).ok()
@@ -636,41 +664,45 @@ impl GroupKey {
         self.get(name)?.as_i64()
     }
 
-    /// Every key column, in the order they were requested.
+    /// All the key columns, in the sequence of the request.
     #[must_use]
     pub fn columns(&self) -> &[(Vec<u8>, YsonValue)] {
         &self.columns
     }
 
-    /// Whether any key column was decoded.
+    /// Returns `true` if the reader decoded no key column.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.columns.is_empty()
     }
 }
 
-/// Iterator over reduce groups. Created by [`JobReader::groups`] or
-/// [`JobReader::groups_by`].
+/// An iterator through reduce groups. [`JobReader::groups`] or
+/// [`JobReader::groups_by`] makes it.
 #[derive(Debug)]
 pub struct Groups<'r, R> {
     reader: &'r mut JobReader<R>,
     in_group: bool,
-    /// Columns forming the reduce key; empty for [`JobReader::groups`].
+    /// The columns that make the reduce key. The list is empty for
+    /// [`JobReader::groups`].
     key_columns: Vec<Vec<u8>>,
 }
 
 impl<R: Read> Groups<'_, R> {
-    /// Advances to the next group.
+    /// Moves to the next group.
     ///
-    /// Rows left unread in the current group are skipped, so a caller that only
-    /// needs the first row of each group does not have to drain the rest.
+    /// The reader discards the rows that the caller did not read in the
+    /// current group. Thus it is not necessary for a caller that uses only the
+    /// first row of each group to drain the other rows.
     ///
     /// # Errors
     ///
-    /// Returns [`JobError`] if the stream cannot be read or does not parse.
+    /// Returns [`JobError`] if the reader cannot read the stream or the stream
+    /// does not parse.
     pub fn next_group(&mut self) -> Result<Option<Group<'_, R>>> {
         if self.in_group {
-            // Drain what is left of the current group, stopping on its boundary.
+            // This loop drains the rows that stay in the current group and
+            // stops at the boundary of the group.
             loop {
                 match self.reader.ensure_pending()? {
                     None => {
@@ -686,21 +718,23 @@ impl<R: Read> Groups<'_, R> {
             }
         }
 
-        // A group exists only if at least one more record is coming.
+        // There is a group only if a minimum of one more record comes.
         match self.reader.ensure_pending()? {
             None => {
                 self.in_group = false;
                 Ok(None)
             }
             Some(Pending::KeySwitch { .. }) => {
-                // Back-to-back switches: an empty group. YTsaurus does not emit
-                // these, but reporting one is more honest than dropping it.
+                // Two switches with no row between them: an empty group.
+                // YTsaurus does not send these, but a report of the empty
+                // group is more accurate than no report.
                 //
-                // The group is born `done`, and `in_group` stays false: its
-                // boundary was the switch just consumed, so there is nothing to
-                // drain before the next group. A live group here would hand out
-                // the *next* group's rows under this group's (empty) key, and
-                // that group would never be seen.
+                // The group starts as `done`, and `in_group` stays false. Its
+                // boundary was the switch that the reader consumed, and thus
+                // there is nothing to drain before the next group. A group
+                // that is not `done` gives the rows of the next group with the
+                // (empty) key of this group. The caller then does not get
+                // that next group.
                 self.reader.discard_pending();
                 self.in_group = false;
                 Ok(Some(Group {
@@ -710,9 +744,10 @@ impl<R: Read> Groups<'_, R> {
                 }))
             }
             Some(Pending::Row { len }) => {
-                // Decode the key now, while the first row is pending and the
-                // buffer is guaranteed not to move. Doing it here rather than
-                // in `Group::key` keeps that accessor a plain `&self`.
+                // This code decodes the key at this point, while the first row
+                // is the pending record and the buffer cannot move. Because
+                // the decode is here and not in `Group::key`, that accessor
+                // uses only `&self`.
                 let key = if self.key_columns.is_empty() {
                     GroupKey::default()
                 } else {
@@ -730,7 +765,7 @@ impl<R: Read> Groups<'_, R> {
     }
 }
 
-/// The rows of a single reduce group. Created by [`Groups::next_group`].
+/// The rows of one reduce group. [`Groups::next_group`] makes it.
 #[derive(Debug)]
 pub struct Group<'g, R> {
     reader: &'g mut JobReader<R>,
@@ -739,10 +774,11 @@ pub struct Group<'g, R> {
 }
 
 impl<R: Read> Group<'_, R> {
-    /// The group's reduce key.
+    /// The reduce key of the group.
     ///
-    /// Populated only for groups from [`JobReader::groups_by`]; otherwise
-    /// [`GroupKey::is_empty`] is true.
+    /// Only a group from [`JobReader::groups_by`] has a key. For other groups,
+    /// [`GroupKey::is_empty`] is true. It is also true for a group with no
+    /// rows, and for a first row that has none of the requested columns.
     #[must_use]
     pub fn key(&self) -> &GroupKey {
         &self.key
@@ -752,7 +788,8 @@ impl<R: Read> Group<'_, R> {
     ///
     /// # Errors
     ///
-    /// Returns [`JobError`] if the stream cannot be read or does not parse.
+    /// Returns [`JobError`] if the reader cannot read the stream or the stream
+    /// does not parse.
     pub fn next_row(&mut self) -> Result<Option<Row<'_>>> {
         if self.done {
             return Ok(None);
@@ -760,7 +797,7 @@ impl<R: Read> Group<'_, R> {
 
         match self.reader.ensure_pending()? {
             None | Some(Pending::KeySwitch { .. }) => {
-                // Leave the switch pending; `next_group` consumes it.
+                // The switch stays pending. `next_group` consumes it.
                 self.done = true;
                 Ok(None)
             }

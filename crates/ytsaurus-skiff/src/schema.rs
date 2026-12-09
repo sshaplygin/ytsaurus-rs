@@ -1,4 +1,4 @@
-//! Schema and format values exchanged with YTsaurus.
+//! Schema and format values for the exchange with YTsaurus.
 //!
 //! Reference: <https://ytsaurus.tech/docs/en/user-guide/storage/skiff>.
 
@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 use ytsaurus_yson::{YsonNode, YsonValue};
 
-/// A Skiff encoding used by one schema node.
+/// The Skiff encoding of one schema node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum WireType {
-    /// Empty payload; valid only as a variant child.
+    /// An empty payload. It is permitted only as a variant child.
     Nothing,
     /// One byte, zero or one.
     Boolean,
@@ -37,24 +37,24 @@ pub enum WireType {
     Uint64,
     /// Eight-byte IEEE 754 floating-point number.
     Double,
-    /// A little-endian `u32` length followed by arbitrary bytes.
+    /// A little-endian `u32` length, then bytes that can have each value.
     String32,
-    /// A little-endian `u32` length followed by binary YSON bytes.
+    /// A little-endian `u32` length, then binary YSON bytes.
     Yson32,
-    /// An eight-bit child tag followed by that child's value.
+    /// An eight-bit child tag, then the value of that child.
     Variant8,
-    /// A sixteen-bit child tag followed by that child's value.
+    /// A sixteen-bit child tag, then the value of that child.
     Variant16,
-    /// A sequence of `variant8` values ending in tag `0xff`.
+    /// A sequence of `variant8` values that ends with tag `0xff`.
     RepeatedVariant8,
-    /// A sequence of `variant16` values ending in tag `0xffff`.
+    /// A sequence of `variant16` values that ends with tag `0xffff`.
     RepeatedVariant16,
-    /// The concatenation of its children's values.
+    /// The values of its children, one after the other.
     Tuple,
 }
 
 impl WireType {
-    /// The protocol spelling used in a Skiff schema's `wire_type` field.
+    /// The protocol spelling in the `wire_type` field of a Skiff schema.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -81,7 +81,7 @@ impl WireType {
         }
     }
 
-    /// Parses the protocol spelling used in a Skiff schema.
+    /// Parses the protocol spelling that a Skiff schema uses.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         Some(match value {
@@ -109,7 +109,8 @@ impl WireType {
         })
     }
 
-    /// Whether this type is a simple payload rather than a schema container.
+    /// Returns `true` if this type is a simple payload and not a schema
+    /// container.
     #[must_use]
     pub const fn is_simple(self) -> bool {
         matches!(
@@ -131,7 +132,8 @@ impl WireType {
         )
     }
 
-    /// The fixed payload width, or `None` for variable-width/container types.
+    /// The fixed payload width, or `None` for variable-width types and
+    /// container types.
     #[must_use]
     pub const fn fixed_width(self) -> Option<usize> {
         match self {
@@ -162,16 +164,16 @@ impl std::fmt::Display for WireType {
 /// One node in a Skiff schema tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schema {
-    /// How this node is encoded.
+    /// The encoding of this node.
     pub wire_type: WireType,
-    /// Optional name that maps a table field to a table column.
+    /// An optional name that connects a table field to a table column.
     pub name: Option<String>,
-    /// Child schema nodes, in wire order.
+    /// The child schema nodes, in wire sequence.
     pub children: Vec<Schema>,
 }
 
 impl Schema {
-    /// Creates an unnamed schema node with no children.
+    /// Makes a schema node with no name and no children.
     #[must_use]
     pub const fn leaf(wire_type: WireType) -> Self {
         Self {
@@ -181,7 +183,7 @@ impl Schema {
         }
     }
 
-    /// Creates a named schema node with no children.
+    /// Makes a named schema node with no children.
     #[must_use]
     pub fn named(name: impl Into<String>, wire_type: WireType) -> Self {
         Self {
@@ -191,7 +193,7 @@ impl Schema {
         }
     }
 
-    /// Creates a tuple schema from children in their wire order.
+    /// Makes a tuple schema from children in their wire sequence.
     #[must_use]
     pub fn tuple(children: impl IntoIterator<Item = Schema>) -> Self {
         Self {
@@ -212,11 +214,12 @@ impl Schema {
         }
     }
 
-    /// Validates this schema independently of a table or format.
+    /// Validates this schema independently of a table or a format.
     ///
-    /// This deliberately checks structural safety only. Table-specific rules
-    /// such as dense/sparse columns are validated by the job/client layer that
-    /// knows which format direction it is configuring.
+    /// By design, this method examines only the safety of the structure. The
+    /// job layer or the client layer validates the rules that apply to a
+    /// table, for example dense and sparse columns. That layer knows the
+    /// direction of the format that it configures.
     pub fn validate(&self) -> Result<(), SchemaError> {
         let count = self.children.len();
         if self.wire_type == WireType::Nothing || self.wire_type.is_simple() {
@@ -261,7 +264,7 @@ impl Schema {
                 | WireType::RepeatedVariant8
                 | WireType::RepeatedVariant16
                 | WireType::Tuple => {}
-                // The condition above has already handled every leaf.
+                // Each leaf goes into the `if` branch before this `match`.
                 _ => unreachable!("Skiff leaves were handled before compound validation"),
             }
         }
@@ -272,7 +275,7 @@ impl Schema {
         Ok(())
     }
 
-    /// Renders this schema as the YSON map used in `table_skiff_schemas`.
+    /// Renders this schema as the YSON map that `table_skiff_schemas` uses.
     #[must_use]
     pub fn to_yson(&self) -> YsonValue {
         let mut fields = BTreeMap::new();
@@ -289,7 +292,7 @@ impl Schema {
         value(YsonNode::Map(fields))
     }
 
-    /// Parses and structurally validates a schema YSON map.
+    /// Parses a schema YSON map and validates its structure.
     pub fn from_yson(input: &YsonValue) -> Result<Self, SchemaError> {
         reject_attributes(input, "schema")?;
         let fields = map_fields(input, "schema")?;
@@ -317,7 +320,8 @@ impl Schema {
     }
 }
 
-/// A table schema placed inline in a format or referenced through its registry.
+/// A table schema that is inline in a format, or a reference to a schema in
+/// the registry of the format.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaRef {
     /// A schema value in `table_skiff_schemas`.
@@ -334,14 +338,15 @@ pub struct Format {
 }
 
 impl Format {
-    /// Builds a Skiff format with inline table schemas only.
+    /// Makes a Skiff format with inline table schemas only.
     ///
-    /// Use [`Format::from_parts`] when a table schema refers to the registry.
+    /// [`Format::from_parts`] is for a table schema that refers to the
+    /// registry.
     pub fn new(table_schemas: Vec<SchemaRef>) -> Result<Self, SchemaError> {
         Self::from_parts(table_schemas, BTreeMap::new())
     }
 
-    /// Builds a Skiff format and validates its table schemas and registry.
+    /// Makes a Skiff format and validates its table schemas and registry.
     pub fn from_parts(
         table_schemas: Vec<SchemaRef>,
         schema_registry: BTreeMap<String, Schema>,
@@ -354,13 +359,13 @@ impl Format {
         Ok(format)
     }
 
-    /// Schemas in table-index order.
+    /// The schemas, in the sequence of the table index.
     #[must_use]
     pub fn table_schemas(&self) -> &[SchemaRef] {
         &self.table_schemas
     }
 
-    /// Schemas shared by one or more [`SchemaRef::Registry`] values.
+    /// The schemas that one or more [`SchemaRef::Registry`] values share.
     #[must_use]
     pub fn schema_registry(&self) -> &BTreeMap<String, Schema> {
         &self.schema_registry
@@ -381,7 +386,7 @@ impl Format {
         }
     }
 
-    /// Validates all format references and schema trees.
+    /// Validates all the references and schema trees of the format.
     pub fn validate(&self) -> Result<(), SchemaError> {
         if self.table_schemas.is_empty() {
             return Err(SchemaError::EmptyTableSchemas);
@@ -397,8 +402,9 @@ impl Format {
                     return Err(SchemaError::UnknownRegistryReference(name.clone()));
                 }
             }
-            // Resolving here pins the error to a table position if a future
-            // reference representation adds more ways to fail.
+            // This call resolves the reference. Thus the error names a table
+            // position if a future representation of a reference adds more
+            // causes of an error.
             validate_table_schema(self.table_schema(index)?)?;
         }
         Ok(())
@@ -499,23 +505,24 @@ impl SchemaRef {
     }
 }
 
-/// A schema or format declaration the codec refuses before reading a stream.
+/// A schema or format declaration that the codec does not accept before it
+/// reads a stream.
 ///
-/// A `match` on it needs a `_` arm, and a pattern on a struct variant needs
-/// `..`: variants and fields may be added.
+/// A `match` on it must have a `_` arm, and a pattern on a struct variant
+/// must have `..`. A subsequent version can add variants and fields.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SchemaError {
-    /// A `wire_type` value is not part of the Skiff protocol.
+    /// A `wire_type` value is not a part of the Skiff protocol.
     #[error("unknown Skiff wire type {0:?}")]
     UnknownWireType(String),
-    /// A leaf type declared child schemas.
+    /// A leaf type has child schemas.
     #[error("Skiff {wire_type} cannot have {count} child schema node(s)")]
     #[non_exhaustive]
     UnexpectedChildren {
-        /// The leaf type that was given children.
+        /// The leaf type that has children.
         wire_type: WireType,
-        /// The supplied child count.
+        /// The child count that the caller gave.
         count: usize,
     },
     /// A variant has more children than its tag can name.
@@ -524,22 +531,22 @@ pub enum SchemaError {
     TooManyChildren {
         /// The variant type.
         wire_type: WireType,
-        /// The supplied child count.
+        /// The child count that the caller gave.
         count: usize,
-        /// The tag's largest allowed child count.
+        /// The largest child count that the tag permits.
         maximum: usize,
     },
-    /// A format omitted the required table-schema list.
+    /// A format did not give the required list of table schemas.
     #[error("Skiff format requires at least one table schema")]
     EmptyTableSchemas,
-    /// A table schema lookup named no registered schema.
+    /// A lookup of a table schema gave a name that is not in the registry.
     #[error("Skiff schema registry has no entry named {0:?}")]
     UnknownRegistryReference(String),
-    /// A table index was not included in a format.
+    /// A table index is not in a format.
     #[error("Skiff format has no schema for table index {index}")]
     #[non_exhaustive]
     MissingTableSchema {
-        /// The requested table index.
+        /// The table index that the caller asked for.
         index: usize,
     },
     /// The format value was not the literal string `skiff`.
@@ -548,27 +555,29 @@ pub enum SchemaError {
     /// A required format attribute was absent.
     #[error("Skiff format is missing required attribute {0:?}")]
     MissingFormatAttribute(&'static str),
-    /// A registry reference did not start with a non-empty `$` name.
+    /// A registry reference was not `$` and then a name that is not empty.
     #[error("Skiff registry reference must be a non-empty string beginning with '$'")]
     InvalidRegistryReference,
-    /// A table schema entry was neither an inline schema map nor a registry reference.
+    /// A table schema entry was not an inline schema map and not a registry
+    /// reference.
     #[error("Skiff table schema reference must be a schema map or '$' registry reference")]
     InvalidSchemaReference,
-    /// A YSON value had attributes where the schema grammar forbids them.
+    /// A YSON value had attributes where the schema grammar does not permit
+    /// them.
     #[error("Skiff {context} must not carry YSON attributes")]
     #[non_exhaustive]
     UnexpectedAttributes {
         /// The grammar item that had attributes.
         context: &'static str,
     },
-    /// A YSON value did not have the expected map shape.
+    /// A YSON value was not a map where a map is necessary.
     #[error("Skiff {context} must be a YSON map")]
     #[non_exhaustive]
     ExpectedMap {
         /// The grammar item that was not a map.
         context: &'static str,
     },
-    /// A YSON value did not have the expected list shape.
+    /// A YSON value was not a list where a list is necessary.
     #[error("Skiff {context} must be a YSON list")]
     #[non_exhaustive]
     ExpectedList {
@@ -579,48 +588,48 @@ pub enum SchemaError {
     #[error("Skiff {context} is missing required field {field:?}")]
     #[non_exhaustive]
     MissingField {
-        /// The enclosing schema object.
+        /// The schema object that contains the field.
         context: &'static str,
-        /// The absent field name.
+        /// The name of the absent field.
         field: &'static str,
     },
     /// A map field did not contain a YSON string.
     #[error("Skiff {context}.{field} must be a YSON string")]
     #[non_exhaustive]
     ExpectedString {
-        /// The enclosing schema object.
+        /// The schema object that contains the field.
         context: &'static str,
-        /// The malformed field name.
+        /// The name of the field that is not correct.
         field: &'static str,
     },
-    /// A field that must be text contained invalid UTF-8 bytes.
+    /// A field that must be text contained bytes that are not UTF-8.
     #[error("Skiff {field} must be valid UTF-8")]
     #[non_exhaustive]
     InvalidUtf8 {
-        /// The malformed field.
+        /// The field that is not correct.
         field: &'static str,
     },
-    /// A schema map carried an unsupported field.
+    /// A schema map contained a field that is not permitted.
     #[error("Skiff {context} has unsupported field {field:?}")]
     #[non_exhaustive]
     UnknownField {
-        /// The enclosing schema object.
+        /// The schema object that contains the field.
         context: &'static str,
-        /// The unknown field, rendered losslessly for diagnostics.
+        /// The unknown field, rendered with no loss of data for diagnostics.
         field: String,
     },
-    /// A table schema's root node was not a tuple.
+    /// The root node of a table schema was not a tuple.
     #[error("Skiff table schema root must be tuple, got {found}")]
     #[non_exhaustive]
     TableSchemaRootMustBeTuple {
-        /// The supplied root type.
+        /// The root type that the caller gave.
         found: WireType,
     },
     /// A direct child of the table-root tuple had no name.
     #[error("Skiff table schema child {index} must have a non-empty name")]
     #[non_exhaustive]
     TableSchemaChildMissingName {
-        /// The child position in the root tuple.
+        /// The position of the child in the root tuple.
         index: usize,
     },
 }

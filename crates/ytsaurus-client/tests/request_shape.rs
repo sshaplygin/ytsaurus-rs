@@ -1,11 +1,12 @@
-//! What the client actually puts on the wire.
+//! The bytes that the client puts on the wire.
 //!
-//! A cluster answers the same whether or not a request was well made, so these
-//! tests serve the request in-process and read the bytes the client sent: the
-//! compression it asks for, the token, the header the parameters travel in.
+//! A cluster gives the same answer to a correct request and to a request that
+//! is not correct. Thus these tests serve the request in-process and read the
+//! bytes that the client sent. The bytes show the compression that the client
+//! asks for, the token, and the header that contains the parameters.
 //!
-//! The last section asks *which address* a request went to, which needs two
-//! listeners: [`Proxy`] rather than [`capture`].
+//! The last section examines the address that a request went to. Two listeners
+//! are necessary for that, thus [`Proxy`] and not [`capture`].
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,10 +17,11 @@ use ytsaurus_client::{
     TraceContext, yson_build,
 };
 
-/// Serves exactly one request and returns its headers as text.
+/// Serves one request only and returns its headers as text.
 ///
-/// The reply is a valid `exists` answer, so the client finishes normally and
-/// nothing retries into a second connection this listener would never accept.
+/// The reply is a correct `exists` answer, so the client completes without an
+/// error. Thus no retry opens a second connection, which this listener does not
+/// accept.
 fn capture(request_from: impl FnOnce(&str)) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
     let address = listener.local_addr().expect("has an address");
@@ -39,13 +41,14 @@ fn capture(request_from: impl FnOnce(&str)) -> String {
             }
         }
 
-        // The body is read before the reply, or the client, still writing it,
-        // reports a broken pipe instead of the request under test.
+        // The stub reads the body before the reply. If not, the client
+        // continues to write the body and reports a broken pipe, not the
+        // request that the test examines.
         if let Some(length) = content_length(&head) {
             let mut body = vec![0_u8; length];
             reader.read_exact(&mut body).ok();
         } else if head.to_lowercase().contains("transfer-encoding: chunked") {
-            // The row-by-row writers stream a chunked body.
+            // The writers that send row by row send a chunked body.
             drain_chunked(&mut reader);
         }
 
@@ -66,7 +69,7 @@ fn capture(request_from: impl FnOnce(&str)) -> String {
     served.join().expect("the listener thread finished")
 }
 
-/// Consumes a chunked body up to its terminating zero-length chunk.
+/// Reads a chunked body to its last chunk, which has a length of zero.
 fn drain_chunked(reader: &mut BufReader<std::net::TcpStream>) {
     loop {
         let mut header = String::new();
@@ -86,7 +89,7 @@ fn drain_chunked(reader: &mut BufReader<std::net::TcpStream>) {
     }
 }
 
-/// The declared body length of a request, if it declared one.
+/// The body length that a request gives, if it gives one.
 fn content_length(head: &str) -> Option<usize> {
     head.lines()
         .find(|line| line.to_lowercase().starts_with("content-length:"))
@@ -94,10 +97,10 @@ fn content_length(head: &str) -> Option<usize> {
         .and_then(|value| value.trim().parse().ok())
 }
 
-/// One header of a captured request, exactly as it was sent.
+/// One header of a captured request, as the client sent it.
 ///
-/// The name is matched case-insensitively; the value comes back untouched,
-/// since some values are case-sensitive.
+/// The comparison of the name ignores the case. The value comes back with no
+/// change, because some values are case-sensitive.
 fn header_value(head: &str, name: &str) -> Option<String> {
     head.lines()
         .find(|line| {
@@ -117,7 +120,7 @@ fn parameters(head: &str) -> String {
 
 #[test]
 fn a_plain_write_replaces_and_says_nothing_about_it() {
-    // A replacing write sends a bare path, with no `<append=%false>`.
+    // A write that replaces sends the path only, with no `<append=%false>`.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         client.write_table("//tmp/out", b"").expect("writes");
@@ -135,7 +138,7 @@ fn a_plain_write_replaces_and_says_nothing_about_it() {
 
 #[test]
 fn an_appending_write_carries_the_attribute_on_the_path() {
-    // The attribute goes on the path: a cluster given
+    // The attribute goes on the path: a cluster that gets
     // `{path="//tmp/out";append=%true}` replaces the table and reports success.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
@@ -152,8 +155,8 @@ fn an_appending_write_carries_the_attribute_on_the_path() {
 
 #[test]
 fn all_three_writers_can_append() {
-    // The three writers build their parameter blocks separately; a path that
-    // lost its attribute on one route would replace the table.
+    // The three writers make their parameter blocks independently. A path
+    // without its attribute on one route replaces the table.
     let row = std::collections::BTreeMap::from([("n", 1_i64)]);
 
     let heads = [
@@ -197,13 +200,15 @@ fn all_three_writers_can_append() {
     }
 }
 
-// The reads below ignore their result: the stub's reply is not binary YSON, so
-// the read fails after the request under test is on the wire.
+// The reads below ignore their result. The reply of the stub is not binary
+// YSON. Thus the read gives an error after the request that the test examines
+// is on the wire.
 
 #[test]
 fn a_column_selection_travels_as_an_attribute_on_the_path() {
     // `columns` is an attribute on the path, as the rich YPath reference lists
-    // it for `read_table`; a sibling parameter would be silently dropped.
+    // it for `read_table`. The cluster drops a sibling parameter without an
+    // error.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.read_table(TablePath::new("//tmp/wide").columns(["host", "status"]));
@@ -221,8 +226,9 @@ fn a_column_selection_travels_as_an_attribute_on_the_path() {
 
 #[test]
 fn a_row_range_travels_in_the_documented_limits() {
-    // `0..2` is rows 0 and 1 on both sides: every limit but key_bound is
-    // inclusive below and exclusive above, as Rust's `..` is.
+    // `0..2` is rows 0 and 1 on the two sides. Each limit, but not key_bound,
+    // is inclusive for the lower value and exclusive for the upper value, as
+    // `..` of Rust is.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.read_table(TablePath::new("//tmp/t").range(0..2));
@@ -238,9 +244,9 @@ fn a_row_range_travels_in_the_documented_limits() {
 
 #[test]
 fn key_bounds_travel_in_the_clusters_representation() {
-    // Inclusive-below, exclusive-above bounds go as `key`; the other two go as
-    // `key_bound=[relation;prefix]`. Every literal is fixed, so the rendered
-    // text may be asserted.
+    // Bounds that are inclusive for the lower value and exclusive for the upper
+    // value go as `key`. The other two go as `key_bound=[relation;prefix]`.
+    // Each literal is fixed, so the test can assert the rendered text.
     let plain = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.read_table(
@@ -287,8 +293,8 @@ fn an_exact_key_read_asks_in_the_clusters_word_for_it() {
 
 #[test]
 fn all_three_readers_carry_the_selection() {
-    // The three readers build their parameter blocks separately; a selection
-    // lost on one route would read the whole table.
+    // The three readers make their parameter blocks independently. A selection
+    // that does not go on one route reads the full table.
     let selected = || TablePath::new("//tmp/wide").columns(["host"]).range(0..100);
     let expected = r#"path=<columns=[host];ranges=[{lower_limit={row_index=0};upper_limit={row_index=100}}]>"//tmp/wide""#;
 
@@ -327,15 +333,16 @@ fn all_three_readers_carry_the_selection() {
 
 #[test]
 fn a_skiff_read_merges_a_row_range_with_its_schema_columns() {
-    // The Skiff fields select columns and a typed range selects rows; both
+    // The Skiff fields select columns and a typed range selects rows. The two
     // attributes must arrive on the path.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.read_skiff_table(TablePath::new("//tmp/t").range(0..2), &one_column());
     });
 
-    // The whole rendering, so `columns` moving to a sibling parameter fails.
-    // Attributes are in the encoder's BTreeMap order.
+    // The full rendered text, so that the test fails if `columns` moves to a
+    // sibling parameter. Attributes are in the BTreeMap sequence of the
+    // encoder.
     assert!(
         parameters(&head).contains(
             r#"path=<columns=[n];ranges=[{lower_limit={row_index=0};upper_limit={row_index=2}}]>"//tmp/t""#
@@ -346,12 +353,12 @@ fn a_skiff_read_merges_a_row_range_with_its_schema_columns() {
 
 #[test]
 fn a_skiff_read_refuses_a_column_selection_spelled_into_the_string() {
-    // A Skiff read synthesises `columns` from the format's fields, so
-    // `//tmp/t{n}` would be two column selections; the cluster keeps the
-    // attribute and discards the string's at 200 (docs/protocol-reference.md,
-    // *Selecting columns and rows on a path*).
-    // A leading `<…>` is refused because the client cannot parse it to know
-    // whether it names `columns`.
+    // A Skiff read makes `columns` from the fields of the format, so
+    // `//tmp/t{n}` gives two column selections. The cluster keeps the attribute
+    // and discards the selection of the string with a 200
+    // (docs/protocol-reference.md, *Selecting columns and rows on a path*). The
+    // client refuses a `<…>` at the start, because it cannot parse it to know
+    // if it names `columns`.
     let client = Client::new(&nowhere()).with_retries(RetryPolicy::none());
 
     for path in [
@@ -371,8 +378,9 @@ fn a_skiff_read_refuses_a_column_selection_spelled_into_the_string() {
 
 #[test]
 fn a_skiff_read_sends_a_string_spelled_row_range() {
-    // A string-spelled row range composes with the synthesised `columns`:
-    // `<columns=["n"]>"//tmp/t[#3:#5]"` answered rows 3-4 with only `n`.
+    // A row range written in the string operates together with the `columns`
+    // that the client makes: `<columns=["n"]>"//tmp/t[#3:#5]"` answered rows
+    // 3-4 with only `n`.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.read_skiff_table("//tmp/t[#0:#2]", &one_column());
@@ -386,8 +394,9 @@ fn a_skiff_read_sends_a_string_spelled_row_range() {
 
 #[test]
 fn a_skiff_read_refuses_a_second_column_selection() {
-    // The schema's fields and `TablePath::columns` are two projections over
-    // one positional format, so the read is refused before anything is sent.
+    // The fields of the schema and `TablePath::columns` are two projections on
+    // one positional format, so the client refuses the read before it sends a
+    // request.
     let client = Client::new(&nowhere()).with_retries(RetryPolicy::none());
     let error = client
         .read_skiff_table(TablePath::new("//tmp/t").columns(["n"]), &one_column())
@@ -401,11 +410,10 @@ fn a_skiff_read_refuses_a_second_column_selection() {
 
 #[test]
 fn a_write_with_a_read_selection_is_refused_before_anything_is_sent() {
-    // A cluster ignores columns and ranges on a write and replaces the whole
-    // table with a 200 (docs/protocol-reference.md, *Selecting columns and
-    // rows on a path*), so they are refused locally. Nothing answers at this
-    // address, so an attempted request would be a Transport error, not
-    // Config.
+    // A cluster ignores columns and ranges on a write and replaces the full
+    // table with a 200 (docs/protocol-reference.md, *Selecting columns and rows
+    // on a path*). Thus the client refuses them locally. Nothing answers at
+    // this address, so an attempt to send gives a Transport error, not Config.
     let client = Client::new(&nowhere()).with_retries(RetryPolicy::none());
     let row = std::collections::BTreeMap::from([("n", 1_i64)]);
 
@@ -455,8 +463,8 @@ fn a_write_with_a_read_selection_is_refused_before_anything_is_sent() {
 
 #[test]
 fn a_write_path_string_spelling_a_selection_is_refused() {
-    // `write_table_rows("//tmp/t[#0:#2]", rows)` replaced the whole table and
-    // succeeded, so a write path string must be a bare path.
+    // `write_table_rows("//tmp/t[#0:#2]", rows)` replaced the full table and
+    // returned success, so a write path string must be a path only.
     let client = Client::new(&nowhere()).with_retries(RetryPolicy::none());
 
     for path in ["//tmp/t[#0:#2]", "//tmp/t{a,b}", "<append=%true>//tmp/t"] {
@@ -470,8 +478,8 @@ fn a_write_path_string_spelling_a_selection_is_refused() {
 
 #[test]
 fn an_escaped_bracket_is_a_node_name_and_still_writable() {
-    // Rich YPath escapes a literal bracket as `\[`: this is a table named
-    // `t[x]`, not a range.
+    // Rich YPath escapes a literal bracket as `\[`: this is a table with the
+    // name `t[x]`, not a range.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         client.write_table(r"//tmp/t\[x\]", b"").expect("writes");
@@ -485,8 +493,9 @@ fn an_escaped_bracket_is_a_node_name_and_still_writable() {
 
 #[test]
 fn a_read_keeps_passing_a_string_spelled_path_through() {
-    // The cluster reads a string-spelled range correctly, so a read path
-    // travels as a bare string, not parsed or rewritten.
+    // The cluster reads a range written in the string correctly. Thus a read
+    // path goes as a string with no attributes, and the client does not parse
+    // or change it.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.read_table("//tmp/t[#0:#2]");
@@ -500,12 +509,12 @@ fn a_read_keeps_passing_a_string_spelled_path_through() {
 
 #[test]
 fn a_read_refuses_a_selection_spelled_twice() {
-    // A string carrying `[…]` plus a typed range: the cluster keeps the
-    // attribute and discards the string's range at 200 without a word.
+    // A string that has `[…]` and also a typed range. The cluster keeps the
+    // attribute and discards the range of the string with a 200 and no message.
     //
-    // Every reader builds its parameters separately, so each must refuse.
-    // Nothing answers at this address, so an attempted request would be a
-    // Transport error, not Config.
+    // Each reader makes its parameters independently, so each must refuse.
+    // Nothing answers at this address, so an attempt to send gives a Transport
+    // error, not Config.
     let client = Client::new(&nowhere()).with_retries(RetryPolicy::none());
     let doubled = || TablePath::new("//tmp/t[#0:#2]").range(0..2);
 
@@ -522,8 +531,9 @@ fn a_read_refuses_a_selection_spelled_twice() {
         ),
         (
             "read_table_streaming",
-            // `expect_err` needs a `Debug` success value and a `TableReader`
-            // has none, so the success case is spelled out.
+            // `expect_err` must have a success value with `Debug`, and a
+            // `TableReader` has none, so the code writes the success case in
+            // full.
             match client.read_table_streaming(doubled()) {
                 Ok(_) => panic!("read_table_streaming did not refuse a doubled selection"),
                 Err(error) => error,
@@ -547,11 +557,12 @@ fn a_read_refuses_a_selection_spelled_twice() {
 
 #[test]
 fn a_read_refuses_a_range_asking_for_rows_no_table_has() {
-    // A backwards range is answered 200 with no rows, and a negative
-    // `row_index` is clamped to 0 (docs/protocol-reference.md, *Selecting
-    // columns and rows on a path*); neither is reported, so both are refused.
+    // The cluster answers a range that goes backward with 200 and no rows. It
+    // clamps a negative `row_index` to 0 (docs/protocol-reference.md,
+    // *Selecting columns and rows on a path*). The cluster reports no error for
+    // the two cases, so the client refuses them.
     let client = Client::new(&nowhere()).with_retries(RetryPolicy::none());
-    // From variables, since clippy rejects the literal `5..3`.
+    // From variables, because clippy rejects the literal `5..3`.
     let (from, to) = (5_i64, 3_i64);
 
     let refusals: Vec<(&str, ClientError)> = vec![
@@ -587,9 +598,10 @@ fn a_read_refuses_a_range_asking_for_rows_no_table_has() {
 
 #[test]
 fn a_read_sends_an_empty_column_selection() {
-    // `<columns=[]>` answers one empty map per row and composes with a range,
-    // counting a range's rows with no column bytes, which `Client::row_count`
-    // (the whole-table `@row_count`) cannot. So it is sent as an empty list.
+    // `<columns=[]>` answers one empty map for each row and operates together
+    // with a range. It counts the rows of a range with no column bytes, which
+    // `Client::row_count` (the `@row_count` of the full table) cannot do. Thus
+    // the client sends it as an empty list.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.read_table(
@@ -609,8 +621,8 @@ fn a_read_sends_an_empty_column_selection() {
 
 #[test]
 fn an_abort_reason_cannot_break_out_of_its_header() {
-    // The reason is caller's text in an HTTP header: a raw newline would end
-    // the header and start a forged one. The YSON encoder escapes it.
+    // The abort message is text of the caller in an HTTP header: a raw newline
+    // ends the header and starts a forged header. The YSON encoder escapes it.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         client
@@ -630,7 +642,7 @@ fn an_abort_reason_cannot_break_out_of_its_header() {
         !head.lines().any(|line| line.starts_with("X-Forged")),
         "the reason smuggled a header into the request:\n{head}"
     );
-    // One `X-YT-Parameters` line holds the whole parameter block.
+    // One `X-YT-Parameters` line holds the full parameter block.
     assert_eq!(
         head.lines()
             .filter(|line| line.to_lowercase().starts_with("x-yt-parameters:"))
@@ -652,22 +664,23 @@ fn an_abort_carries_its_reason_and_no_mutation_id() {
     let params = parameters(&head);
     assert!(head.starts_with("POST /api/v4/abort_operation"), "{head}");
     assert!(params.contains(r#"operation_id="1-2-3-4""#), "{params}");
-    // The reason tells whoever finds the aborted operation who stopped it.
+    // The message tells the person who finds the aborted operation who stopped
+    // it.
     assert!(
         params.contains(r#"abort_message="stopped by the test""#),
         "{params}"
     );
-    // No mutation ID, though the command mutates: the master's mutation cache
-    // does not cover scheduler commands, and a resend under the same ID is
-    // answered `No such operation` (verified on a cluster).
+    // No mutation ID, although the command mutates. The mutation cache of the
+    // master does not cover scheduler commands. The cluster answers a second
+    // send with the same ID with `No such operation` (verified on a cluster).
     assert!(!params.contains("mutation_id"), "{params}");
     assert!(!params.contains("retry="), "{params}");
 }
 
 #[test]
 fn an_abort_without_a_reason_sends_no_empty_message() {
-    // An empty `abort_message` would show as a blank line under "aborted by
-    // user request" in the operation's error document.
+    // An empty `abort_message` shows as an empty line below "aborted by user
+    // request" in the error document of the operation.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         client.abort_operation("1-2-3-4", None).expect("aborts");
@@ -683,8 +696,9 @@ fn an_abort_without_a_reason_sends_no_empty_message() {
 #[test]
 fn every_request_asks_for_a_compressed_answer() {
     // `ureq` asks for compression because its `gzip` feature is on
-    // (docs/protocol-reference.md, *Authentication and compression*); a
-    // cluster answers either way, only larger.
+    // (docs/protocol-reference.md, *Authentication and compression*). A cluster
+    // answers with or without compression, and the answer without it is only
+    // larger.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         assert_eq!(client.exists("//tmp").ok(), Some(true));
@@ -708,8 +722,8 @@ fn the_parameters_travel_as_a_header_and_not_a_query_string() {
         head.starts_with("GET /api/v4/exists HTTP/1.1"),
         "the command is the path, with nothing appended:\n{head}"
     );
-    // The body carries a data stream, and API v4 does not read parameters
-    // from the query string.
+    // The body contains a data stream, and API v4 does not read parameters from
+    // the query string.
     assert!(
         head.contains(r#"x-yt-parameters: {path="//tmp/some/path"}"#)
             || head.contains(r#"X-YT-Parameters: {path="//tmp/some/path"}"#),
@@ -815,7 +829,7 @@ fn a_token_is_carried_as_an_oauth_authorization() {
 
 #[test]
 fn an_unauthenticated_client_sends_no_authorization_at_all() {
-    // Absent, not empty: a proxy treats the two differently.
+    // Absent, not empty: a proxy does not do the same for the two.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.exists("//tmp");
@@ -829,9 +843,9 @@ fn an_unauthenticated_client_sends_no_authorization_at_all() {
 
 #[test]
 fn a_trace_context_travels_as_a_traceparent_header() {
-    // The proxy puts its span inside a trace named by the W3C `traceparent`
-    // header, which `TryParseTraceParent` reads and all three official
-    // clients send.
+    // The proxy puts its span in a trace that the W3C `traceparent` header
+    // names. `TryParseTraceParent` reads that header and all three official
+    // clients send it.
     let context = TraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
         .expect("a W3C traceparent");
 
@@ -840,7 +854,8 @@ fn a_trace_context_travels_as_a_traceparent_header() {
             .with_retries(RetryPolicy::none())
             .with_trace_context(&context);
 
-        // The read-back a caller logs so the trace can be found again.
+        // The value that a caller reads back and logs, so that the caller can
+        // find the trace again.
         assert_eq!(
             client.traceparent(),
             Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
@@ -849,8 +864,8 @@ fn a_trace_context_travels_as_a_traceparent_header() {
         let _ = client.exists("//tmp");
     });
 
-    // The value is matched case-sensitively: the standard requires lowercase
-    // hex.
+    // The comparison of the value is case-sensitive: in the standard, the hex
+    // must be lowercase.
     let value = header_value(&head, "traceparent");
     assert_eq!(
         value.as_deref(),
@@ -861,8 +876,9 @@ fn a_trace_context_travels_as_a_traceparent_header() {
 
 #[test]
 fn a_tracestate_travels_beside_the_traceparent() {
-    // The standard requires forwarding `tracestate` unmodified with its
-    // `traceparent`. The proxy ignores it; the caller's backend keys off it.
+    // The standard tells a client to forward `tracestate` with no change
+    // together with its `traceparent`. The proxy ignores it. The backend of the
+    // caller uses it as a key.
     let context = TraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
         .expect("a W3C traceparent")
         .with_tracestate("vendora=t61rcWkgMzE,vendorb=x9");
@@ -891,7 +907,7 @@ fn a_tracestate_travels_beside_the_traceparent() {
 
 #[test]
 fn a_traced_client_sends_no_tracestate_it_was_not_given() {
-    // No `tracestate` is sent unless one was given.
+    // The client sends no `tracestate` unless the caller gave one.
     let context = TraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
         .expect("a W3C traceparent");
 
@@ -910,8 +926,9 @@ fn a_traced_client_sends_no_tracestate_it_was_not_given() {
 
 #[test]
 fn a_transaction_inherits_the_clients_trace() {
-    // `with_trace_context` promises this. It holds because `Transaction::start`
-    // clones the client rather than rebuilding it from parts.
+    // `with_trace_context` promises this. It is true because
+    // `Transaction::start` clones the client and does not build it again from
+    // parts.
     let context = TraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
         .expect("a W3C traceparent");
 
@@ -919,8 +936,8 @@ fn a_transaction_inherits_the_clients_trace() {
         let client = Client::new(proxy)
             .with_retries(RetryPolicy::none())
             .with_trace_context(&context);
-        // The reply is not a transaction id, so the start fails to decode and
-        // no ping thread outlives this.
+        // The reply is not a transaction ID, so the start cannot decode it and
+        // no ping thread continues after this.
         let _ = client.start_transaction();
     });
 
@@ -937,7 +954,8 @@ fn a_transaction_inherits_the_clients_trace() {
 
 #[test]
 fn a_client_without_a_trace_context_sends_no_traceparent() {
-    // Sampling costs the cluster, so an untraced client starts no trace.
+    // Sampling has a cost for the cluster, so a client without a trace starts
+    // no trace.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.exists("//tmp");
@@ -951,8 +969,8 @@ fn a_client_without_a_trace_context_sends_no_traceparent() {
 
 #[test]
 fn the_hosts_lookup_carries_the_trace_like_a_command_does() {
-    // `/hosts` is not a command and builds its own request; it carries the
-    // trace context and the token as a command does.
+    // `/hosts` is not a command and makes its own request. It has the trace
+    // context and the token, as a command has.
     let context = TraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
         .expect("a W3C traceparent");
 
@@ -960,7 +978,7 @@ fn the_hosts_lookup_carries_the_trace_like_a_command_does() {
         let client = Client::with_token(proxy, "secret-token")
             .with_retries(RetryPolicy::none())
             .with_trace_context(&context);
-        // The reply is not a host list, so this fails to decode.
+        // The reply is not a host list, so the decoding gives an error.
         let _ = client.heavy_proxy();
     });
 
@@ -982,8 +1000,8 @@ fn the_hosts_lookup_carries_the_trace_like_a_command_does() {
 
 #[test]
 fn a_raw_command_is_dressed_like_every_other_command() {
-    // A raw command carries the token, the header format, the parameters
-    // header and the compression request, like every other command.
+    // A raw command has the token, the header format, the parameters header and
+    // the compression request, as each other command has.
     let head = capture(|proxy| {
         let client = Client::with_token(proxy, "secret-token").with_retries(RetryPolicy::none());
         let _ = client.raw_command(
@@ -1014,11 +1032,11 @@ fn a_raw_command_is_dressed_like_every_other_command() {
     );
 }
 
-/// A refusal that has to happen before the socket does.
+/// A refusal that must occur before the socket opens.
 #[test]
 fn a_multi_table_skiff_write_is_refused_before_anything_is_sent() {
-    // Nothing listens on this port, so a Config error proves the format was
-    // checked before the transport was reached.
+    // Nothing listens on this port, so a Config error proves that the client
+    // examined the format before it used the transport.
     let client = Client::new("http://127.0.0.1:1").with_retries(RetryPolicy::none());
     let two_tables = SkiffFormat::new(vec![
         SkiffSchemaRef::Inline(SkiffSchema::tuple([SkiffSchema::named(
@@ -1034,8 +1052,8 @@ fn a_multi_table_skiff_write_is_refused_before_anything_is_sent() {
 
     let error = client
         .write_table_with_format(
-            // Truncated: with the checks reversed, this byte would produce a
-            // misleading decode error.
+            // Truncated: with the checks in the opposite sequence, this byte
+            // gives a decode error that is not the true cause.
             TablePath::from("//tmp/out"),
             b"\x00",
             &DataFormat::skiff(two_tables),
@@ -1053,8 +1071,8 @@ fn a_multi_table_skiff_write_is_refused_before_anything_is_sent() {
 
 #[test]
 fn a_suspend_says_what_to_do_with_the_running_jobs() {
-    // `abort_running_jobs` is always sent, either way: one value lets started
-    // jobs finish, the other throws their work away.
+    // The client always sends `abort_running_jobs`, for the two values. One
+    // value lets started jobs complete, and the other discards their work.
     for abort_running_jobs in [false, true] {
         let head = capture(|proxy| {
             let client = Client::new(proxy).with_retries(RetryPolicy::none());
@@ -1075,9 +1093,10 @@ fn a_suspend_says_what_to_do_with_the_running_jobs() {
 
 #[test]
 fn the_scheduler_commands_carry_no_mutation_id() {
-    // The master's mutation cache does not cover scheduler commands: a resend
-    // under the same ID is answered `No such operation`. Suspend is retried on
-    // its own idempotency, since a second suspend is accepted.
+    // The mutation cache of the master does not cover scheduler commands: the
+    // cluster answers a second send with the same ID with `No such operation`.
+    // The client tries a suspend again because the suspend is idempotent: the
+    // cluster accepts a second suspend.
     let heads = [
         (
             "suspend_operation",
@@ -1117,9 +1136,8 @@ fn the_scheduler_commands_carry_no_mutation_id() {
 
 #[test]
 fn updated_parameters_travel_in_the_header_and_not_in_the_body() {
-    // The command reference calls the input "structured", but the registry
-    // the proxy implements says `null`: the parameters go in
-    // `X-YT-Parameters`.
+    // The command reference calls the input "structured", but the registry that
+    // the proxy uses has `null`: the parameters go in `X-YT-Parameters`.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         client
@@ -1151,8 +1169,9 @@ fn updated_parameters_travel_in_the_header_and_not_in_the_body() {
 
 #[test]
 fn an_update_that_changes_nothing_is_refused_before_it_is_sent() {
-    // A cluster answers an empty update 200 and does nothing. Nothing listens
-    // on this port, so a Config error proves the check ran first.
+    // A cluster answers an empty update with 200 and does nothing. Nothing
+    // listens on this port, so a Config error proves that the client did the
+    // check first.
     let client = Client::new("http://127.0.0.1:1").with_retries(RetryPolicy::none());
     let error = client
         .update_operation_parameters("1-2-3-4", &OperationParameters::new())
@@ -1183,8 +1202,8 @@ fn an_alias_lookup_asks_for_runtime_information() {
 
 #[test]
 fn the_whole_operation_document_is_asked_for_by_naming_no_attributes() {
-    // `attributes=[]` asks for no attributes and gets `{}`; leaving it out
-    // asks for everything, so an empty slice is not sent.
+    // `attributes=[]` asks for no attributes and gets `{}`. A request without
+    // it asks for all attributes, so the client does not send an empty slice.
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
         let _ = client.get_operation("1-2-3-4", &[]);
@@ -1217,7 +1236,8 @@ fn a_filtered_listing_sends_its_filter_and_nothing_else() {
 fn a_job_is_asked_for_by_operation_and_job() {
     let head = capture(|proxy| {
         let client = Client::new(proxy).with_retries(RetryPolicy::none());
-        // The stub's answer names no job; only the request is checked.
+        // The answer of the stub names no job. The test examines only the
+        // request.
         let _ = client.get_job("1-2-3-4", "5-6-7-8");
     });
 
@@ -1228,52 +1248,55 @@ fn a_job_is_asked_for_by_operation_and_job() {
     );
 }
 
-// ------------------------------------------- where a command is sent, and why
+// ---------------------------------------------- where a command goes, and why
 //
-// A cluster answers a heavy command the same whichever proxy was asked, so
-// only a record of which listener was spoken to tells routing apart.
+// A cluster answers a heavy command the same for each proxy that gets it. Thus
+// only a record of which listener got the request shows the routing.
 
-/// A stand-in proxy that keeps serving, and remembers what it was asked.
+/// A substitute proxy that continues to serve and keeps a record of the
+/// requests.
 ///
-/// Unlike [`capture`], it stays up and records every request, since routing
-/// is about which address each request went to.
+/// [`capture`] serves one request. This proxy stays in operation and records
+/// each request, because routing is about the address that each request went
+/// to.
 struct Proxy {
     address: std::net::SocketAddr,
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-/// What a stand-in proxy does with `GET /hosts`.
+/// What a substitute proxy does with `GET /hosts`.
 #[derive(Clone)]
 enum Hosts {
     /// Answers 200 with this JSON body.
     List(String),
     /// Answers 404: a cluster with no such endpoint.
     Absent,
-    /// Answers a "not now" status, as a restarting proxy does.
+    /// Answers a "not now" status, as a proxy that starts again does.
     Status(u16),
-    /// Accepts the question and never answers it.
+    /// Accepts the request and does not answer it.
     Hang,
     /// Answers this body after the delay: a cluster slower than the budget.
     Slow(std::time::Duration, String),
-    /// Answers each ask with the next `(status, body)`; the last one repeats.
-    /// A `/hosts` whose answer changes over time, for the refresh tests.
+    /// Answers each request with the next `(status, body)`, and uses the last
+    /// one again after that. This is a `/hosts` with an answer that changes
+    /// with time, for the refresh tests.
     Sequence(Vec<(u16, String)>),
 }
 
-/// What a stand-in proxy does with a **heavy** command.
+/// What a substitute proxy does with a heavy command.
 ///
-/// `Any` serves everything, like a single-node installation. A real control
-/// proxy refuses a heavy request, and `Control` does too, so a client that
-/// stopped routing fails.
+/// `Any` serves all commands, as an installation with one node does. The
+/// control proxy of an actual cluster refuses a heavy request, and `Control`
+/// also refuses it. Thus a client that stopped routing gets an error.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
-    /// Serves every command, whatever its weight.
+    /// Serves each command, heavy or light.
     Any,
-    /// Refuses a heavy command the way a real control proxy does.
+    /// Refuses a heavy command as the control proxy of an actual cluster does.
     Control,
 }
 
-/// The commands a control proxy will not serve: those of the modelled
+/// The commands that a control proxy does not serve. They are the modeled
 /// commands that are `isHeavy` in `REGISTER_ALL` and `REGISTER` in
 /// `driver.cpp`.
 const HEAVY_COMMANDS: &[&str] = &[
@@ -1295,13 +1318,14 @@ impl Proxy {
         Self::answering(hosts.map_or(Hosts::Absent, Hosts::List), 200)
     }
 
-    /// A proxy that answers `/hosts` one way and commands with `commands`.
+    /// A proxy that answers `/hosts` as `hosts` tells it and commands with
+    /// `commands`.
     fn answering(hosts: Hosts, commands: u16) -> Self {
         Self::in_role(hosts, commands, Role::Any)
     }
 
-    /// A **control** proxy: it names heavy proxies and serves none of their
-    /// work itself.
+    /// A control proxy: it names heavy proxies and does none of their work
+    /// itself.
     fn control(hosts: String) -> Self {
         Self::in_role(Hosts::List(hosts), 200, Role::Control)
     }
@@ -1317,9 +1341,10 @@ impl Proxy {
                 let Ok(stream) = stream else { return };
                 let hosts = hosts.clone();
                 let seen = std::sync::Arc::clone(&served);
-                // One thread per connection: a client that opened a second
-                // while the first sat pooled would deadlock against a server
-                // answering them in turn.
+                // One thread for each connection. A client can open a second
+                // connection while the first is in the pool. With a server that
+                // answers connections one after the other, the result is a
+                // deadlock.
                 std::thread::spawn(move || serve(stream, hosts, commands, role, seen));
             }
         });
@@ -1327,17 +1352,18 @@ impl Proxy {
         Self { address, seen }
     }
 
-    /// The address to configure a client with.
+    /// The address for the configuration of a client.
     fn url(&self) -> String {
         format!("http://{}", self.address)
     }
 
-    /// The address as `/hosts` names one: a bare host and port, no scheme.
+    /// The address as `/hosts` names one: a host and a port only, with no
+    /// scheme.
     fn host(&self) -> String {
         self.address.to_string()
     }
 
-    /// The request line of everything served so far.
+    /// The request line of each request that the proxy served.
     fn requests(&self) -> Vec<String> {
         self.seen
             .lock()
@@ -1347,7 +1373,7 @@ impl Proxy {
             .collect()
     }
 
-    /// Everything served so far, headers and all.
+    /// Each request that the proxy served, with its headers.
     fn heads(&self) -> Vec<String> {
         self.seen
             .lock()
@@ -1356,7 +1382,7 @@ impl Proxy {
     }
 }
 
-/// Answers requests on one connection until the client hangs up.
+/// Answers requests on one connection until the client closes it.
 fn serve(
     mut stream: std::net::TcpStream,
     hosts: Hosts,
@@ -1365,8 +1391,8 @@ fn serve(
     seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 ) {
     let mut reader = BufReader::new(stream.try_clone().expect("clones"));
-    // Held open and never answered, for `Hosts::Hang`: dropping the socket
-    // would be a connection reset instead.
+    // For `Hosts::Hang`: the proxy holds the socket open and does not answer. A
+    // dropped socket is a connection reset and not a hang.
     let mut hung = Vec::new();
 
     loop {
@@ -1437,7 +1463,7 @@ fn serve(
     }
 }
 
-/// A response carrying `body`, on a connection that stays open.
+/// A response that contains `body`, on a connection that stays open.
 fn reply(status: u16, body: &[u8]) -> Vec<u8> {
     let mut reply = format!(
         "HTTP/1.1 {status} .\r\nContent-Length: {}\r\nContent-Type: application/x-yt-yson-text\r\n\r\n",
@@ -1448,10 +1474,11 @@ fn reply(status: u16, body: &[u8]) -> Vec<u8> {
     reply
 }
 
-/// What a control proxy answers a heavy request with input data.
+/// The answer of a control proxy to a heavy request with input data.
 ///
-/// The cluster's shape, from `TContext::TryRedirectHeavyRequests`: 503 with
-/// `Retry-After` and the reason in `X-YT-Error`, which the client reports.
+/// The shape is that of the cluster, from `TContext::TryRedirectHeavyRequests`:
+/// 503 with `Retry-After` and the cause in `X-YT-Error`, which the client
+/// reports.
 fn refusal() -> Vec<u8> {
     let error =
         r#"{"code":1,"message":"Control proxy may not serve heavy requests with input data"}"#;
@@ -1459,34 +1486,38 @@ fn refusal() -> Vec<u8> {
         .into_bytes()
 }
 
-/// An address nothing is listening on, for a proxy that has gone away.
+/// An address on which nothing listens, for a proxy that is gone.
 ///
-/// A connection to it must be refused at once, and no other stub in the suite
-/// may ever be bound to it. Binding `127.0.0.1:0` and dropping the listener
-/// fails the second rule: across a suite that binds thousands of sockets the
-/// OS hands the freed port to another test's `TcpListener::bind`.
+/// The OS must refuse a connection to it immediately, and no other stub in the
+/// suite can bind to it. A bind of `127.0.0.1:0` and then a drop of the
+/// listener breaks the second rule. In a suite that binds thousands of sockets,
+/// the OS gives the released port to the `TcpListener::bind` of a different
+/// test.
 ///
-/// A **privileged** port cannot be assigned that way: `bind("127.0.0.1:0")`
-/// draws from the ephemeral range only (32768+ on Linux, 49152+ on macOS). The
-/// refusal is verified, so a port something on the machine listens on is
-/// skipped.
+/// The OS cannot give a privileged port by that method: `bind("127.0.0.1:0")`
+/// gets ports only from the ephemeral range (32768+ on Linux, 49152+ on macOS).
+/// The function makes sure of the refusal, so it does not use a port on which a
+/// process of the machine listens.
 fn nowhere() -> String {
     for port in 1u16..=16 {
         let address = format!("127.0.0.1:{port}");
         let socket = address.parse().expect("a valid loopback address");
         match TcpStream::connect_timeout(&socket, std::time::Duration::from_millis(200)) {
             Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return address,
-            // A listener answered, or the connect timed out: try the next.
+            // A listener answered, or the connect timed out: the loop tries the
+            // next port.
             _ => continue,
         }
     }
     panic!("no reserved loopback port refused a connection; cannot address nowhere");
 }
 
-/// A client that discovers, though it is talking to a listener on loopback.
+/// A client that does discovery, although it connects to a listener on
+/// loopback.
 ///
-/// Discovery is off by default for a loopback address, where every listener
-/// here is, so the tests about discovery turn it on explicitly.
+/// Discovery is off by default for a loopback address, and each listener in
+/// this file is on loopback. Thus the tests about discovery set it to on
+/// explicitly.
 fn discovering(proxy: &Proxy) -> Client {
     Client::new(&proxy.url())
         .with_retries(RetryPolicy::none())
@@ -1495,9 +1526,9 @@ fn discovering(proxy: &Proxy) -> Client {
 
 #[test]
 fn a_heavy_command_goes_to_the_proxy_the_cluster_names() {
-    // A heavy command goes to the proxy `/hosts` names, not to the configured
-    // address (`YT_PROXY`), which with separate roles is a control proxy that
-    // refuses it.
+    // A heavy command goes to the proxy that `/hosts` names, not to the
+    // configured address (`YT_PROXY`). With different roles for the proxies,
+    // the configured address is a control proxy that refuses the command.
     let heavy = Proxy::new(None);
     let control = Proxy::new(Some(format!(r#"["{}"]"#, heavy.host())));
 
@@ -1527,7 +1558,8 @@ fn a_heavy_command_goes_to_the_proxy_the_cluster_names() {
     );
 }
 
-/// One table of one named column — enough to make a Skiff call well formed.
+/// One table with one named column, which is sufficient to make a correctly
+/// formed Skiff call.
 fn one_column() -> SkiffFormat {
     SkiffFormat::new(vec![SkiffSchemaRef::Inline(SkiffSchema::tuple([
         SkiffSchema::named("n", SkiffWireType::Int64),
@@ -1537,17 +1569,19 @@ fn one_column() -> SkiffFormat {
 
 #[test]
 fn every_heavy_shape_goes_there_and_the_cluster_is_asked_once() {
-    // Every route through the transport (`call`, `upload`, `open`): tables,
-    // files and Skiff in both directions, a job's stderr, and the four
-    // dynamic-table commands. One lookup serves them all, since the answer is
-    // kept for the refresh interval, a minute by default (pinned in
-    // `a_stale_answer_is_refreshed_by_the_next_heavy_command_and_a_fresh_one_is_not`).
+    // Each route through the transport (`call`, `upload`, `open`): tables,
+    // files and Skiff in the two directions, the stderr of a job, and the four
+    // dynamic-table commands. One lookup serves them all, because the client
+    // keeps the answer for the refresh interval, one minute by default.
+    // `a_stale_answer_is_refreshed_by_the_next_heavy_command_and_a_fresh_one_is_not`
+    // is the test of the default.
     //
-    // The pool has one host, so the random pick leaves the order as called;
-    // the reads fail on the answer after a 200, which drops nobody.
+    // The pool has one host, so the random selection keeps the sequence of the
+    // calls. The reads give an error on the answer after a 200, which removes
+    // no host.
     //
-    // Each call site is one `Repeatable::Heavy` away from the control proxy;
-    // `write_file` carries every worker upload.
+    // Each call site is one `Repeatable::Heavy` away from the control proxy.
+    // `write_file` does each worker upload.
     let heavy = Proxy::new(None);
     let control = Proxy::new(Some(format!(r#"["{}"]"#, heavy.host())));
     let client = discovering(&control);
@@ -1564,7 +1598,8 @@ fn every_heavy_shape_goes_there_and_the_cluster_is_asked_once() {
     client
         .write_skiff_table("//tmp/t", b"", &skiff)
         .expect("skiff write");
-    // The stub's answer is not a table: these fail after the request.
+    // The answer of the stub is not a table: these calls give an error after
+    // the request.
     let _ = client.read_table("//tmp/t");
     let _ = client.read_table_streaming("//tmp/t");
     let _ = client.read_skiff_table("//tmp/t", &skiff);
@@ -1577,8 +1612,8 @@ fn every_heavy_shape_goes_there_and_the_cluster_is_asked_once() {
     let _ = client.insert_rows_dynamic("//tmp/d", &key, &Default::default());
     let _ = client.delete_rows_dynamic("//tmp/d", &key, &Default::default());
 
-    // The `get` is the buffered `read_file`'s size check, a light command, so
-    // it stays on the configured address.
+    // The `get` is the size check of the buffered `read_file`. It is a light
+    // command, so it stays on the configured address.
     assert_eq!(
         control.requests(),
         ["GET /hosts HTTP/1.1", "GET /api/v4/get HTTP/1.1"],
@@ -1607,8 +1642,8 @@ fn every_heavy_shape_goes_there_and_the_cluster_is_asked_once() {
 
 #[test]
 fn a_light_command_stays_where_the_client_was_pointed() {
-    // Cypress, scheduler and master commands are the control proxy's work, and
-    // no `/hosts` lookup goes in front of them.
+    // Cypress, scheduler and master commands are the work of the control proxy,
+    // and no `/hosts` lookup comes before them.
     let heavy = Proxy::new(None);
     let control = Proxy::new(Some(format!(r#"["{}"]"#, heavy.host())));
     let client = discovering(&control);
@@ -1634,8 +1669,8 @@ fn a_light_command_stays_where_the_client_was_pointed() {
 
 #[test]
 fn a_cluster_that_names_no_heavy_proxy_keeps_serving_the_uploads_itself() {
-    // A single-node installation, or one without separate roles: the empty
-    // answer is kept, and the configured address serves the uploads.
+    // An installation with one node, or one without different roles: the client
+    // keeps the empty answer, and the configured address serves the uploads.
     let control = Proxy::new(Some("[]".to_owned()));
     let client = discovering(&control);
 
@@ -1654,8 +1689,9 @@ fn a_cluster_that_names_no_heavy_proxy_keeps_serving_the_uploads_itself() {
 
 #[test]
 fn a_cluster_with_no_hosts_endpoint_is_not_asked_before_every_upload() {
-    // A 404 is deterministic, so it is not asked again before each upload. A
-    // failure that might pass is judged by the retry policy's rule.
+    // A 404 is deterministic, so the client does not ask again before each
+    // upload. The rule of the retry policy decides about an error that is
+    // possibly temporary.
     let control = Proxy::new(None);
     let client = discovering(&control);
 
@@ -1674,11 +1710,12 @@ fn a_cluster_with_no_hosts_endpoint_is_not_asked_before_every_upload() {
 
 #[test]
 fn a_heavy_proxy_that_cannot_be_reached_gives_the_configured_address_back() {
-    // A single-node container reached at `172.17.0.2` is not local, so
-    // discovery runs, and `/hosts` names a container-internal host nothing
-    // outside can dial. The first upload fails and is not re-sent (heavy
-    // commands are not retried); the dead host is dropped, and later uploads
-    // go to the configured address without asking again.
+    // A container with one node at `172.17.0.2` is not local, so discovery
+    // runs. `/hosts` names a host internal to the container, to which no
+    // external process can connect. The first upload gives an error and the
+    // client does not send it again (heavy commands get no retry). The client
+    // removes the dead host, and subsequent uploads go to the configured
+    // address without a new lookup.
     let dead = nowhere();
     let control = Proxy::new(Some(format!(r#"["{dead}"]"#)));
     let client = discovering(&control);
@@ -1700,8 +1737,8 @@ fn a_heavy_proxy_that_cannot_be_reached_gives_the_configured_address_back() {
 
 #[test]
 fn a_failure_at_a_discovered_proxy_says_which_one() {
-    // A discovered address appears nowhere in the caller's code, so the error
-    // names it: `write_table at <host>:`.
+    // A discovered address is not in the code of the caller, so the error names
+    // it: `write_table at <host>:`.
     let dead = nowhere();
     let control = Proxy::new(Some(format!(r#"["{dead}"]"#)));
 
@@ -1719,9 +1756,9 @@ fn a_failure_at_a_discovered_proxy_says_which_one() {
 
 #[test]
 fn a_failure_at_the_configured_address_is_not_dressed_up_as_a_routed_one() {
-    // A failure at the configured address is not named as a routed one. Both
-    // uploads fail with the same 503; only the first went where the client
-    // chose.
+    // The error does not name a failure at the configured address as a routed
+    // failure. The two uploads get the same 503. Only the first went to an
+    // address that the client selected.
     let heavy = Proxy::answering(Hosts::Absent, 503);
     let control = Proxy::answering(Hosts::List(format!(r#"["{}"]"#, heavy.host())), 503);
     let client = discovering(&control);
@@ -1743,11 +1780,11 @@ fn a_failure_at_the_configured_address_is_not_dressed_up_as_a_routed_one() {
 
 #[test]
 fn a_settled_lookup_survives_a_failed_upload() {
-    // A 404 `/hosts` settles that the cluster serves its own heavy commands,
-    // and a 503 at that address says nothing about the lookup.
+    // A 404 from `/hosts` settles that the cluster serves its own heavy
+    // commands, and a 503 at that address tells nothing about the lookup.
     //
-    // **The retry window is zero**: at the default ten seconds a forgotten
-    // answer and a settled one look identical for the whole test.
+    // The retry window is zero: with the default of ten seconds, a forgotten
+    // answer and a settled answer look the same for the full test.
     let control = Proxy::answering(Hosts::Absent, 503);
     let client = discovering(&control).with_hosts_retry_after(std::time::Duration::ZERO);
 
@@ -1767,9 +1804,9 @@ fn a_settled_lookup_survives_a_failed_upload() {
 
 #[test]
 fn a_lookup_that_did_not_settle_is_asked_again_and_a_settled_one_is_not() {
-    // `Configured` and `FellBack` differ only once the retry window has
-    // passed, so the window is zero here. 404 is deterministic and settles the
-    // question; 503 says only "not now".
+    // `Configured` and `FellBack` are different only after the retry window, so
+    // the window is zero in this test. 404 is deterministic and settles the
+    // question. 503 tells only "not now".
     let settled = Proxy::answering(Hosts::Absent, 200);
     let client = discovering(&settled).with_hosts_retry_after(std::time::Duration::ZERO);
 
@@ -1786,8 +1823,8 @@ fn a_lookup_that_did_not_settle_is_asked_again_and_a_settled_one_is_not() {
         "a settled answer was asked about again"
     );
 
-    // An answer declined in full is settled too: the names and the domain rule
-    // will be the same next time.
+    // An answer that the client declined in full is also settled: the names and
+    // the domain rule are the same the next time.
     let refused = Proxy::new(Some(r#"["n0132-sas.somewhere-else.net"]"#.to_owned()));
     let client = discovering(&refused).with_hosts_retry_after(std::time::Duration::ZERO);
 
@@ -1824,8 +1861,9 @@ fn a_lookup_that_did_not_settle_is_asked_again_and_a_settled_one_is_not() {
 
 #[test]
 fn the_control_proxy_in_these_tests_refuses_a_heavy_command_as_a_real_one_does() {
-    // The routing tests below depend on this: a stub serving every upload
-    // cannot tell a client that routed from one that did not.
+    // The routing tests below use this fact. A stub that serves each upload
+    // cannot show the difference between a client that routed and one that did
+    // not.
     let control = Proxy::control("[]".to_owned());
 
     let error = Client::new(&control.url())
@@ -1839,7 +1877,7 @@ fn the_control_proxy_in_these_tests_refuses_a_heavy_command_as_a_real_one_does()
             .contains("Control proxy may not serve heavy requests with input data"),
         "{error}"
     );
-    // And the refusal names the switch that would have routed it.
+    // And the refusal names the switch that is necessary to route the command.
     assert!(
         error.to_string().contains("with_proxy_discovery"),
         "the refusal says nothing about the routing that would have avoided it: {error}"
@@ -1848,14 +1886,15 @@ fn the_control_proxy_in_these_tests_refuses_a_heavy_command_as_a_real_one_does()
 
 #[test]
 fn a_proxy_that_stumbles_is_dropped_from_the_pool_not_for_the_control_proxy() {
-    // A data proxy answering one transient 503 is dropped from the pool; the
-    // client does not fall back to the configured address, which with
-    // separate roles is a balancer in front of control proxies that refuse
-    // heavy commands.
+    // The client removes from the pool a heavy proxy that answers with one
+    // temporary 503 status. The client does not use the configured address as a
+    // fallback. With different roles, that address is a balancer in front of
+    // control proxies that refuse heavy commands.
     //
-    // The pick is random, so the bad host costs exactly one command: writes
-    // land on the good proxy until one lands on the bad and drops it. The
-    // bound is 64 tries, which a fair pick does not miss by chance.
+    // The selection is random, so the bad host costs one command only. Writes
+    // go to the good proxy until one write goes to the bad proxy and the client
+    // removes that proxy. The bound is 64 tries, which a fair selection does
+    // not miss by chance.
     let bad = Proxy::answering(Hosts::Absent, 503);
     let good = Proxy::new(None);
     let control = Proxy::control(format!(r#"["{}", "{}"]"#, bad.host(), good.host()));
@@ -1890,11 +1929,13 @@ fn a_proxy_that_stumbles_is_dropped_from_the_pool_not_for_the_control_proxy() {
 
 #[test]
 fn heavy_commands_spread_across_the_pool_rather_than_piling_onto_the_first() {
-    // Always taking `[0]` of the load-ordered `/hosts` never rebalances, so
-    // each command picks at random, as both official clients do.
+    // A client that always uses `[0]` of the `/hosts` list, which is in load
+    // sequence, does not balance again. Thus each command selects at random, as
+    // the two official clients do.
     //
-    // Over 64 commands and three hosts, a fair pick leaves a host unvisited
-    // with probability 3·(2/3)^64 ≈ 1.6e-11; a pick pinned to a subset fails.
+    // In 64 commands and three hosts, a fair selection misses a host with
+    // probability 3·(2/3)^64 ≈ 1.6e-11. With a selection that is fixed to a
+    // subset, the test fails.
     let (a, b, c) = (Proxy::new(None), Proxy::new(None), Proxy::new(None));
     let control = Proxy::control(format!(
         r#"["{}", "{}", "{}"]"#,
@@ -1927,11 +1968,12 @@ fn heavy_commands_spread_across_the_pool_rather_than_piling_onto_the_first() {
 fn a_stale_answer_is_refreshed_by_the_next_heavy_command_and_a_fresh_one_is_not() {
     // The documentation says "re-query the /hosts list every minute or every
     // few queries". The refresh is lazy, as in the C++ SDK: the heavy command
-    // that finds the answer stale asks first; no background thread asks.
+    // that finds a stale answer asks first, and no background thread asks.
     //
-    // An interval of zero makes every answer stale, so the second write
-    // re-asks; an hour-long interval does not. The default interval is
-    // pinned in `every_heavy_shape_goes_there_and_the_cluster_is_asked_once`.
+    // With an interval of zero, each answer is stale, so the second write asks
+    // again. With an interval of one hour, it does not.
+    // `every_heavy_shape_goes_there_and_the_cluster_is_asked_once` is the test
+    // of the default interval.
     let heavy = Proxy::new(None);
     let stale = Proxy::new(Some(format!(r#"["{}"]"#, heavy.host())));
     let client = discovering(&stale).with_host_list_refresh_interval(std::time::Duration::ZERO);
@@ -1962,23 +2004,24 @@ fn a_stale_answer_is_refreshed_by_the_next_heavy_command_and_a_fresh_one_is_not(
     assert_eq!(heavy.requests().len(), 2);
 }
 
-/// An interval long enough to act inside and short enough to sleep past (each
-/// sleep adds ~0.4 s). Zero could not tell "put off for another interval" from
-/// "retried before the next upload".
+/// An interval that is sufficiently long to act in and sufficiently short to
+/// sleep through (each sleep adds ~0.4 s). Zero cannot show the difference
+/// between "delayed for one more interval" and "tried again before the next
+/// upload".
 const TEST_INTERVAL: std::time::Duration = std::time::Duration::from_millis(300);
 
-/// Sleeps `TEST_INTERVAL` out, with margin.
+/// Sleeps for more than `TEST_INTERVAL`, with a margin.
 fn outlive_the_interval() {
     std::thread::sleep(TEST_INTERVAL + std::time::Duration::from_millis(100));
 }
 
 #[test]
 fn a_refresh_that_fails_keeps_the_pool_and_waits_out_another_interval() {
-    // A refresh that fails (a coordinator restarting) keeps the pool, and the
-    // next try waits a whole interval, not the short retry window: nothing
-    // waits on the answer, and an earlier retry would stall heavy traffic.
-    // With the retry window at zero, a refresh retried on the wrong clock
-    // asks before the third write.
+    // After a refresh that gives an error (a coordinator that starts again),
+    // the client keeps the pool. The next try waits a full interval, not the
+    // short retry window: nothing waits for the answer, and a retry before that
+    // stalls heavy traffic. With a retry window of zero, a refresh that uses
+    // the incorrect clock asks before the third write.
     let heavy = Proxy::new(None);
     let flaky = Proxy::answering(
         Hosts::Sequence(vec![
@@ -2014,8 +2057,8 @@ fn a_refresh_that_fails_keeps_the_pool_and_waits_out_another_interval() {
 
 #[test]
 fn a_refresh_adopts_the_answer_it_fetched() {
-    // A fresh answer replaces the pool: the cluster names one host, then
-    // another, and the traffic moves. This also restores dropped hosts.
+    // A new answer replaces the pool: the cluster names one host, then a
+    // different host, and the traffic moves. This also restores removed hosts.
     let (first, second) = (Proxy::new(None), Proxy::new(None));
     let moving = Proxy::answering(
         Hosts::Sequence(vec![
@@ -2043,10 +2086,10 @@ fn a_refresh_adopts_the_answer_it_fetched() {
 
 #[test]
 fn a_dropped_host_is_restored_by_the_next_refresh() {
-    // Without a ban list, a persistently bad host (a misissued certificate)
-    // costs one failed command per interval, and a host that was draining
-    // returns as soon as the cluster lists it again. A second failure after
-    // the interval shows the host was restored.
+    // Without a ban list, a host that is always bad (a certificate issued
+    // incorrectly) costs one failed command for each interval. A host that
+    // drained comes back when the cluster lists it again. A second failure
+    // after the interval shows that the refresh restored the host.
     let bad = Proxy::answering(Hosts::Absent, 503);
     let good = Proxy::new(None);
     let control = Proxy::control(format!(r#"["{}", "{}"]"#, bad.host(), good.host()));
@@ -2082,8 +2125,9 @@ fn a_dropped_host_is_restored_by_the_next_refresh() {
 
 #[test]
 fn a_refresh_that_answers_nobody_keeps_the_pool_in_hand() {
-    // A fleet mid-rotation can briefly answer `[]`. The pool in hand is kept
-    // for another interval, and uploads keep reaching the discovered host.
+    // A fleet in the middle of a rotation can answer `[]` for a short time. The
+    // client keeps its pool for one more interval, and uploads continue to go
+    // to the discovered host.
     let heavy = Proxy::new(None);
     let briefly_empty = Proxy::answering(
         Hosts::Sequence(vec![
@@ -2108,8 +2152,8 @@ fn a_refresh_that_answers_nobody_keeps_the_pool_in_hand() {
 
 #[test]
 fn an_emptied_pool_asks_the_cluster_again_after_the_window() {
-    // A pool with every host dropped uses the configured address for the
-    // retry window; the first heavy command after it asks again.
+    // A pool with each host removed uses the configured address for the retry
+    // window. The first heavy command after the window asks again.
     let dead = nowhere();
     let control = Proxy::new(Some(format!(r#"["{dead}"]"#)));
     let client = discovering(&control).with_hosts_retry_after(std::time::Duration::ZERO);
@@ -2128,8 +2172,9 @@ fn an_emptied_pool_asks_the_cluster_again_after_the_window() {
 
 #[test]
 fn an_interval_of_forever_disables_the_refresh() {
-    // `Duration::MAX` never elapses and does not panic: the pool compares
-    // `elapsed()` with the interval rather than adding it to an `Instant`.
+    // `Duration::MAX` does not elapse and does not panic: the pool compares
+    // `elapsed()` with the interval and does not add the interval to an
+    // `Instant`.
     let heavy = Proxy::new(None);
     let control = Proxy::new(Some(format!(r#"["{}"]"#, heavy.host())));
     let client = discovering(&control).with_host_list_refresh_interval(std::time::Duration::MAX);
@@ -2148,8 +2193,8 @@ fn an_interval_of_forever_disables_the_refresh() {
 #[test]
 fn a_cluster_that_named_nobody_is_asked_again_an_interval_later() {
     // An empty answer, as during a rolling restart, expires with the refresh
-    // interval like a pool: an empty answer, then a real one, and the third
-    // upload routes.
+    // interval, as a pool does. The sequence is an empty answer, then an answer
+    // with a host, and the third upload routes.
     let heavy = Proxy::new(None);
     let recovering = Proxy::answering(
         Hosts::Sequence(vec![
@@ -2179,10 +2224,11 @@ fn a_cluster_that_named_nobody_is_asked_again_an_interval_later() {
 
 #[test]
 fn a_proxy_that_refuses_heavy_work_is_given_up_like_one_that_cannot_be_reached() {
-    // `/hosts` lists what `default_role_filter`, an operator-set coordinator
-    // parameter, says, so it may name a control proxy. That refuses with
-    // cluster code 1, not retriable but the host's fault, so it is dropped
-    // like an unreachable host: at most one command reaches it.
+    // `/hosts` lists the proxies of `default_role_filter`, a coordinator
+    // parameter that an operator sets, so it can name a control proxy. That
+    // proxy refuses with cluster code 1, which is not retriable, but the host
+    // is the cause. Thus the client removes it as it removes an unreachable
+    // host: a maximum of one command gets to it.
     let good = Proxy::new(None);
     let wrong_role = Proxy::control("[]".to_owned());
     let control = Proxy::control(format!(r#"["{}", "{}"]"#, wrong_role.host(), good.host()));
@@ -2213,11 +2259,13 @@ fn a_proxy_that_refuses_heavy_work_is_given_up_like_one_that_cannot_be_reached()
 
 #[test]
 fn a_refusal_at_the_configured_address_says_what_would_have_routed_it() {
-    // A name declined under the domain rule leaves the control proxy's
-    // refusal; the error names `with_heavy_proxies_anywhere`, the builder call
-    // that would have used it.
+    // After the client declined a name because of the domain rule, the refusal
+    // of the control proxy stays. The error names
+    // `with_heavy_proxies_anywhere`, the builder call that lets the client use
+    // the name.
     //
-    // A literal `127.0.0.1` admits only itself, so `localhost` is refused.
+    // A literal `127.0.0.1` admits only itself, so the client refuses
+    // `localhost`.
     let elsewhere = Proxy::new(None);
     let named = format!("localhost:{}", elsewhere.address.port());
     let control = Proxy::control(format!(r#"["{named}"]"#));
@@ -2239,9 +2287,9 @@ fn a_refusal_at_the_configured_address_says_what_would_have_routed_it() {
 
 #[test]
 fn a_list_of_proxies_written_out_by_hand_is_what_is_used() {
-    // An explicit list is a boundary: `anywhere` is all-or-nothing, and the
-    // domain rule is a typo guard that admits every tenant of a shared parent
-    // domain.
+    // An explicit list is a boundary: `anywhere` is all or nothing. The domain
+    // rule is a guard against a name written incorrectly, and it admits each
+    // tenant of a shared parent domain.
     let allowed = Proxy::new(None);
     let refused = Proxy::new(None);
     let control = Proxy::control(format!(
@@ -2268,9 +2316,10 @@ fn a_list_of_proxies_written_out_by_hand_is_what_is_used() {
 
 #[test]
 fn the_lookup_budget_can_be_raised_and_not_only_lowered() {
-    // The default lookup budget gives up on a 1.2 s `/hosts`;
-    // `with_hosts_timeout` raises it. The first heavy command is often the
-    // client's first request, with DNS, TCP and TLS inside the budget.
+    // The default lookup budget stops on a `/hosts` that answers after 1.2 s.
+    // `with_hosts_timeout` increases the budget. The first heavy command is
+    // frequently the first request of the client, with DNS, TCP and TLS in the
+    // budget.
     let heavy = Proxy::new(None);
     let slow = Hosts::Slow(
         std::time::Duration::from_millis(1200),
@@ -2305,9 +2354,9 @@ fn the_lookup_budget_can_be_raised_and_not_only_lowered() {
 
 #[test]
 fn a_mistake_at_the_heavy_proxy_does_not_send_the_client_back_to_ask() {
-    // A missing table is missing at every proxy. Only a failure another proxy
-    // might not have (a refused connection, a 503, a banned proxy) gives up a
-    // resolved address.
+    // A missing table is missing at each proxy. The client discards a resolved
+    // address only for an error that possibly does not occur at a different
+    // proxy (a refused connection, a 503, a banned proxy).
     let heavy = Proxy::answering(Hosts::Absent, 404);
     let control = Proxy::new(Some(format!(r#"["{}"]"#, heavy.host())));
     let client = discovering(&control);
@@ -2328,7 +2377,7 @@ fn a_mistake_at_the_heavy_proxy_does_not_send_the_client_back_to_ask() {
 
 #[test]
 fn a_discovery_off_client_never_touches_the_routing_state() {
-    // `with_proxy_discovery(false)` turns the whole feature off: a heavy
+    // `with_proxy_discovery(false)` sets the full feature to off: a heavy
     // failure costs no lock and no lookup.
     let control = Proxy::answering(Hosts::List(r#"["heavy.example.net"]"#.to_owned()), 503);
 
@@ -2350,8 +2399,8 @@ fn a_discovery_off_client_never_touches_the_routing_state() {
 
 #[test]
 fn a_blank_name_in_the_answer_is_passed_over_rather_than_believed() {
-    // A blank name is one of the shapes `heavy_base` refuses; the rest of the
-    // list is still used.
+    // A blank name is one of the shapes that `heavy_base` refuses. The client
+    // continues to use the other names of the list.
     let heavy = Proxy::new(None);
     let control = Proxy::new(Some(format!(r#"["", "   ", "{}"]"#, heavy.host())));
     let client = discovering(&control);
@@ -2364,8 +2413,9 @@ fn a_blank_name_in_the_answer_is_passed_over_rather_than_believed() {
 
 #[test]
 fn an_answer_that_is_not_a_list_of_host_names_settles_the_question() {
-    // An unreadable body is settled like an empty list: the configured
-    // address serves the uploads, and no lookup goes in front of them.
+    // The client settles a body that it cannot read as it settles an empty
+    // list. The configured address serves the uploads, and no lookup comes
+    // before them.
     for nonsense in [
         "not json at all",
         r#"{"hosts": ["n0132-sas.example.net"]}"#,
@@ -2392,11 +2442,12 @@ fn an_answer_that_is_not_a_list_of_host_names_settles_the_question() {
 
 #[test]
 fn a_host_outside_the_configured_domain_is_refused() {
-    // A heavy command carries the token, and on plain http the `/hosts` body
-    // is as easy to forge as a `Location` header, so a name from another
-    // domain is passed over and the upload goes to the configured address.
+    // A heavy command has the token. On plain http, the `/hosts` body is as
+    // easy to forge as a `Location` header. Thus the client ignores a name from
+    // a different domain, and the upload goes to the configured address.
     //
-    // A literal `127.0.0.1` admits only itself, so `localhost` is refused.
+    // A literal `127.0.0.1` admits only itself, so the client refuses
+    // `localhost`.
     let elsewhere = Proxy::new(None);
     let named = format!("localhost:{}", elsewhere.address.port());
     let control = Proxy::new(Some(format!(r#"["{named}"]"#)));
@@ -2418,8 +2469,9 @@ fn a_host_outside_the_configured_domain_is_refused() {
 
 #[test]
 fn an_installation_that_really_does_answer_elsewhere_can_opt_in() {
-    // An installation whose `/hosts` names another domain (a vanity address,
-    // data proxies in another zone) opts in with one builder call.
+    // An installation with a `/hosts` that names a different domain (a vanity
+    // address, heavy proxies in a different zone) opts in with one builder
+    // call.
     let heavy = Proxy::new(None);
     let named = format!("localhost:{}", heavy.address.port());
     let control = Proxy::new(Some(format!(r#"["{named}"]"#)));
@@ -2437,10 +2489,11 @@ fn an_installation_that_really_does_answer_elsewhere_can_opt_in() {
 
 #[test]
 fn the_lookup_has_its_own_budget_and_a_heavy_command_does_not_wait_out_the_clients() {
-    // The lookup has its own budget, not the client's retry policy (five
-    // attempts, backoff, two minutes each), under which a 503 `/hosts` was
-    // measured to cost a heavy command 15 s and a hung one 615 s. The 5 s
-    // bound is loose; the 615 s it rules out is two orders of magnitude away.
+    // The lookup has its own budget, not the retry policy of the client (five
+    // attempts, backoff, two minutes each). With that policy, a 503 `/hosts`
+    // cost a heavy command 15 s and a hung `/hosts` cost 615 s (measured). The
+    // 5 s bound is loose. The 615 s that the bound prevents is two orders of
+    // magnitude away.
     for (what, hosts) in [
         ("503", Hosts::Status(503)),
         ("no answer at all", Hosts::Hang),
@@ -2462,11 +2515,11 @@ fn the_lookup_has_its_own_budget_and_a_heavy_command_does_not_wait_out_the_clien
 
 #[test]
 fn waiting_threads_do_not_queue_up_behind_a_failing_lookup() {
-    // Eight threads, one hung `/hosts`. A failed lookup leaves a verdict (the
-    // configured address, for the retry window), so the seven behind the
-    // first do not repeat it. With the lookup under the client's five-attempt
-    // policy and a failure leaving the state unasked, this was measured at
-    // 8 x 5 = 40 lookups and 240 s.
+    // Eight threads, one hung `/hosts`. A failed lookup gives a result (the
+    // configured address, for the retry window), so the seven threads behind
+    // the first do not do the lookup again. In a measurement, the lookup used
+    // the five-attempt policy of the client and a failure kept the state as not
+    // asked. The cost was 8 x 5 = 40 lookups and 240 s.
     let control = Proxy::answering(Hosts::Hang, 200);
     let client = Client::new(&control.url()).with_proxy_discovery(true);
 
@@ -2492,8 +2545,8 @@ fn waiting_threads_do_not_queue_up_behind_a_failing_lookup() {
 
 #[test]
 fn eight_threads_against_a_healthy_cluster_still_ask_exactly_once() {
-    // The lock is held across the lookup so that the seven threads behind the
-    // first read its answer instead of asking again.
+    // The client holds the lock during the lookup, so that the seven threads
+    // behind the first read its answer and do not ask again.
     let heavy = Proxy::new(None);
     let control = Proxy::new(Some(format!(r#"["{}"]"#, heavy.host())));
     let client = discovering(&control);
@@ -2510,8 +2563,9 @@ fn eight_threads_against_a_healthy_cluster_still_ask_exactly_once() {
 
 #[test]
 fn a_local_cluster_is_never_asked_where_to_send_a_heavy_command() {
-    // A cluster on loopback is local or tunnelled, and the address it
-    // publishes is not reachable from here, so by default no lookup is made.
+    // A cluster on loopback is local or behind a tunnel, and a client on this
+    // machine cannot connect to the address that it publishes. Thus by default
+    // the client does no lookup.
     let control = Proxy::new(Some(r#"["heavy.example.net"]"#.to_owned()));
 
     Client::new(&control.url())
@@ -2524,10 +2578,10 @@ fn a_local_cluster_is_never_asked_where_to_send_a_heavy_command() {
 
 #[test]
 fn an_incomplete_skiff_stream_is_refused_before_sending() {
-    // A port nothing listens on: a request that went out would come back as
-    // a transport error, not as this refusal.
+    // A port on which nothing listens: a request that went out comes back as a
+    // transport error, not as this refusal.
     let client = Client::new("http://127.0.0.1:1");
-    // Table index 0, then three of the eight bytes an int64 needs.
+    // Table index 0, then three of the eight bytes of an int64.
     let rows = [0u8, 0, 1, 2, 3];
 
     let error = client

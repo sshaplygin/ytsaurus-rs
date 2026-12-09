@@ -1,17 +1,17 @@
-//! End-to-end test of the `cat` worker, minus the cluster.
+//! End-to-end test of the `cat` worker, without the cluster.
 //!
-//! This runs the **actual compiled worker binary** the way YTsaurus runs it:
-//! job input on fd 0, output table 0 on fd 1, output table 1 on fd 4.
+//! This test runs the actual compiled worker binary as YTsaurus runs it. Job
+//! input is on fd 0, output table 0 on fd 1, and output table 1 on fd 4.
 //!
-//! The fixtures are **captured from a real YTsaurus cluster** by
-//! `tests/cluster-e2e/capture_fixtures.sh` — `cat_input.bin` is literally the byte
-//! stream a job was handed on fd 0, and the expected outputs are what the
-//! cluster returns for those tables. So this is not a test of our reading of
-//! the specification against itself; the bytes came from YTsaurus.
+//! `tests/cluster-e2e/capture_fixtures.sh` captured the fixtures from an
+//! actual YTsaurus cluster. `cat_input.bin` is the byte stream that a job got
+//! on fd 0, and the expected outputs are what the cluster returns for those
+//! tables. Thus this is not a test of our interpretation of the specification
+//! against itself: the bytes came from YTsaurus.
 //!
-//! What it still cannot cover is the operation plumbing — scheduling, retries,
-//! how a failing job is reported. `tests/cluster-e2e/run_e2e.sh` covers that against a
-//! live cluster.
+//! This test cannot examine the operation infrastructure: scheduling, retries,
+//! and how the cluster reports a failed job. `tests/cluster-e2e/run_e2e.sh`
+//! examines them against an actual cluster.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,7 +31,7 @@ const EXPECTED_TABLE_1: &[u8] =
 const EXPECTED_SINGLE: &[u8] =
     include_bytes!("../../../tests/cluster-e2e/fixtures/cat_expected_single.bin");
 
-/// A scratch directory that cleans up after itself.
+/// A temporary directory. `Drop` deletes it.
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -57,11 +57,11 @@ impl Drop for TempDir {
     }
 }
 
-/// Runs the worker with the job's descriptor layout.
+/// Runs the worker with the descriptor layout of a job.
 ///
-/// `bash` does the descriptor wiring, because that is precisely what the cluster
-/// does for a real job and it keeps the test honest about fd numbering: table 1
-/// really does have to arrive on fd 4.
+/// `bash` connects the descriptors, because the cluster does the same for an
+/// actual job. It also keeps the test correct about fd numbers: table 1 must
+/// come on fd 4.
 fn run_cat(input: &Path, outputs: &[PathBuf], extra_args: &str) -> std::process::Output {
     let mut redirects = String::new();
     for (i, out) in outputs.iter().enumerate() {
@@ -92,8 +92,8 @@ fn read(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-/// Reports the first differing byte, which is far more useful than a 300 KB
-/// assertion dump.
+/// Gives the first byte that is different. That is much more useful than an
+/// assertion dump of 300 KB.
 fn assert_bytes_eq(actual: &[u8], expected: &[u8], what: &str) {
     if actual == expected {
         return;
@@ -114,8 +114,8 @@ fn assert_bytes_eq(actual: &[u8], expected: &[u8], what: &str) {
     );
 }
 
-/// The headline check: with two output tables, every row must come back
-/// byte-for-byte, routed by its input table index.
+/// The primary check: with two output tables, each row must come back byte
+/// for byte, in the table that its input table index sets.
 #[test]
 fn cat_reproduces_its_input_across_two_tables() {
     let dir = TempDir::new("two-tables");
@@ -142,7 +142,8 @@ fn cat_reproduces_its_input_across_two_tables() {
     );
 }
 
-/// With a single output table, everything lands in table 0 in stream order.
+/// With one output table, all rows go to table 0 in the sequence of the
+/// stream.
 #[test]
 fn cat_reproduces_its_input_on_one_table() {
     let dir = TempDir::new("one-table");
@@ -160,8 +161,8 @@ fn cat_reproduces_its_input_on_one_table() {
     assert_bytes_eq(&read(&outputs[0]), EXPECTED_SINGLE, "output table 0");
 }
 
-/// Empty input is a normal case — YTsaurus starts jobs for empty chunks — and
-/// must produce an empty table rather than an error.
+/// Empty input is a usual case, because YTsaurus starts jobs for empty chunks.
+/// The result must be an empty table and not an error.
 #[test]
 fn cat_handles_empty_input() {
     let dir = TempDir::new("empty");
@@ -178,9 +179,9 @@ fn cat_handles_empty_input() {
     assert!(read(&outputs[0]).is_empty(), "empty input produced output");
 }
 
-/// A truncated stream must fail the job loudly. YTsaurus judges a job by its
-/// exit code, so silently succeeding on a short read would publish a table
-/// missing rows.
+/// A truncated stream must fail the job with a clear error. YTsaurus uses the
+/// exit code to decide the result of a job. Thus a job that exits with
+/// success after a short read publishes a table with missing rows.
 #[test]
 fn cat_fails_on_truncated_input() {
     let dir = TempDir::new("truncated");
@@ -202,12 +203,14 @@ fn cat_fails_on_truncated_input() {
     );
 }
 
-/// The uploaded table payloads must still match what the generator produces, so
-/// they cannot drift from the script that documents them.
+/// The uploaded table payloads must stay the same as the output of the
+/// generator. Thus they cannot become different from the script that documents
+/// them.
 ///
-/// This checks `table_rows_*.bin` only. `cat_input.bin` is a capture from a real
-/// cluster and has no generator to compare against — `capture_fixtures.sh`
-/// refreshes it, and the consistency check below stands in for a diff.
+/// This test examines `table_rows_*.bin` only. `cat_input.bin` is a capture
+/// from an actual cluster and has no generator for a comparison.
+/// `capture_fixtures.sh` makes it again, and the consistency check after this
+/// test replaces a diff.
 #[test]
 fn table_payloads_are_reproducible() {
     let script = Path::new(FIXTURES)
@@ -246,10 +249,10 @@ fn table_payloads_are_reproducible() {
     }
 }
 
-/// The captured job input and the captured table contents must agree: every row
-/// the cluster returns for a table has to appear verbatim in what a job was
-/// handed. If that stops holding, the fixtures were captured from different
-/// data and the tests above would be checking the wrong thing.
+/// The captured job input and the captured table contents must agree. Each row
+/// that the cluster returns for a table must be in the job input with no
+/// change. If not, the fixtures came from different data and the tests before
+/// this one examine incorrect data.
 #[test]
 fn captured_fixtures_are_mutually_consistent() {
     for (i, expected) in [EXPECTED_TABLE_0, EXPECTED_TABLE_1].into_iter().enumerate() {
@@ -261,19 +264,20 @@ fn captured_fixtures_are_mutually_consistent() {
         );
     }
 
-    // The single-table expectation is just both tables in stream order.
+    // The expected data for one table is the two tables in the sequence of
+    // the stream.
     let mut both = EXPECTED_TABLE_0.to_vec();
     both.extend_from_slice(EXPECTED_TABLE_1);
     assert_bytes_eq(EXPECTED_SINGLE, &both, "cat_expected_single.bin");
 }
 
-/// The capture must actually contain the control records the job runtime is
-/// built to understand — otherwise the offline test proves nothing about them.
+/// The capture must contain the control records that the job runtime can
+/// read. If not, the offline test shows nothing about them.
 #[test]
 fn captured_input_contains_real_control_records() {
-    // `<table_index=...;>#` as YTsaurus emits it: 0x01 string marker, zigzag
-    // length 22 for an 11-byte name, and note the `;` *inside* the attribute
-    // block, which a naive reading of the grammar would omit.
+    // `<table_index=...;>#` as YTsaurus writes it: the string marker 0x01, the
+    // zigzag length 22 for a name of 11 bytes, and a `;` in the attribute
+    // block. A simple interpretation of the grammar omits that `;`.
     let mut marker = vec![b'<', 0x01, 0x16];
     marker.extend_from_slice(b"table_index");
     assert!(
@@ -295,8 +299,8 @@ fn captured_input_contains_real_control_records() {
         "captured input has no range_index control record"
     );
 
-    // The trailing `;` inside the attribute block is the detail the synthetic
-    // fixture got wrong; pin it so a future regeneration cannot lose it.
+    // The synthetic fixture did not have the `;` at the end of the attribute
+    // block. This assertion makes sure that a subsequent capture keeps it.
     let mut framed = vec![b'<', 0x01, 0x16];
     framed.extend_from_slice(b"table_index");
     framed.extend_from_slice(&[b'=', 0x02, 0x00, b';', b'>', b'#']);

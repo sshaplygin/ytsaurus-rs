@@ -1,8 +1,8 @@
-//! The interface error a refusal becomes, through `TableClient` over HTTP.
+//! The interface error that a refusal becomes, through `TableClient` with HTTP.
 //!
 //! The stub serves one request in-process and answers it with a refusal: an
 //! `X-YT-Error` document, an HTTP status with no error document, or a redirect.
-//! Other tests use no stub: a closed port, or a listener that never answers.
+//! Other tests use no stub: a closed port, or a listener that does not answer.
 //! The interface error must name the operation once, keep the codes the cluster
 //! sent, and keep this crate's own error as its source.
 
@@ -203,7 +203,7 @@ fn an_http_refusal_without_an_error_document_names_the_operation_once() {
 
 #[test]
 fn a_refused_connection_names_the_operation_once() {
-    // A port that was bound and then closed: the connection is refused.
+    // A port that the test bound and then closed gives a refused connection.
     let address = {
         let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
         listener.local_addr().expect("has an address")
@@ -262,8 +262,9 @@ fn a_retriable_http_status_names_the_operation_once() {
 
 #[test]
 fn a_refused_redirect_names_the_operation_once() {
-    // A redirect off the origin, to a client with a token: this client does
-    // not follow it, and the same call fails the same way again.
+    // The redirect goes to a different origin, and the client has a token.
+    // This client does not accept the redirect, and the same call gives the
+    // same error again.
     let reply = b"HTTP/1.1 307 .\r\n\
         Location: http://elsewhere.invalid/\r\n\
         Content-Length: 0\r\n\r\n"
@@ -303,7 +304,7 @@ fn a_refused_redirect_names_the_operation_once() {
 
 #[test]
 fn a_timeout_names_the_operation_once() {
-    // The listener accepts the connection in the kernel and never answers.
+    // The listener accepts the connection in the kernel and does not answer.
     let listener = TcpListener::bind("127.0.0.1:0").expect("binds");
     let address = listener.local_addr().expect("has an address");
     let client = Client::new(&format!("http://{address}"))
@@ -351,8 +352,8 @@ fn names_the_operation_once<'a>(
 
 // ------------------------------------------------------------------ the stub
 
-/// Serves exactly one request, answers it with `reply`, and returns what
-/// `call` returned. Retries are off, so one request is all the client sends.
+/// Serves one request only, answers it with `reply`, and returns the result
+/// of `call`. Retries are off, so one request is all the client sends.
 fn answered_with<T>(reply: Vec<u8>, call: impl FnOnce(&Client) -> T) -> T {
     served_once(
         reply,
@@ -386,8 +387,9 @@ fn served_once<T>(
             }
         }
 
-        // The body is read before the reply, or the client, still writing it,
-        // reports a broken pipe instead of the answer under test.
+        // The stub reads the body before it sends the reply. If it does not,
+        // the client continues to write the body and reports a broken pipe,
+        // not the answer that the test examines.
         if let Some(length) = content_length(&head) {
             let mut body = vec![0_u8; length];
             reader.read_exact(&mut body).ok();
