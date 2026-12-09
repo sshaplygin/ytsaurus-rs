@@ -66,9 +66,10 @@ fn is_binary(format: YsonFormat) -> bool {
 /// use std::collections::HashMap;
 ///
 /// let data = b"{key=\"42\"; status=\"active\"}";
-/// let map: HashMap<String, String> = from_slice(data, YsonFormat::Text).unwrap();
+/// let map: HashMap<String, String> = from_slice(data, YsonFormat::Text)?;
 ///
-/// assert_eq!(map.get("key").unwrap(), "42");
+/// assert_eq!(map["key"], "42");
+/// # Ok::<(), ytsaurus_yson::YsonError>(())
 /// ```
 ///
 /// # Errors
@@ -99,8 +100,9 @@ where
 /// use ytsaurus_yson::{to_vec, YsonFormat};
 ///
 /// let data = vec![1, 2, 3];
-/// let bytes = to_vec(&data, YsonFormat::Binary).unwrap();
+/// let bytes = to_vec(&data, YsonFormat::Binary)?;
 /// assert!(!bytes.is_empty());
+/// # Ok::<(), ytsaurus_yson::YsonError>(())
 /// ```
 ///
 /// # Errors
@@ -122,8 +124,9 @@ pub fn to_vec<T: Serialize>(value: &T, format: YsonFormat) -> Result<Vec<u8>, Ys
 /// use ytsaurus_yson::{to_string, YsonFormat};
 ///
 /// let val = ("answer", 42);
-/// let res = to_string(&val, YsonFormat::Text).unwrap();
+/// let res = to_string(&val, YsonFormat::Text)?;
 /// assert_eq!(res, "[answer;42]");
+/// # Ok::<(), ytsaurus_yson::YsonError>(())
 /// ```
 ///
 /// # Errors

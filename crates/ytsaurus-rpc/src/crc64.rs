@@ -62,10 +62,13 @@ pub struct Crc64 {
 }
 
 impl Crc64 {
+    /// A checksum of no bytes. The register is zero.
     pub const fn new() -> Self {
         Self { register: 0 }
     }
 
+    /// Adds `bytes` to the checksum. Two calls give the same checksum as one
+    /// call with the two buffers together.
     pub fn update(&mut self, bytes: &[u8]) {
         let mut register = self.register;
         for &byte in bytes {
@@ -74,6 +77,8 @@ impl Crc64 {
         self.register = register;
     }
 
+    /// Does [`update`](Self::update) and returns the checksum, so that one
+    /// expression can have a sequence of calls.
     #[must_use]
     pub fn chain(mut self, bytes: &[u8]) -> Self {
         self.update(bytes);

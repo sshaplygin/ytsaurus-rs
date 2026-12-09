@@ -149,6 +149,17 @@ impl<W: Write> Encoder<W> {
     /// these rules, and this function also applies them. Thus a schema that
     /// the encoder accepts is always a schema that a client can declare to
     /// the cluster. The applicable [`Decoder`] can also read it.
+    ///
+    /// # Errors
+    ///
+    /// Returns one of these errors:
+    ///
+    /// - [`CodecError::InvalidSchema`] with an error of [`Schema::validate`].
+    /// - [`CodecError::TableSchemaMustBeTuple`] if the root of the schema is
+    ///   not a tuple.
+    /// - [`CodecError::InvalidSchema`] with
+    ///   [`SchemaError::TableSchemaChildMissingName`](crate::SchemaError::TableSchemaChildMissingName)
+    ///   if a direct child of the root has no name or an empty name.
     pub fn new(output: W, schema: Schema) -> Result<Self, CodecError> {
         schema.validate().map_err(CodecError::InvalidSchema)?;
         if schema.wire_type != WireType::Tuple {
@@ -173,17 +184,41 @@ impl<W: Write> Encoder<W> {
     }
 
     /// Writes one row with the `Variant16` tag of a stream with one table.
+    ///
+    /// # Errors
+    ///
+    /// Returns one of these errors:
+    ///
+    /// - [`CodecError::ValueDoesNotMatchSchema`] if a value does not have the
+    ///   wire type of its schema node.
+    /// - [`CodecError::TupleLength`] if a tuple and its schema node have
+    ///   different numbers of children.
+    /// - [`CodecError::InvalidVariantTag`] if a variant tag selects no child
+    ///   of its schema node.
+    /// - [`CodecError::BlobTooLarge`] if a `string32` or `yson32` payload is
+    ///   larger than the limit of this encoder.
+    /// - [`CodecError::BlobLengthOverflowsU32`] if a payload that the limit
+    ///   permits is longer than `u32::MAX` bytes.
+    /// - [`CodecError::Write`] if the output writer returns an error.
     pub fn write(&mut self, row: &Value) -> Result<(), CodecError> {
         write_all(&mut self.output, &0_u16.to_le_bytes())?;
         encode_value(&mut self.output, &self.schema, row, self.max_blob_bytes)
     }
 
     /// Flushes the bytes that the writer of the caller holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError::Write`] if the output writer returns an error.
     pub fn flush(&mut self) -> Result<(), CodecError> {
         self.output.flush().map_err(CodecError::Write)
     }
 
     /// Flushes the output writer and returns it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CodecError::Write`] if the output writer returns an error.
     pub fn into_inner(mut self) -> Result<W, CodecError> {
         self.flush()?;
         Ok(self.output)
@@ -235,6 +270,23 @@ impl<R: Read> Decoder<R> {
     ///
     /// An end of stream after a part of a row is [`CodecError::Truncated`].
     /// It is not a short read without an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns one of these errors:
+    ///
+    /// - [`CodecError::Read`] if the input reader returns an error that is not
+    ///   an end of stream.
+    /// - [`CodecError::Truncated`] if the stream ends after a part of a row.
+    /// - [`CodecError::InvalidSchema`] with
+    ///   [`SchemaError::MissingTableSchema`](crate::SchemaError::MissingTableSchema)
+    ///   if the format has no schema for the table index of the row.
+    /// - [`CodecError::InvalidVariantTag`] if a variant tag selects no child
+    ///   of its schema node.
+    /// - [`CodecError::BlobTooLarge`] if a `string32` or `yson32` length is
+    ///   larger than the blob limit of this decoder.
+    /// - [`CodecError::RowTooLarge`] if the decoded footprint of the row is
+    ///   larger than the row limit of this decoder.
     pub fn next_row(&mut self) -> Result<Option<(usize, Value)>, CodecError> {
         let Some(first) = read_first_byte(&mut self.input)? else {
             return Ok(None);
@@ -261,6 +313,10 @@ impl<R: Read> Decoder<R> {
     /// That is the difference between two questions: if a stream is a full
     /// number of rows, and what the decoded stream is. A caller that
     /// validates a table write asks the first question.
+    ///
+    /// # Errors
+    ///
+    /// The errors are those of [`Self::next_row`].
     pub fn skip_row(&mut self) -> Result<Option<usize>, CodecError> {
         let Some(first) = read_first_byte(&mut self.input)? else {
             return Ok(None);

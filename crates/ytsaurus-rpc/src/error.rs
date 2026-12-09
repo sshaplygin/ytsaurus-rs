@@ -19,15 +19,30 @@ use crate::guid::Guid;
 /// `yt/go/yterrors/error_code.go`, which is generated from the same C++
 /// headers that the proxy uses.
 pub mod codes {
+    /// No error. [`ResponseMessage::error`](crate::rpc::ResponseMessage::error)
+    /// gives `None` for a response with this code.
     pub const OK: i32 = 0;
+    /// A general error.
     pub const GENERIC: i32 = 1;
+    /// The code of a cancellation.
     pub const CANCELED: i32 = 2;
+    /// The work was not complete before its timeout. This is a code from the
+    /// server. A deadline of this client gives
+    /// [`Error::Timeout`](super::Error::Timeout).
     pub const TIMEOUT: i32 = 3;
+    /// A transport error that the server reported.
     pub const TRANSPORT_ERROR: i32 = 100;
+    /// The service is not available.
     pub const UNAVAILABLE: i32 = 105;
+    /// The request queue is larger than its size limit.
     pub const REQUEST_QUEUE_SIZE_LIMIT_EXCEEDED: i32 = 108;
+    /// An authentication error with code 109. [`AUTHENTICATION_ERROR`] is a
+    /// different code.
     pub const RPC_AUTHENTICATION_ERROR: i32 = 109;
+    /// A resolve error.
     pub const RESOLVE_ERROR: i32 = 500;
+    /// An authentication error with code 900. [`RPC_AUTHENTICATION_ERROR`] is
+    /// a different code.
     pub const AUTHENTICATION_ERROR: i32 = 900;
     /// `QueryInputRowCountLimitExceeded` in
     /// `yt/yt/client/tablet_client/public.h`: a query read more rows than the
@@ -37,6 +52,7 @@ pub mod codes {
     /// `QueryOutputRowCountLimitExceeded`: a result with more rows than
     /// [`SelectOptions::output_row_limit`](crate::client::SelectOptions::output_row_limit).
     pub const QUERY_OUTPUT_ROW_COUNT_LIMIT_EXCEEDED: i32 = 1710;
+    /// The server has no transaction with the given ID.
     pub const NO_SUCH_TRANSACTION: i32 = 11000;
 }
 
@@ -48,11 +64,14 @@ pub mod codes {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct YtError {
+    /// The `code` of `TError`. The names of some codes are in [`codes`].
     pub code: i32,
+    /// The `message` of `TError`. It is empty when `TError` has no message.
     pub message: String,
     /// Attribute values are YSON, as they are on the wire. The crate keeps
     /// them as bytes and does not decode them, so the values stay complete.
     pub attributes: Vec<(String, Vec<u8>)>,
+    /// The `inner_errors` of `TError`, in the sequence of the wire.
     pub inner_errors: Vec<YtError>,
 }
 
@@ -161,8 +180,11 @@ pub enum Error {
     #[error("{service}.{method} failed: {error}")]
     #[non_exhaustive]
     Response {
+        /// The RPC service of the call.
         service: String,
+        /// The method of the call.
         method: String,
+        /// The error tree from the header of the response.
         #[source]
         error: Box<YtError>,
     },
@@ -175,7 +197,10 @@ pub enum Error {
     #[error("connection to {address} failed: {source}")]
     #[non_exhaustive]
     Connect {
+        /// The address that the caller gave to the connect function.
         address: String,
+        /// The error of the socket. Its `ErrorKind` is `TimedOut` when the
+        /// handshake is not complete before the connect deadline.
         #[source]
         source: std::io::Error,
     },
@@ -193,7 +218,9 @@ pub enum Error {
     #[error("could not decode {message}: {source}")]
     #[non_exhaustive]
     Decode {
+        /// The name of the protobuf message type.
         message: &'static str,
+        /// The error from `prost`.
         #[source]
         source: prost::DecodeError,
     },
@@ -202,15 +229,21 @@ pub enum Error {
     #[error("{service}.{method} timed out after {timeout:?}")]
     #[non_exhaustive]
     Timeout {
+        /// The RPC service of the call.
         service: String,
+        /// The method of the call.
         method: String,
+        /// The timeout that the caller gave for the call.
         timeout: std::time::Duration,
     },
 
     /// The connection closed while this request was in progress.
     #[error("connection closed with request {request_id} in flight")]
     #[non_exhaustive]
-    ConnectionClosed { request_id: Guid },
+    ConnectionClosed {
+        /// The request ID of the call that got this error.
+        request_id: Guid,
+    },
 
     /// The decoder could not decode a rowset.
     #[error("row wire format: {0}")]

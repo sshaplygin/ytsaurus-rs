@@ -35,6 +35,11 @@ impl std::fmt::Debug for SkiffJobWriter {
 
 impl SkiffJobWriter {
     /// Opens one Skiff output stream for each YTsaurus output descriptor.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JobError::BadSkiffSchema`] if a table schema has a
+    /// `$key_switch`, `$row_index` or `$range_index` field.
     #[cfg(unix)]
     pub fn descriptors(format: Format) -> Result<Self> {
         let tables = (0..format.table_schemas().len())
@@ -50,6 +55,13 @@ impl SkiffJobWriter {
 
     /// Makes a writer on sinks that the caller gives, primarily for offline
     /// tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JobError::SkiffOutputSchemaCount`] if the number of sinks is
+    /// different from the number of table schemas in the format. Returns
+    /// [`JobError::BadSkiffSchema`] if a table schema has a `$key_switch`,
+    /// `$row_index` or `$range_index` field.
     pub fn from_writers(tables: Vec<Box<dyn Write>>, format: Format) -> Result<Self> {
         let schemas = format.table_schemas().len();
         if tables.len() != schemas {
@@ -127,6 +139,10 @@ impl SkiffJobWriter {
     }
 
     /// Flushes each output table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JobError::SkiffWrite`] if the writer cannot flush a table.
     pub fn flush(&mut self) -> Result<()> {
         for (table, encoder) in self.tables.iter_mut().enumerate() {
             encoder
@@ -137,6 +153,10 @@ impl SkiffJobWriter {
     }
 
     /// Flushes each output and marks this writer as complete.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JobError::SkiffWrite`] if the writer cannot flush a table.
     pub fn finish(&mut self) -> Result<()> {
         self.flush()?;
         self.finished = true;

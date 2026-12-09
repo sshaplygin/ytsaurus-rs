@@ -17,6 +17,8 @@ is not stable, the version is 0.x, and the API can change in a patch release.
 - `Error::with_source` is new. It sets the source of an error and does not
   change the message. It is for use with a constructor that gets a message,
   when the text of the source starts with the operation name.
+- Each public item has rustdoc, and each public function that returns
+  `Result` has an `# Errors` section. The crate has `#![warn(missing_docs)]`.
 
 ## 0.4.0 - 2026-12-07
 

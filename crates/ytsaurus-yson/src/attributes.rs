@@ -23,14 +23,14 @@ use std::{
 /// // Define a value where attributes are a BTreeMap and the content is a String
 /// type MyNode = WithAttributes<String, BTreeMap<String, String>>;
 ///
-/// let node: MyNode = from_slice(input, YsonFormat::Text).unwrap();
-///
+/// let node: MyNode = from_slice(input, YsonFormat::Text)?;
 /// // Access attributes
-/// assert_eq!(node.attributes.get("author").unwrap(), "Alice");
+/// assert_eq!(node.attributes["author"], "Alice");
 ///
 /// // Access inner value directly via Deref or .value
 /// assert_eq!(node.value, "Hello");
 /// assert_eq!(*node, "Hello");
+/// # Ok::<(), ytsaurus_yson::YsonError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WithAttributes<T, A> {

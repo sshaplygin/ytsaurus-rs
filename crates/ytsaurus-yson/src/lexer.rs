@@ -135,7 +135,9 @@ impl<'a> YsonIterator<'a> {
                     .input
                     .get(self.pos..self.pos + 8)
                     .ok_or(YsonError::UnexpectedEof(self.pos))?;
-                let val = f64::from_le_bytes(bytes.try_into().unwrap());
+                let mut raw = [0u8; 8];
+                raw.copy_from_slice(bytes);
+                let val = f64::from_le_bytes(raw);
                 self.pos += 8;
                 Ok(Token::Double(val))
             }

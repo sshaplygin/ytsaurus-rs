@@ -9,6 +9,12 @@
   the `Display` text is `select_rows: transport error: ...`, not
   `select_rows: select_rows: ...`. The `ClientError` is the `source`, as before.
 
+### Other changes
+
+- `create_client`, `create_client_with_token`, `create_rpc_client` and
+  `create_rpc_client_with_token` have `# Errors` sections. The example of
+  `create_rpc_client` shows only the connection.
+
 ## 0.4.0 - 2026-12-07
 
 ### Breaking changes

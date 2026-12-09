@@ -14,6 +14,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::error::{Error, Result};
 use crate::guid::Guid;
+use crate::le;
 use crate::proto;
 use packet::{Packet, PacketFlags, PacketType};
 
@@ -33,8 +34,13 @@ fn handshake_packet_id() -> Guid {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum EncryptionMode {
+    /// No encryption. This client sends this value in its handshake.
     Disabled = 0,
+    /// The handshake accepts a peer that sends this value. The connection
+    /// stays without encryption.
     Optional = 1,
+    /// The handshake fails with [`Error::Protocol`] for a peer that sends this
+    /// value.
     Required = 2,
 }
 
@@ -67,13 +73,17 @@ pub const DEFAULT_MAX_MESSAGE_SIZE: u64 = 512 * 1024 * 1024;
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Bus {
+    /// The read half of the connection.
     pub reader: BusReader,
+    /// The write half of the connection.
     pub writer: BusWriter,
     /// The connection ID that this client sent in its handshake, for
     /// diagnostics.
     pub connection_id: Guid,
 }
 
+/// The read half of a [`Bus`]. It has the buffer for the bytes that arrive,
+/// and the limits that it gives to the packet decoder.
 #[derive(Debug)]
 pub struct BusReader {
     stream: OwnedReadHalf,
@@ -82,6 +92,8 @@ pub struct BusReader {
     max_part_count: u32,
 }
 
+/// The write half of a [`Bus`]. It has the buffer for the bytes of one
+/// encoded packet.
 #[derive(Debug)]
 pub struct BusWriter {
     stream: OwnedWriteHalf,
@@ -90,6 +102,10 @@ pub struct BusWriter {
 
 impl Bus {
     /// Connects and does the handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Bus::connect_with`].
     pub async fn connect(address: &str) -> Result<Self> {
         Self::connect_with(address, DEFAULT_MAX_MESSAGE_SIZE, DEFAULT_CONNECT_TIMEOUT).await
     }
@@ -100,6 +116,17 @@ impl Bus {
     /// The deadline includes the TCP connect and the handshake. A timeout for
     /// the connect alone does not find a peer that accepts and then sends
     /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Connect`]: the TCP connect fails, or the connect and the
+    ///   handshake are not complete in `connect_timeout`.
+    /// - [`Error::Io`]: an operation on the open socket fails, or the peer closes
+    ///   the connection before its reply is complete.
+    /// - [`Error::Packet`]: the reply is not a correct packet.
+    /// - [`Error::Protocol`]: the reply is not a handshake message, or encryption
+    ///   is mandatory for the peer.
+    /// - [`Error::Decode`]: the `THandshake` of the peer does not parse.
     pub async fn connect_with(
         address: &str,
         max_message_size: u64,
@@ -200,7 +227,7 @@ impl Bus {
                 "handshake reply is too short to hold its signature".to_owned(),
             ));
         }
-        let signature = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+        let signature = le::u32_at(payload, 0);
         if signature != HANDSHAKE_SIGNATURE {
             return Err(Error::Protocol(format!(
                 "handshake reply signature is {signature:#010x}, expected {HANDSHAKE_SIGNATURE:#010x}"
@@ -228,6 +255,12 @@ impl BusWriter {
     /// This function refuses a packet that is too large for the wire format.
     /// It does not write a truncated header, which breaks the connection
     /// permanently.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Packet`]: [`packet::validate`] refuses the packet. The function
+    ///   then writes no bytes.
+    /// - [`Error::Io`]: the write or the flush fails.
     pub async fn send(&mut self, message: &Packet) -> Result<()> {
         self.buffer.clear();
         packet::encode(message, &mut self.buffer)?;
@@ -236,6 +269,10 @@ impl BusWriter {
         Ok(())
     }
 
+    /// Closes the write direction of the socket.
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] if the socket gives an error.
     pub async fn shutdown(&mut self) -> Result<()> {
         self.stream.shutdown().await?;
         Ok(())
@@ -244,6 +281,13 @@ impl BusWriter {
 
 impl BusReader {
     /// Reads until one full packet is available.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Packet`]: [`packet::decode_with`] refuses the bytes.
+    /// - [`Error::Io`]: the read fails, or the peer closes the connection before
+    ///   a full packet arrives. In the second condition, the `ErrorKind` is
+    ///   `UnexpectedEof`.
     pub async fn receive(&mut self) -> Result<Packet> {
         loop {
             if let Some(message) =

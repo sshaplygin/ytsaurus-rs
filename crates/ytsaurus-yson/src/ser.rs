@@ -41,6 +41,13 @@ pub struct Serializer {
     pub(crate) is_writing_attributes: bool,
 }
 
+/// Shows the name of the type only.
+impl std::fmt::Debug for Serializer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Serializer").finish_non_exhaustive()
+    }
+}
+
 impl Serializer {
     /// Makes a `Serializer` instance with an allocated buffer.
     ///
@@ -55,9 +62,10 @@ impl Serializer {
     /// use serde::Serialize;
     ///
     /// let mut ser = Serializer::new(false);
-    /// 42i64.serialize(&mut ser).unwrap();
+    /// 42i64.serialize(&mut ser)?;
     ///
     /// assert_eq!(ser.output, b"42");
+    /// # Ok::<(), ytsaurus_yson::YsonError>(())
     /// ```
     #[must_use]
     pub fn new(is_binary: bool) -> Self {
@@ -407,6 +415,13 @@ pub struct Compound<'a> {
     ser: &'a mut Serializer,
     first: bool,
     mode: CompoundMode,
+}
+
+/// Shows the name of the type only.
+impl std::fmt::Debug for Compound<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Compound").finish_non_exhaustive()
+    }
 }
 
 impl Compound<'_> {

@@ -30,10 +30,15 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
+    /// No value. In YSON, it is the entity `#`.
     Null,
+    /// A signed 64-bit integer.
     Int64(i64),
+    /// An unsigned 64-bit integer.
     Uint64(u64),
+    /// A 64-bit floating-point number.
     Double(f64),
+    /// A boolean.
     Boolean(bool),
     /// A byte string. YTsaurus strings are bytes, not text, thus the type is
     /// not `String`. A column can correctly contain bytes that are not UTF-8.
@@ -73,6 +78,8 @@ impl Value {
         std::str::from_utf8(self.as_bytes()?).ok()
     }
 
+    /// The value as an `i64`, if it is a [`Value::Int64`]. The method does
+    /// not convert a [`Value::Uint64`].
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Int64(value) => Some(*value),
@@ -80,6 +87,8 @@ impl Value {
         }
     }
 
+    /// The value as a `u64`, if it is a [`Value::Uint64`]. The method does
+    /// not convert a [`Value::Int64`].
     pub fn as_u64(&self) -> Option<u64> {
         match self {
             Self::Uint64(value) => Some(*value),
@@ -87,6 +96,8 @@ impl Value {
         }
     }
 
+    /// The value as an `f64`, if it is a [`Value::Double`]. The method does
+    /// not convert an integer.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Double(value) => Some(*value),
@@ -94,6 +105,7 @@ impl Value {
         }
     }
 
+    /// The value as a `bool`, if it is a [`Value::Boolean`].
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Boolean(value) => Some(*value),
@@ -101,6 +113,7 @@ impl Value {
         }
     }
 
+    /// Returns `true` if the value is [`Value::Null`].
     pub fn is_null(&self) -> bool {
         matches!(self, Self::Null)
     }
@@ -332,6 +345,7 @@ pub struct Row {
 }
 
 impl Row {
+    /// Makes a row with no columns.
     pub fn new() -> Self {
         Self::default()
     }
@@ -366,10 +380,13 @@ impl Row {
         self.columns.iter().map(|(name, _)| name.as_str())
     }
 
+    /// The number of columns. A name that the caller added two times
+    /// counts two times.
     pub fn len(&self) -> usize {
         self.columns.len()
     }
 
+    /// Returns `true` if the row has no columns.
     pub fn is_empty(&self) -> bool {
         self.columns.is_empty()
     }

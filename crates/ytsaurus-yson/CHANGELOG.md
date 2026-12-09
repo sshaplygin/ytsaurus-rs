@@ -16,6 +16,12 @@ that record: all that is different from upstream `ba2044c`.
 - The `# Errors` rustdoc of `StreamDeserializer::next_item` gives only the
   errors that the code returns. An item separator is optional, and input that
   ends after a separator gives `Ok(None)`.
+- `Deserializer`, `StreamDeserializer`, `Serializer` and `ser::Compound`
+  implement `Debug` (`src/{de,ser}.rs`). The text is the name of the type only.
+- The lexer copies the 8 bytes of a binary double into an array
+  (`src/lexer.rs`). Before, it used `try_into().unwrap()`. The result is the
+  same.
+- The rustdoc examples use `?` and not `unwrap()` on a `Result`.
 
 ## 0.4.0 - 2026-12-07
 

@@ -23,6 +23,7 @@ use prost::Message;
 
 use crate::error::{Error, Result, YtError};
 use crate::guid::Guid;
+use crate::le;
 use crate::proto;
 
 /// The RPC service that this crate calls (`api_service_proxy.h`).
@@ -72,8 +73,12 @@ pub const CODEC_NONE: i32 = 0;
 #[repr(u32)]
 #[non_exhaustive]
 pub enum MessageType {
+    /// A request, `rpci`. Part 0 has a `TRequestHeader`.
     Request = 0x6963_7072,
+    /// A cancellation of a request, `rpcc`. Part 0 has a
+    /// `TRequestCancelationHeader`.
     RequestCancelation = 0x6363_7072,
+    /// A response, `rpco`. Part 0 has a `TResponseHeader`.
     Response = 0x6f63_7072,
 }
 
@@ -104,17 +109,31 @@ const CREDENTIALS_EXT_FIELD: u32 = 110;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RequestHeaderBuilder {
+    /// The ID of the request. [`new`](Self::new) sets a random GUID.
     pub request_id: Guid,
+    /// The name of the RPC service. It also selects the major protocol
+    /// version (refer to [`protocol_version_major`]).
     pub service: String,
+    /// The name of the method in the service.
     pub method: String,
+    /// The timeout of the request. The header has it in microseconds. `None`
+    /// sends no timeout.
     pub timeout: Option<std::time::Duration>,
+    /// The `mutation_id` field of the header. `None` sends no mutation ID.
     pub mutation_id: Option<Guid>,
+    /// The `retry` field of the header. [`new`](Self::new) sets `false`, and
+    /// the header always has the field.
     pub retry: bool,
+    /// The `user` field of the header. `None` sends no user.
     pub user: Option<String>,
+    /// A token. [`build`](Self::build) does not read it: the caller gives the
+    /// token to [`encode_request`].
     pub token: Option<String>,
 }
 
 impl RequestHeaderBuilder {
+    /// A header for `method` of `service`, with a random request ID. The other
+    /// fields are `None` or `false`.
     pub fn new(service: impl Into<String>, method: impl Into<String>) -> Self {
         Self {
             request_id: Guid::random(),
@@ -235,8 +254,12 @@ pub fn encode_cancelation(request_id: Guid, service: &str, method: &str) -> Vec<
 /// A response, divided into its parts.
 #[derive(Debug, Clone)]
 pub struct ResponseMessage {
+    /// The decoded `TResponseHeader` from part 0.
     pub header: proto::rpc::TResponseHeader,
+    /// Part 1. It is `None` when the part is absent or null, as in an error
+    /// response.
     pub body: Option<Bytes>,
+    /// The parts after part 1, without the null parts.
     pub attachments: Vec<Bytes>,
 }
 
@@ -260,6 +283,12 @@ impl ResponseMessage {
     }
 
     /// Decodes the body into `T`.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Protocol`]: the response has no body part.
+    /// - [`Error::Decode`]: the body does not parse as `T`. The error has
+    ///   `message_name`.
     pub fn decode_body<T: Message + Default>(&self, message_name: &'static str) -> Result<T> {
         let body = self.body.as_ref().ok_or_else(|| {
             Error::Protocol(format!("response to {message_name} has no body part"))
@@ -277,6 +306,12 @@ impl ResponseMessage {
 /// client writes a warning and ignores that message. Here it is an error:
 /// the connection actor routes by request ID, and it has no place for a
 /// message that it cannot classify.
+///
+/// # Errors
+///
+/// - [`Error::Protocol`]: part 0 is absent, null or shorter than 4 bytes, or
+///   its type word is not [`MessageType::Response`].
+/// - [`Error::Decode`]: the `TResponseHeader` does not parse.
 pub fn decode_response(parts: Vec<Option<Bytes>>) -> Result<ResponseMessage> {
     let mut parts = parts.into_iter();
     let header_part = parts
@@ -290,7 +325,7 @@ pub fn decode_response(parts: Vec<Option<Bytes>>) -> Result<ResponseMessage> {
             header_part.len()
         )));
     }
-    let raw_type = u32::from_le_bytes(header_part[0..4].try_into().unwrap());
+    let raw_type = le::u32_at(&header_part, 0);
     match MessageType::from_wire(raw_type) {
         Some(MessageType::Response) => {}
         Some(other) => {

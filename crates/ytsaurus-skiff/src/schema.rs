@@ -220,6 +220,15 @@ impl Schema {
     /// job layer or the client layer validates the rules that apply to a
     /// table, for example dense and sparse columns. That layer knows the
     /// direction of the format that it configures.
+    ///
+    /// # Errors
+    ///
+    /// Returns one of these errors, for this node or for a node below it:
+    ///
+    /// - [`SchemaError::UnexpectedChildren`] if a `nothing` node or a simple
+    ///   node has children.
+    /// - [`SchemaError::TooManyChildren`] if a variant has more children than
+    ///   its tag can name.
     pub fn validate(&self) -> Result<(), SchemaError> {
         let count = self.children.len();
         if self.wire_type == WireType::Nothing || self.wire_type.is_simple() {
@@ -293,6 +302,22 @@ impl Schema {
     }
 
     /// Parses a schema YSON map and validates its structure.
+    ///
+    /// # Errors
+    ///
+    /// Returns one of these errors, for `input` or for a child schema in it:
+    ///
+    /// - [`SchemaError::UnexpectedAttributes`] if the schema, its `wire_type`
+    ///   or its `name` has YSON attributes.
+    /// - [`SchemaError::ExpectedMap`] if the schema is not a YSON map.
+    /// - [`SchemaError::UnknownField`] for a field that is not
+    ///   `wire_type`, `name` or `children`.
+    /// - [`SchemaError::MissingField`] if there is no `wire_type`.
+    /// - [`SchemaError::ExpectedString`] or [`SchemaError::InvalidUtf8`] if
+    ///   `wire_type` or `name` is not a YSON string of UTF-8 text.
+    /// - [`SchemaError::UnknownWireType`] if `wire_type` is not a Skiff type.
+    /// - [`SchemaError::ExpectedList`] if `children` is not a YSON list.
+    /// - The errors of [`Schema::validate`].
     pub fn from_yson(input: &YsonValue) -> Result<Self, SchemaError> {
         reject_attributes(input, "schema")?;
         let fields = map_fields(input, "schema")?;
@@ -342,11 +367,19 @@ impl Format {
     ///
     /// [`Format::from_parts`] is for a table schema that refers to the
     /// registry.
+    ///
+    /// # Errors
+    ///
+    /// The errors are those of [`Format::from_parts`].
     pub fn new(table_schemas: Vec<SchemaRef>) -> Result<Self, SchemaError> {
         Self::from_parts(table_schemas, BTreeMap::new())
     }
 
     /// Makes a Skiff format and validates its table schemas and registry.
+    ///
+    /// # Errors
+    ///
+    /// The errors are those of [`Format::validate`].
     pub fn from_parts(
         table_schemas: Vec<SchemaRef>,
         schema_registry: BTreeMap<String, Schema>,
@@ -372,6 +405,11 @@ impl Format {
     }
 
     /// Resolves the schema for table `index`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SchemaError::MissingTableSchema`] if the format has no schema
+    /// for table `index`.
     pub fn table_schema(&self, index: usize) -> Result<&Schema, SchemaError> {
         let reference = self
             .table_schemas
@@ -387,6 +425,20 @@ impl Format {
     }
 
     /// Validates all the references and schema trees of the format.
+    ///
+    /// # Errors
+    ///
+    /// Returns one of these errors:
+    ///
+    /// - [`SchemaError::EmptyTableSchemas`] if the format has no table schema.
+    /// - [`SchemaError::UnknownRegistryReference`] if a table schema refers to
+    ///   a name that is not in the registry.
+    /// - [`SchemaError::TableSchemaRootMustBeTuple`] if the root of a table
+    ///   schema is not a tuple.
+    /// - [`SchemaError::TableSchemaChildMissingName`] if a direct child of
+    ///   that root has no name or an empty name.
+    /// - The errors of [`Schema::validate`], for each table schema and each
+    ///   registry schema.
     pub fn validate(&self) -> Result<(), SchemaError> {
         if self.table_schemas.is_empty() {
             return Err(SchemaError::EmptyTableSchemas);
@@ -435,6 +487,28 @@ impl Format {
     }
 
     /// Parses and validates a YTsaurus Skiff format declaration.
+    ///
+    /// # Errors
+    ///
+    /// Returns one of these errors:
+    ///
+    /// - [`SchemaError::FormatMustBeSkiff`] if `input` is not the string
+    ///   `skiff`.
+    /// - [`SchemaError::MissingFormatAttribute`] if `input` has no
+    ///   `table_skiff_schemas` attribute.
+    /// - [`SchemaError::UnknownField`] for an attribute that is not
+    ///   `table_skiff_schemas` or `skiff_schema_registry`.
+    /// - [`SchemaError::ExpectedList`] if `table_skiff_schemas` is not a YSON
+    ///   list.
+    /// - [`SchemaError::InvalidRegistryReference`] for a string in that list
+    ///   that is not `$` and then a name.
+    /// - [`SchemaError::InvalidSchemaReference`] for an item in that list that
+    ///   is not a string and not a map.
+    /// - [`SchemaError::UnexpectedAttributes`] if an item in that list or the
+    ///   registry has YSON attributes.
+    /// - [`SchemaError::ExpectedMap`] if the registry is not a YSON map.
+    /// - [`SchemaError::InvalidUtf8`] if a registry name is not UTF-8.
+    /// - The errors of [`Schema::from_yson`] and of [`Format::validate`].
     pub fn from_yson(input: &YsonValue) -> Result<Self, SchemaError> {
         let YsonNode::String(name) = &input.node else {
             return Err(SchemaError::FormatMustBeSkiff);

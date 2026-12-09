@@ -15,6 +15,15 @@ use crate::wire::{self, UnversionedValue};
 /// A column that the name table does not contain is an error and not a
 /// silent omission. Without the error, the row arrives at the cluster without
 /// a field that the caller thinks is there.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Conversion`] in these conditions:
+///
+/// - `columns` does not contain a column of the row.
+/// - The index of a column in `columns` is more than `u16::MAX`.
+/// - [`Value::to_yson`] refuses a `Value::Any`.
+/// - A value has a variant that this crate has no wire type for.
 pub fn row_to_wire(row: &Row, columns: &[String]) -> ApiResult<wire::Row> {
     let mut values = Vec::with_capacity(row.len());
     for (name, value) in row.columns() {
@@ -42,6 +51,11 @@ pub fn row_to_wire(row: &Row, columns: &[String]) -> ApiResult<wire::Row> {
 ///
 /// An ID that the name table does not contain is an error. A silent drop of
 /// the column looks the same as a cluster that did not send the column.
+///
+/// # Errors
+///
+/// Returns [`ApiError::Conversion`] if `columns` has no entry for the ID of a
+/// value, or if [`Value::from_yson`] refuses an `Any` or `Composite` value.
 pub fn row_from_wire(row: &wire::Row, columns: &[String]) -> ApiResult<Row> {
     let mut named = Row::new();
     for value in row {

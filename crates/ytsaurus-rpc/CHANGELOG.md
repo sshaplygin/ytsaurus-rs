@@ -14,6 +14,19 @@ the HTTP `discover_proxies` bootstrap, is open). The API can change in a patch
 release. The scope is small by decision: transactions, `lookup_rows`,
 `select_rows` and `modify_rows`, and not the other 150 request types.
 
+## Unreleased
+
+### Other changes
+
+- The `Debug` text of `client::ClientBuilder`, `client::Client` and
+  `connection::Connection` does not show the token. It shows `has_token`.
+  Before, `{:?}` printed the token.
+- `blocking::Client` and `blocking::ClientBuilder` implement `Debug`.
+- `ClientBuilder::token` and `ClientBuilder::timeout` are `#[must_use]`, in
+  `client` and in `blocking`.
+- Each public item has rustdoc, and each public function that returns
+  `Result` has an `# Errors` section. The crate has `#![warn(missing_docs)]`.
+
 ## 0.4.0 - 2026-12-07
 
 ### Breaking changes

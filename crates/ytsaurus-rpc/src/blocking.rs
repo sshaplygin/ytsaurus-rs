@@ -39,6 +39,7 @@ pub use convert::{row_from_wire, row_to_wire};
 /// `Send + Sync`: threads can share one client in an `Arc`. Calls at the same
 /// time occur together on its connection (refer to the
 /// [module documentation](self)).
+#[derive(Debug)]
 pub struct Client {
     runtime: Arc<Runtime>,
     inner: AsyncClient,
@@ -46,6 +47,10 @@ pub struct Client {
 
 impl Client {
     /// Connects to an RPC proxy at `host:port`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`ClientBuilder::connect`].
     pub fn connect(address: &str) -> ApiResult<Self> {
         Self::builder(address).connect()
     }
@@ -67,19 +72,39 @@ pub struct ClientBuilder {
     timeout: Option<std::time::Duration>,
 }
 
+/// Shows if a token is set. It does not show the token.
+impl std::fmt::Debug for ClientBuilder {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClientBuilder")
+            .field("address", &self.address)
+            .field("has_token", &self.token.is_some())
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
 impl ClientBuilder {
     /// The token that the client sends with each request.
+    #[must_use]
     pub fn token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
         self
     }
 
     /// The deadline for each request.
+    #[must_use]
     pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
         self.timeout = Some(timeout);
         self
     }
 
+    /// Makes the runtime of the client and connects to the RPC proxy.
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Transport`] if the runtime does not start, or if
+    /// [`crate::client::ClientBuilder::connect`] gives an error. The source of
+    /// the error is the cause.
     pub fn connect(self) -> ApiResult<Client> {
         // Current-thread: the threads that call the client run the runtime,
         // one at a time, and the runtime starts no threads. `enable_all` is
@@ -490,6 +515,14 @@ impl TableTransaction for BlockingTransaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_debug_text_of_a_builder_does_not_show_the_token() {
+        let builder = Client::builder("localhost:9013").token("secret-token");
+        let text = format!("{builder:?}");
+        assert!(!text.contains("secret-token"), "{text}");
+        assert!(text.contains("has_token: true"), "{text}");
+    }
 
     #[test]
     fn only_a_connection_failure_or_a_timeout_is_retryable() {

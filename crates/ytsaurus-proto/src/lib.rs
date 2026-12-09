@@ -48,91 +48,126 @@
 
 /// Generated code, in modules that have the names of the protobuf packages.
 pub mod nyt {
+    /// The protobuf package `NYT.NProto`.
+    /// The crate root exports this module as [`crate::misc`].
     pub mod n_proto {
         include!("generated/nyt.n_proto.rs");
     }
 
+    /// The `NYT.NBus` level of the protobuf package names.
     pub mod n_bus {
+        /// The protobuf package `NYT.NBus.NProto`.
+        /// The crate root exports this module as [`crate::bus`].
         pub mod n_proto {
             include!("generated/nyt.n_bus.n_proto.rs");
         }
     }
 
+    /// The `NYT.NRpc` level of the protobuf package names.
     pub mod n_rpc {
+        /// The protobuf package `NYT.NRpc.NProto`.
+        /// The crate root exports this module as [`crate::rpc`].
         pub mod n_proto {
             include!("generated/nyt.n_rpc.n_proto.rs");
         }
     }
 
+    /// The `NYT.NTracing` level of the protobuf package names.
     pub mod n_tracing {
+        /// The protobuf package `NYT.NTracing.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_tracing.n_proto.rs");
         }
     }
 
+    /// The `NYT.NYTree` level of the protobuf package names.
     pub mod ny_tree {
+        /// The protobuf package `NYT.NYTree.NProto`.
+        /// The crate root exports this module as [`crate::ytree`].
         pub mod n_proto {
             include!("generated/nyt.ny_tree.n_proto.rs");
         }
     }
 
+    /// The `NYT.NYson` level of the protobuf package names.
     pub mod n_yson {
+        /// The protobuf package `NYT.NYson.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_yson.n_proto.rs");
         }
     }
 
+    /// The `NYT.NApi` level of the protobuf package names.
     pub mod n_api {
+        /// The `NYT.NApi.NRpcProxy` level of the protobuf package names.
         pub mod n_rpc_proxy {
+            /// The protobuf package `NYT.NApi.NRpcProxy.NProto`.
+            /// The crate root exports this module as [`crate::api`].
             pub mod n_proto {
                 include!("generated/nyt.n_api.n_rpc_proxy.n_proto.rs");
             }
         }
     }
 
+    /// The `NYT.NChaosClient` level of the protobuf package names.
     pub mod n_chaos_client {
+        /// The protobuf package `NYT.NChaosClient.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_chaos_client.n_proto.rs");
         }
     }
 
+    /// The `NYT.NChunkClient` level of the protobuf package names.
     pub mod n_chunk_client {
+        /// The protobuf package `NYT.NChunkClient.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_chunk_client.n_proto.rs");
         }
     }
 
+    /// The `NYT.NHiveClient` level of the protobuf package names.
     pub mod n_hive_client {
+        /// The protobuf package `NYT.NHiveClient.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_hive_client.n_proto.rs");
         }
     }
 
+    /// The `NYT.NNodeTrackerClient` level of the protobuf package names.
     pub mod n_node_tracker_client {
+        /// The protobuf package `NYT.NNodeTrackerClient.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_node_tracker_client.n_proto.rs");
         }
     }
 
+    /// The `NYT.NScheduler` level of the protobuf package names.
     pub mod n_scheduler {
+        /// The protobuf package `NYT.NScheduler.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_scheduler.n_proto.rs");
         }
     }
 
+    /// The `NYT.NTableChunkFormat` level of the protobuf package names.
     pub mod n_table_chunk_format {
+        /// The protobuf package `NYT.NTableChunkFormat.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_table_chunk_format.n_proto.rs");
         }
     }
 
+    /// The `NYT.NTableClient` level of the protobuf package names.
     pub mod n_table_client {
+        /// The protobuf package `NYT.NTableClient.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_table_client.n_proto.rs");
         }
     }
 
+    /// The `NYT.NTabletClient` level of the protobuf package names.
     pub mod n_tablet_client {
+        /// The protobuf package `NYT.NTabletClient.NProto`.
         pub mod n_proto {
             include!("generated/nyt.n_tablet_client.n_proto.rs");
         }
